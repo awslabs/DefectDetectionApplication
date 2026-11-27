@@ -395,6 +395,15 @@ The 17 seated roofs of the 21-image anomaly session score 0.8271 to 0.9029. The 
 
 **Open, the owner's decision (6.2).** The task requires an empty Fail_Set listing. A non-empty one means "the reference, the labels or a triage row need attention before deployment; the owner decides which". The task's box stays unticked until the owner decides.
 
+**Follow-up evidence for that decision** (2026-11-27 23:39:49–23:39:55 UTC, local files only; `tools/run_6_2_followup.sh` in the run directory, log `6.2/followup.log`):
+
+- **Capture from the manifest as downloaded.** `python3 datasets/layout_reference.py --manifest <run dir>/output.manifest --source-ref <golden sample> --triage <triage> --out 6.2/original-manifest-capture/expected_regions.json` on the r2 manifest of 1.3 (sha256 `b8f261c5…5051`) exits 0 with the same 11 / 11 / 7 vertices and fit IoUs. The regions are byte-identical to `6.2/expected_regions.json` (sha256 `6e9fbef8…9d87`), so the choice between the downloaded and the corrected manifest does not change the Reference_Layout.
+- **Roof overlays** (`6.2/fail-set-roofs/roof-sheet.jpg`, one crop per line, made by `tools/roof_overlay.py`). Each crop draws the reference roof region and the labeled roof. The lines are 2 and 39 (Known_Good, the highest and lowest roof score), 59 and 64 (the two named roofs), and 57 and 52 (seated roofs of the anomaly session, its lowest and highest score).
+  - On lines 59 and 64 the labeled roof follows the piece. The piece is tilted: its flat edge drops from left to right, and its right end sits in the empty right-hand fender pocket.
+  - On the four seated roofs the flat edge is level. Line 57 scores low (0.8271) because its label polygon overshoots the piece's curved edge at the upper left.
+  - So the labels and the reference look right. The two tilted roofs score 0.8270 and 0.8410, inside the range of seated roofs (0.8271 to 0.9870), and no Position_Score threshold separates a tilt of this size from a seated roof.
+- **Consequence for later steps.** 21.2 and 22.2 read the same Triage_File. A Fail_Set piece reported `ok` in their listings is treated as the class-from-position signal: the run stops under 0.8's residual rule. If the predicted roof masks follow these two tilted pieces as the labels do, the two roofs will be listed there too.
+
 **Per-image scores at `min_iou` 0.70.** Every line is checked with the functions `--calibrate` uses (`load_manifest_images`, `layout.check_layout`, `min_confidence` 0.5, the default `min_outline_overlap`), via `tools/per_image_layout.py` (`6.2/6.2-per-image.tsv`). Each cell gives the status and the Position_Score. A `missing` class has no instance. A `duplicate` class has two instances, both in the triage row's `piece_counts`.
 
 | Line | Image | Set | front_fender | rear_fender | roof | Check | Triage-named pieces | Named piece `ok` |
