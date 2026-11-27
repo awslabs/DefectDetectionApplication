@@ -314,7 +314,9 @@ The held-out set has one Fail_Set image (`63c3bed8`), so the test-set numbers re
 
 ## Golden sample (gate 0.7)
 
-**Owner's choice: pending.** The candidates and their evidence were put to the owner on 2026-11-27. The evidence comes from the corrected labeled manifest (sha256 `fa99f8d5…8444`) and the corrected Triage_File (sha256 `9d371412…6acd`), computed with `tools/golden_candidates.py` and `tools/golden_shortlist.py` in the run directory. The outputs are in `0.7-candidates/`: `golden-candidates.tsv` covers all 37 Known_Good images, `shortlist.md` the 15 eligible ones, and the `candidate-line*.jpg` files draw the reference polygons of the first three.
+**Owner's choice (2026-11-27, relayed by the parent session): candidate 1, `616kamr4-1699e476b4a44b298fb1782a4587ffac-1794343882246.jpg`** (line 2 of the labeled manifest; gate 0.7 ticked). Its Triage_File row: `set = assembly48`, `verdict = correct`, `misplaced_pieces` and `missing_pieces` empty, `occluder = none`, `confidence = high`, `piece_counts = front_fender=1;rear_fender=1;roof=1`, `unlabeled_stray = 0`, notes "roof-top view (set A orientation): rear_fender (tab piece, black) in LEFT pocket, front_fender (nose piece, blue) in RIGHT pocket, roof (black) seated; all three flush". The filename also goes into the workflow's description at 20.1 (Requirement 4.4).
+
+The candidates and their evidence were put to the owner on 2026-11-27. The evidence comes from the corrected labeled manifest (sha256 `fa99f8d5…8444`) and the corrected Triage_File (sha256 `9d371412…6acd`), computed with `tools/golden_candidates.py` and `tools/golden_shortlist.py` in the run directory. The outputs are in `0.7-candidates/`: `golden-candidates.tsv` covers all 37 Known_Good images, `shortlist.md` the 15 eligible ones, and the `candidate-line*.jpg` files draw the reference polygons of the first three.
 
 - **Eligible (15 of 37).** A candidate must have a `high`-confidence row (none of those shows the stray piece) and clean labels: one component and no hole per mask, no overlap between its masks, and a polygon fit of at most 64 vertices at IoU ≥ 0.98, as `layout_reference.py` captures it. It must also be in the `train` split of 3.3's replay, so that the reference never sits among the held-out `test` rows of 6.2's calibration (Requirement 4.4: "a labeled image of the training set").
 - **Not eligible:** the 6 `medium` rows, including the two stray-piece rows `c3889f82` and `dc7bf42a`; 15 `high` rows in `valid` or `test`; and `e5a317cc`, whose masks are not clean.
@@ -331,3 +333,139 @@ The held-out set has one Fail_Set image (`63c3bed8`), so the test-set numbers re
 All five rows read "roof-top view (set A orientation) … seated; all three flush" in the Triage_File, and each gives an implied `min_iou` of 0.70.
 
 **Fail_Set check, the same proxy, for every one of the 37 candidates.** No Fail_Set image passes. Two triage-named pieces come back `ok` at the implied `min_iou`: the roofs of `77dd8d24` and `b834c7a9`. Their rows name the roof misplaced ("black roof lies rotated … and shifted, not seated"), yet these roofs overlap a candidate's roof at IoU 0.81 to 0.86. Both images still fail on their fenders (rear_fender missing, front_fender misplaced). But 6.2's rule that every triage-named piece is flagged will list these two roofs whichever image is chosen; the owner decides that at 6.2. Only rank 1 (`1699e476`) keeps both roofs below its lowest Known_Good roof (0.834 against 0.863). For ranks 2 to 5 the ranges overlap.
+
+## Reference layout — labels (task 6.2)
+
+The label run of 6.2, 2026-11-27 23:24:57–23:25:07 UTC, local files only (`tools/run_6_2.sh` in the run directory; `python3` 3.9.5 with OpenCV 4.13, worktree `9910ff79`). Outputs are under `6.2/` in the run directory.
+
+Inputs:
+- The golden sample of gate 0.7, `616kamr4-1699e476b4a44b298fb1782a4587ffac-1794343882246.jpg`.
+- The corrected labeled manifest (sha256 `fa99f8d5…8444`), which by the owner's decision is the input from 3.2 on. Its line 2, the golden sample, is byte-identical to the line in `labeled/labeling-485efbd9/output.manifest`.
+- The corrected Triage_File (sha256 `9d371412…6acd`).
+- The 11 `test` names of 3.3 (`6.2/test-files.txt`; all 11 are lines of the manifest).
+
+**Capture.** `python3 datasets/layout_reference.py --manifest <corrected manifest> --source-ref s3://dda-usecase-reinvent-326334468650-us-west-2/assembly-photos/616kamr4-1699e476b4a44b298fb1782a4587ffac-1794343882246.jpg --triage <triage> --out 6.2/expected_regions.json` exits 0. The defaults applied: at most 64 vertices, polygon IoU ≥ 0.98, all three labels required. The script accepted the row as Known_Good. Output:
+
+```
+label | vertices | iou
+front_fender | 11 | 0.9843
+rear_fender | 11 | 0.9871
+roof | 7 | 0.9884
+```
+
+The `expected_regions` JSON (`6.2/expected_regions.json`, sha256 `6e9fbef89989352134307e8fe7fa9a1c3f1b951f594a8b661f6bdedce6d49d87`):
+
+```json
+{"front_fender": [[0.54872, 0.561588], [0.559136, 0.847172], [0.624891, 0.850821], [0.673069, 0.934155], [0.720812, 0.948145], [0.765516, 0.912561], [0.789171, 0.846259], [0.853624, 0.837743], [0.881402, 0.707877], [0.837999, 0.608425], [0.721897, 0.550335]], "rear_fender": [[0.546549, 0.566758], [0.359918, 0.565237], [0.287435, 0.649483], [0.229926, 0.664994], [0.229926, 0.828315], [0.308485, 0.856904], [0.331706, 0.915298], [0.405707, 0.955748], [0.449978, 0.921989], [0.474284, 0.848996], [0.548503, 0.848996]], "roof": [[0.72819, 0.541819], [0.701714, 0.461831], [0.649197, 0.400091], [0.548069, 0.373023], [0.46799, 0.393704], [0.390516, 0.459702], [0.363824, 0.557938]]}
+```
+
+**Calibration over the 70 lines.** `python3 datasets/layout_reference.py --calibrate <corrected manifest> --regions 6.2/expected_regions.json --triage <triage> --test-files 6.2/test-files.txt` exits **1**. Output, verbatim (`6.2/6.2-calibrate.txt`):
+
+```
+source: labels
+label | n | min | p5 | median | max | min(test) | swapped | flipped_roof | recommended_min_iou
+front_fender | 37 | 0.9307 | 0.9335 | 0.9468 | 0.9832 | 0.9307 | 0.0035 | - | 0.70
+rear_fender | 37 | 0.9061 | 0.9169 | 0.9411 | 0.9858 | 0.9061 | 0.0030 | - | 0.70
+roof | 37 | 0.8680 | 0.8747 | 0.9111 | 0.9870 | 0.8799 | - | 0.5336 | 0.70
+recommended_min_iou = 0.70 (source: labels)
+check at min_iou = 0.70
+Fail_Set true-fail check (file | set | expected pieces | verdict | pieces not flagged):
+  anomaly_-616kamr4-77dd8d24c24b4f82afec4aac5fd9a4e9-1794425010659.jpg | anomaly | front_fender;rear_fender;roof | fail | roof (front_fender 0.0000, rear_fender -, roof 0.8270)
+  anomaly_-616kamr4-b834c7a986704b1ca72e7458a6f5da23-1794425017628.jpg | anomaly | front_fender;rear_fender;roof | fail | roof (front_fender 0.0000, rear_fender -, roof 0.8410)
+Occluded_Correct (no expectation):
+```
+
+- **Known_Good table.** All 37 rows are in the distribution: no would-be-missing and no duplicate. The lowest scores are front_fender 0.9307, rear_fender 0.9061 and roof 0.8680. The test rows' lowest are 0.9307, 0.9061 and 0.8799.
+- **Margin rows.** A fender scored against the other fender's region gives at most 0.0035 (front) and 0.0030 (rear). A roof scored against the vertically flipped roof region gives at most 0.5336.
+- **Recommendation.** `recommended_min_iou = 0.70 (source: labels)`: the rule of Requirement 4.6(a) reaches its 0.70 ceiling on every class. **No `min_iou` is set here.** By the parent session's instruction (2026-11-27), threshold calibration stays with the steps that own it: 21.2 on the grayscale model's predicted masks, 22.2 on the colour model's.
+- **Fail_Set true-fail check at 0.70.** All 33 Fail_Set images fail, and none passes. The listing is not empty: one triage-named piece comes back `ok` on each of two images, both with `occluder = none` and `confidence = high`:
+  - `anomaly_-616kamr4-77dd8d24c24b4f82afec4aac5fd9a4e9-1794425010659.jpg`: the roof scores 0.8270. The row names it misplaced ("black roof lies rotated ~10 deg and shifted, not seated in the roof pocket"). The image still fails: front_fender misplaced 0.0000, rear_fender missing.
+  - `anomaly_-616kamr4-b834c7a986704b1ca72e7458a6f5da23-1794425017628.jpg`: the roof scores 0.8410. The row names it misplaced ("black roof lies rotated and shifted, not seated in the roof pocket"). The image still fails: front_fender misplaced 0.0000, rear_fender missing.
+- **Roof scores by set and capture session** (from the per-image table below):
+
+| Set | Triage `set` (capture session) | Roof named in the row | Images | Lowest roof IoU | Highest roof IoU |
+|---|---|---|---|---|---|
+| Known_Good | assembly48 | no | 37 | 0.8680 (`dc86b0bc`) | 0.9870 (`1699e476`, the golden sample) |
+| Fail_Set | assembly48 | no | 11 | 0.8603 (`fbfee894`) | 0.9514 (`63c3bed8`) |
+| Fail_Set | extra | no | 1 | 0.9231 (`9ec91b1c`) | 0.9231 |
+| Fail_Set | anomaly | no (seated) | 17 | 0.8271 (`5339fb6b`) | 0.9029 (`2794c383`) |
+| Fail_Set | anomaly | yes (not seated) | 2 | 0.8270 (`77dd8d24`) | 0.8410 (`b834c7a9`) |
+
+The 17 seated roofs of the 21-image anomaly session score 0.8271 to 0.9029. The two roofs that are not seated (0.8270 and 0.8410) sit at the bottom of that range, so no roof threshold separates them from the seated roofs of their own session. A threshold above 0.8410 would flag both, but it is above the rule's 0.70 ceiling. It would also report four seated roofs of that session as misplaced (0.8271 to 0.8398), though those images fail on their fenders either way.
+
+**Open, the owner's decision (6.2).** The task requires an empty Fail_Set listing. A non-empty one means "the reference, the labels or a triage row need attention before deployment; the owner decides which". The task's box stays unticked until the owner decides.
+
+**Per-image scores at `min_iou` 0.70.** Every line is checked with the functions `--calibrate` uses (`load_manifest_images`, `layout.check_layout`, `min_confidence` 0.5, the default `min_outline_overlap`), via `tools/per_image_layout.py` (`6.2/6.2-per-image.tsv`). Each cell gives the status and the Position_Score. A `missing` class has no instance. A `duplicate` class has two instances, both in the triage row's `piece_counts`.
+
+| Line | Image | Set | front_fender | rear_fender | roof | Check | Triage-named pieces | Named piece `ok` |
+|---|---|---|---|---|---|---|---|---|
+| 1 | `616kamr4-0c53be4b4bed49c3ace92b8ddea759db-1794343736630.jpg` | Known_Good | ok 0.9342 | ok 0.9411 | ok 0.8822 | pass | - | - |
+| 2 | `616kamr4-1699e476b4a44b298fb1782a4587ffac-1794343882246.jpg` | Known_Good | ok 0.9832 | ok 0.9858 | ok 0.9870 | pass | - | - |
+| 3 | `616kamr4-18c81d9f08494830b8fd8ebba2095dea-1794344309157.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.9117 | fail | front_fender;rear_fender | - |
+| 4 | `616kamr4-20b1996dc39042868e1762a1affab08b-1794343859272.jpg` | Known_Good | ok 0.9563 | ok 0.9329 | ok 0.9197 | pass | - | - |
+| 5 | `616kamr4-232f9ab26c664baf8f021d55937257ae-1794343805701.jpg` | Known_Good | ok 0.9695 | ok 0.9410 | ok 0.9267 | pass | - | - |
+| 6 | `616kamr4-25cd63135740418aab47b748827e664c-1794343926392.jpg` | Known_Good | ok 0.9445 | ok 0.9369 | ok 0.8848 | pass | - | - |
+| 7 | `616kamr4-285cc0447fd048daa931356e94c48bc5-1794343992274.jpg` | Known_Good | ok 0.9374 | ok 0.9624 | ok 0.9199 | pass | - | - |
+| 8 | `616kamr4-2fcca437b18a45059aa648456015dcaa-1794344130520.jpg` | Known_Good | ok 0.9663 | ok 0.9395 | ok 0.9340 | pass | - | - |
+| 9 | `616kamr4-30c3ebf559f24521835ea7cfd2e72235-1794344242676.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.9097 | fail | front_fender;rear_fender | - |
+| 10 | `616kamr4-31d8bb5c7cf14c7eb892e7df2ac400d8-1794344108442.jpg` | Fail_Set | duplicate 0.9444 | missing | ok 0.9003 | fail | front_fender;rear_fender | - |
+| 11 | `616kamr4-34c4a8687d1b445f8bde33b2450e2b2a-1794343906116.jpg` | Known_Good | ok 0.9590 | ok 0.9515 | ok 0.9220 | pass | - | - |
+| 12 | `616kamr4-38ed42ac2eb44d058a8781a3ab0be31e-1794344296562.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.9124 | fail | front_fender;rear_fender | - |
+| 13 | `616kamr4-3efc3ecb6b5c4d7e844625bdc174b4f9-1794343963415.jpg` | Known_Good | ok 0.9508 | ok 0.9591 | ok 0.8789 | pass | - | - |
+| 14 | `616kamr4-3fee67ea1db041fe9576199782e0cc32-1794344387058.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8997 | fail | front_fender;rear_fender | - |
+| 15 | `616kamr4-4d5f4076e0ec48f89ed4c2eb1aa700e5-1794344074320.jpg` | Known_Good | ok 0.9493 | ok 0.9347 | ok 0.9210 | pass | - | - |
+| 16 | `616kamr4-4fdc5ea680d7451082b78e7d03513b34-1794344158627.jpg` | Known_Good | ok 0.9615 | ok 0.9524 | ok 0.8797 | pass | - | - |
+| 17 | `616kamr4-519afa0b1fa44b21a7ac31648048aadf-1794343816674.jpg` | Known_Good | ok 0.9448 | ok 0.9368 | ok 0.9197 | pass | - | - |
+| 18 | `616kamr4-5659c384f0aa46a2b0e5a770f1adc8e3-1794344031719.jpg` | Known_Good | ok 0.9440 | ok 0.9722 | ok 0.9053 | pass | - | - |
+| 19 | `616kamr4-6194fb8a29eb4585b63a9be8dfe3b0c9-1794344148823.jpg` | Known_Good | ok 0.9514 | ok 0.9345 | ok 0.9147 | pass | - | - |
+| 20 | `616kamr4-636e9e17a71f41458e93dff6c3048287-1794344366519.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8935 | fail | front_fender;rear_fender | - |
+| 21 | `616kamr4-63c3bed825f24aab8db2e5de08fb7ac7-1794344264595.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.9514 | fail | front_fender;rear_fender | - |
+| 22 | `616kamr4-6bf7d19a9fb14b7baae572b389d41b61-1794344038437.jpg` | Known_Good | ok 0.9527 | ok 0.9581 | ok 0.8812 | pass | - | - |
+| 23 | `616kamr4-717bdf83e37c4d258399837e87c5153c-1794343972284.jpg` | Known_Good | ok 0.9528 | ok 0.9490 | ok 0.9148 | pass | - | - |
+| 24 | `616kamr4-7cb6572e49b048299acf51c346d81077-1794343797536.jpg` | Known_Good | ok 0.9396 | ok 0.9638 | ok 0.9180 | pass | - | - |
+| 25 | `616kamr4-80a77693f47345c493cf9243f0d3d3fa-1794343866847.jpg` | Known_Good | ok 0.9485 | ok 0.9618 | ok 0.9241 | pass | - | - |
+| 26 | `616kamr4-81011a0b2c9e41af840231e1208732f9-1794343986019.jpg` | Known_Good | ok 0.9584 | ok 0.9245 | ok 0.8969 | pass | - | - |
+| 27 | `616kamr4-87efcbb46d794275a8f6d4e2a2bedb55-1794343889112.jpg` | Known_Good | ok 0.9335 | ok 0.9203 | ok 0.8747 | pass | - | - |
+| 28 | `616kamr4-999d012aecd74811aa1ee7a47a9f80c0-1794343758618.jpg` | Known_Good | ok 0.9567 | ok 0.9539 | ok 0.9015 | pass | - | - |
+| 29 | `616kamr4-9ec91b1c645c460a88740bc5a1d1b2c2-1794344249632.jpg` | Fail_Set | missing | missing | ok 0.9231 | fail | front_fender;rear_fender | - |
+| 30 | `616kamr4-9f3c26a50838492991717a2e7e830e27-1794343920629.jpg` | Known_Good | ok 0.9415 | ok 0.9395 | ok 0.9478 | pass | - | - |
+| 31 | `616kamr4-b46107f4166145fbac41507d6283fb9a-1794343931477.jpg` | Known_Good | ok 0.9347 | ok 0.9195 | ok 0.8881 | pass | - | - |
+| 32 | `616kamr4-b911c6a164374a66ab85cdb85f6f4638-1794344334944.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8946 | fail | front_fender;rear_fender | - |
+| 33 | `616kamr4-bda5aa7a247f41c391fb13cb6d26ffe6-1794344055410.jpg` | Known_Good | ok 0.9646 | ok 0.9562 | ok 0.9421 | pass | - | - |
+| 34 | `616kamr4-beb72469ef83445ab7ec3ace2927d339-1794344208582.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.9189 | fail | front_fender;rear_fender | - |
+| 35 | `616kamr4-c3889f8226684c24b0551b88b3f8417d-1794344227042.jpg` | Known_Good | ok 0.9408 | ok 0.9435 | ok 0.9076 | pass | - | - |
+| 36 | `616kamr4-c7a6ac8b3ef1418d8ccfad95ec6ee582-1794344348148.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8915 | fail | front_fender;rear_fender | - |
+| 37 | `616kamr4-d2a03de864e24638916f415f0ee889c6-1794344016631.jpg` | Known_Good | ok 0.9455 | ok 0.9061 | ok 0.8799 | pass | - | - |
+| 38 | `616kamr4-dc7bf42a2918456e8292622f0db38b33-1794344196793.jpg` | Known_Good | ok 0.9558 | ok 0.9431 | ok 0.9113 | pass | - | - |
+| 39 | `616kamr4-dc86b0bcb91947f498acb71965f9b5ba-1794343945841.jpg` | Known_Good | ok 0.9468 | ok 0.9633 | ok 0.8680 | pass | - | - |
+| 40 | `616kamr4-dfdedb11f5764bdf8cc5a795334bba64-1794343939927.jpg` | Known_Good | ok 0.9423 | ok 0.9169 | ok 0.8808 | pass | - | - |
+| 41 | `616kamr4-e5a317cc871a416e8df470974d42f6f3-1794344142233.jpg` | Known_Good | ok 0.9365 | ok 0.9482 | ok 0.8977 | pass | - | - |
+| 42 | `616kamr4-e799c43c69cf4720b7cf0281d9d76049-1794343842625.jpg` | Known_Good | ok 0.9467 | ok 0.9372 | ok 0.9096 | pass | - | - |
+| 43 | `616kamr4-eb7b5271cdbd4ecc8b3dd5b526ea7b51-1794343782906.jpg` | Known_Good | ok 0.9377 | ok 0.9621 | ok 0.9020 | pass | - | - |
+| 44 | `616kamr4-f24b1c45564a4b368f8c4a9d2054939a-1794344181725.jpg` | Known_Good | ok 0.9620 | ok 0.9611 | ok 0.9185 | pass | - | - |
+| 45 | `616kamr4-f336da54fa5b47a392e23e441afa9c78-1794343828900.jpg` | Known_Good | ok 0.9452 | ok 0.9307 | ok 0.9185 | pass | - | - |
+| 46 | `616kamr4-fad39a5a9d8e471bb73b1f83316804ab-1794344287976.jpg` | Known_Good | ok 0.9478 | ok 0.9411 | ok 0.9111 | pass | - | - |
+| 47 | `616kamr4-fbfee8943df743f6a5f9f254fcc0515b-1794344234960.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8603 | fail | front_fender;rear_fender | - |
+| 48 | `616kamr4-fcd4628dba324cf8a44007aa1d397c5c-1794344326441.jpg` | Known_Good | ok 0.9407 | ok 0.9370 | ok 0.9219 | pass | - | - |
+| 49 | `616kamr4-ff787a14bd034634b35b68bedc601429-1794343675124.jpg` | Known_Good | ok 0.9307 | ok 0.9390 | ok 0.9007 | pass | - | - |
+| 50 | `anomaly_-616kamr4-075f4047ca504348a178ccf55aded7f5-1794424837637.jpg` | Fail_Set | missing | misplaced 0.0000 | ok 0.8429 | fail | front_fender;rear_fender | - |
+| 51 | `anomaly_-616kamr4-20cab28fac1348729a5bef5f58af4474-1794424876904.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8316 | fail | front_fender;rear_fender | - |
+| 52 | `anomaly_-616kamr4-2794c3832efa453082e9178a4185c4b8-1794424911677.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.9029 | fail | front_fender;rear_fender | - |
+| 53 | `anomaly_-616kamr4-36361d7ec32f4e3cad8842d208a410eb-1794424949472.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8631 | fail | front_fender;rear_fender | - |
+| 54 | `anomaly_-616kamr4-40ea7a5c6f944841af93fa0ba987c8ba-1794424859738.jpg` | Fail_Set | missing | duplicate 0.9425 | ok 0.8596 | fail | front_fender;rear_fender | - |
+| 55 | `anomaly_-616kamr4-4c0ffabcd9c9441cb32455bc76c9013f-1794424786445.jpg` | Fail_Set | misplaced 0.0000 | missing | ok 0.8690 | fail | front_fender;rear_fender | - |
+| 56 | `anomaly_-616kamr4-4d2a0759492745d0b4ff2e5edbb56a48-1794424997340.jpg` | Fail_Set | misplaced 0.0000 | missing | missing | fail | front_fender;rear_fender;roof | - |
+| 57 | `anomaly_-616kamr4-5339fb6bd8f649e3bd04f1e161361bd5-1794424851460.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8271 | fail | front_fender;rear_fender | - |
+| 58 | `anomaly_-616kamr4-69b1386b84714714a68374212da228b2-1794424801134.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8689 | fail | front_fender;rear_fender | - |
+| 59 | `anomaly_-616kamr4-77dd8d24c24b4f82afec4aac5fd9a4e9-1794425010659.jpg` | Fail_Set | misplaced 0.0000 | missing | ok 0.8270 | fail | front_fender;rear_fender;roof | roof |
+| 60 | `anomaly_-616kamr4-8c3400aefb1947909c1a85cc188923dd-1794424827095.jpg` | Fail_Set | missing | duplicate 0.9195 | ok 0.8624 | fail | front_fender;rear_fender | - |
+| 61 | `anomaly_-616kamr4-ac414a009b3b4e45b4d3b285d8b5b0e8-1794424894452.jpg` | Fail_Set | misplaced 0.0023 | misplaced 0.0000 | ok 0.8886 | fail | front_fender;rear_fender | - |
+| 62 | `anomaly_-616kamr4-b236a70bdf46469d85561f6fd571dedb-1794424988386.jpg` | Fail_Set | missing | missing | missing | fail | front_fender;rear_fender;roof | - |
+| 63 | `anomaly_-616kamr4-b5842e226ded428dae6a86cca41807a7-1794424936449.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8719 | fail | front_fender;rear_fender | - |
+| 64 | `anomaly_-616kamr4-b834c7a986704b1ca72e7458a6f5da23-1794425017628.jpg` | Fail_Set | misplaced 0.0000 | missing | ok 0.8410 | fail | front_fender;rear_fender;roof | roof |
+| 65 | `anomaly_-616kamr4-c0a0e7f4c02c4c34a10e809a7f9e676d-1794424941851.jpg` | Fail_Set | misplaced 0.0031 | misplaced 0.0000 | ok 0.8398 | fail | front_fender;rear_fender | - |
+| 66 | `anomaly_-616kamr4-c4aca2ea676e455288a14b4c504d7c6b-1794424984683.jpg` | Fail_Set | missing | misplaced 0.0000 | ok 0.8648 | fail | front_fender;rear_fender | - |
+| 67 | `anomaly_-616kamr4-d13d98e7dafd4bc2938566b79330bf9a-1794424867721.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8312 | fail | front_fender;rear_fender | - |
+| 68 | `anomaly_-616kamr4-e1c5a92691f74d808ec87cd067117a31-1794424980854.jpg` | Fail_Set | missing | misplaced 0.0000 | ok 0.8750 | fail | front_fender;rear_fender | - |
+| 69 | `anomaly_-616kamr4-ee8754ebed1a47109bd4635e0fe3c055-1794424815304.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0007 | ok 0.8493 | fail | front_fender;rear_fender | - |
+| 70 | `anomaly_-616kamr4-f118bc6f3738484ba105b05b05997a36-1794424821210.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8713 | fail | front_fender;rear_fender | - |
