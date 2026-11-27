@@ -311,3 +311,23 @@ Task 3.3, 2026-11-27 21:38 UTC, on the corrected manifest, the Derived_Manifest 
 The held-out set has one Fail_Set image (`63c3bed8`), so the test-set numbers rest almost entirely on Known_Good images.
 
 (b) The same command with `--images-color /home/ubuntu/data/assembly-photos/original` added: exit 0 (`3.3/3.3b-check_assembly_manifests.txt`). The colour replay gives the same 27 groups and the same 48 / 11 / 11 split, and the script reports `cross-set split identity: identical`: each of the 70 filenames falls in the same split for the grayscale and the colour images (Requirement 11.2).
+
+## Golden sample (gate 0.7)
+
+**Owner's choice: pending.** The candidates and their evidence were put to the owner on 2026-11-27. The evidence comes from the corrected labeled manifest (sha256 `fa99f8d5…8444`) and the corrected Triage_File (sha256 `9d371412…6acd`), computed with `tools/golden_candidates.py` and `tools/golden_shortlist.py` in the run directory. The outputs are in `0.7-candidates/`: `golden-candidates.tsv` covers all 37 Known_Good images, `shortlist.md` the 15 eligible ones, and the `candidate-line*.jpg` files draw the reference polygons of the first three.
+
+- **Eligible (15 of 37).** A candidate must have a `high`-confidence row (none of those shows the stray piece) and clean labels: one component and no hole per mask, no overlap between its masks, and a polygon fit of at most 64 vertices at IoU ≥ 0.98, as `layout_reference.py` captures it. It must also be in the `train` split of 3.3's replay, so that the reference never sits among the held-out `test` rows of 6.2's calibration (Requirement 4.4: "a labeled image of the training set").
+- **Not eligible:** the 6 `medium` rows, including the two stray-piece rows `c3889f82` and `dc7bf42a`; 15 `high` rows in `valid` or `test`; and `e5a317cc`, whose masks are not clean.
+- **Ranking.** For each candidate and class, the IoU of its mask with the same class's mask on each of the other 36 Known_Good images, sampled every 4th pixel. The lowest of these IoUs approximates the Known_Good minimum that 6.2's table would give with a reference from that image. `position_score` compares a mask with the reference polygon, and that polygon is within the fit IoU of the candidate's mask. The implied `min_iou` applies 6.1's rule, `min(0.70, floor05(min − 0.10))`. These numbers are evidence only: 6.2's label run computes the exact values for the chosen image.
+
+| Rank | Line | Image | Lowest IoU of another correct build (front / rear / roof) | Median (front / rear / roof) | Polygon vertices, fit IoU (front / rear / roof) | Named roofs `77dd8d24`, `b834c7a9` |
+|---|---|---|---|---|---|---|
+| 1 | 2 | `616kamr4-1699e476b4a44b298fb1782a4587ffac-1794343882246.jpg` | 0.934 / 0.895 / 0.863 | 0.951 / 0.943 / 0.907 | 11 / 11 / 7; 0.984 / 0.987 / 0.988 | 0.822, 0.834 |
+| 2 | 30 | `616kamr4-9f3c26a50838492991717a2e7e830e27-1794343920629.jpg` | 0.916 / 0.903 / 0.857 | 0.952 / 0.948 / 0.899 | 11 / 21 / 7; 0.982 / 0.990 / 0.983 | 0.850, 0.857 |
+| 3 | 25 | `616kamr4-80a77693f47345c493cf9243f0d3d3fa-1794343866847.jpg` | 0.922 / 0.892 / 0.855 | 0.955 / 0.951 / 0.914 | 13 / 12 / 8; 0.992 / 0.992 / 0.998 | 0.848, 0.856 |
+| 4 | 7 | `616kamr4-285cc0447fd048daa931356e94c48bc5-1794343992274.jpg` | 0.907 / 0.914 / 0.832 | 0.941 / 0.952 / 0.910 | 12 / 12 / 8; 0.996 / 0.988 / 0.986 | 0.845, 0.853 |
+| 5 | 17 | `616kamr4-519afa0b1fa44b21a7ac31648048aadf-1794343816674.jpg` | 0.899 / 0.888 / 0.826 | 0.941 / 0.947 / 0.899 | 10 / 10 / 7; 0.982 / 0.981 / 0.998 | 0.809, 0.822 |
+
+All five rows read "roof-top view (set A orientation) … seated; all three flush" in the Triage_File, and each gives an implied `min_iou` of 0.70.
+
+**Fail_Set check, the same proxy, for every one of the 37 candidates.** No Fail_Set image passes. Two triage-named pieces come back `ok` at the implied `min_iou`: the roofs of `77dd8d24` and `b834c7a9`. Their rows name the roof misplaced ("black roof lies rotated … and shifted, not seated"), yet these roofs overlap a candidate's roof at IoU 0.81 to 0.86. Both images still fail on their fenders (rear_fender missing, front_fender misplaced). But 6.2's rule that every triage-named piece is flagged will list these two roofs whichever image is chosen; the owner decides that at 6.2. Only rank 1 (`1699e476`) keeps both roofs below its lowest Known_Good roof (0.834 against 0.863). For ranks 2 to 5 the ranges overlap.
