@@ -262,7 +262,10 @@ Final set sizes: Known_Good 37 / Fail_Set 33 / Occluded_Correct 0. They are unch
 - Local path `/home/ubuntu/github/jp5/main/.agents/tasks/DefectDetectionApplication-docs-car-assembly-check-data-training-2026-11-27/car-assembly-instances-r2-monochrome/output.manifest`: 2,884,835 bytes, 70 lines including the zero-annotation line of `b236a70b`, sha256 `5c37be1b9a94ade52f90b0c08a5b7729dc1b9e7f4a426a305222ac7ce49f5db5`. Every `source-ref` is under `s3://dda-usecase-reinvent-326334468650-us-west-2/assembly-photos-monochrome/`.
 - All 70 rewritten `source-ref`s exist in S3 (read-only `list-objects-v2` of `assembly-photos-monochrome/`: 70 objects), each the size of its local grayscale file.
 - Key `labeled/car-assembly-instances-r2-monochrome/output.manifest`, created 2026-11-27 21:37:14 UTC by a create-only put: URI `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-monochrome/output.manifest`, 2,884,835 bytes, ETag `122a2f3085fa3b01b3dfaee8bf1223f5` (equal to the MD5).
-- Pre-Labeled Dataset `car-assembly-instances-r2-monochrome`: not registered. The owner's go-ahead covered the S3 writes only; the registration is a Portal write that needs its own go-ahead and the admin credential.
+- Pre-Labeled Datasets: not registered yet. The owner's direction (relayed by the parent session, 2026-11-27) is to register two:
+  - `car-assembly-instances-r2-monochrome`, for this Derived_Manifest (task 3.2);
+  - `car-assembly-instances-r2-corrected`, for the corrected colour manifest. The colour job of 4.1(b) then trains on it instead of `labeled/labeling-485efbd9/output.manifest`, so that both jobs train on the same corrected labels.
+- The registration waits for the owner's go-ahead, the choice of how the admin credential is supplied, and the end of the 18.2 demo deploy. It is prepared as `tools/register-prelabeled-datasets-prompt.sh check|register` in the run directory. The script reads the credential at a hidden prompt and keeps it only in the environment of the one Python process. It creates nothing unless both manifests validate on the Portal (valid, 70 images, the expected image prefix) and no listed dataset conflicts.
 
 ## Split
 
