@@ -131,4 +131,167 @@ What the overlays show for the six (`3.1-flagged/line<NN>-<id>.jpg` draws the la
 | 51 | `20cab28f` | 0;2;1 | 1;1;1 | The black piece in the LEFT pocket is labeled `front_fender`. Its outline is a long slope with no ledge and no bare floor above it, unlike the LEFT tab pieces of lines 54 and 60. The row says two tab pieces with a floor wedge at both ends. |
 | 53 | `36361d7e` | 0;2;1 | 1;1;1 | The same as line 51: the LEFT piece, labeled `front_fender`, has the nose outline; the row says two tab pieces. |
 
-Fixes: the owner's decision, pending. Final set sizes: recorded when the check exits 0.
+### Task 3.1, fixes (owner rulings, 2026-11-27)
+
+The owner ruled on the six images after the first report (relayed by the parent session). None of them goes to a new labeling round.
+
+| Line | Image | Owner's ruling | Applied as |
+|---|---|---|---|
+| 9 | `30c3ebf5` | Not named by the owner. Treated, on the parent session's instruction, as the label error the overlay shows: a duplicate `front_fender` polygon on one piece. The owner may veto this before training. | Label correction: polygon 1 deleted, with its `objects` entry. Polygon 0 is kept because it fits the piece better: IoU 0.9916 with the yellow piece segmented by colour, against 0.9662 for polygon 1. |
+| 10 | `31d8bb5c` | Label error, confirmed by the owner: there are two front fenders, and the LEFT polygon's class is wrong. | Label correction: polygon 1 re-classed from `rear_fender` to `front_fender` (class_id 1 to 0). |
+| 29 | `9ec91b1c` | The piece's shape is obscured, so it was left unlabeled on purpose. | Triage row: `piece_counts` from `front_fender=0;rear_fender=1;roof=1` to `front_fender=0;rear_fender=0;roof=1`. The verdict, `misplaced_pieces` and `missing_pieces` are kept; the reason is appended to `notes`. |
+| 50 | `075f4047` | The part obscured by the hand was left unlabeled on purpose. | Triage row: `piece_counts` from `front_fender=1;rear_fender=1;roof=1` to `front_fender=0;rear_fender=1;roof=1`. The verdict, `misplaced_pieces` and `missing_pieces` are kept; the reason is appended to `notes`. |
+| 51 | `20cab28f` | The labels are correct; this build has the front and rear fenders transposed. | Triage row, now a swapped build: `verdict` from `incorrect_and_missing` to `incorrect`, `misplaced_pieces` from `rear_fender` to `front_fender;rear_fender`, `missing_pieces` from `front_fender` to empty, `piece_counts` from `front_fender=0;rear_fender=2;roof=1` to `front_fender=1;rear_fender=1;roof=1`. The reason is appended to `notes`. |
+| 53 | `36361d7e` | The same as line 51. | The same as line 51. |
+
+Labeling policy, an owner decision of 2026-11-27: a piece whose shape is obscured by a hand is not labeled. The third hand image, `d13d98e7` (line 67), was checked against it and left unchanged. Its hand-held piece is the nose piece in the LEFT pocket, labeled `front_fender`. The fingers cover part of its upper-left slope, but the rounded nose end, the wheel and the whole top edge are visible, so its shape is not obscured and labeling it agrees with the rule (`3.1-rerun/r2-line67-d13d98e7-left.jpg`). Its polygon covers 9.44 % of the frame, the smallest of the 59 `front_fender` polygons on the 64 images that matched in the first report (9.44 to 9.98 %).
+
+**Owner-decided deviation from the spec's re-label path.** Task 3.1 sends a flagged label back through the Portal's admin review or a re-labeling round, then downloads the manifest again. For lines 9 and 10 the owner chose a recorded correction instead, since no polygon needs drawing. `labeled/labeling-485efbd9/output.manifest` is left untouched. The corrected manifest is a new object, with a corrections file that lists each edit, and it is the input from 3.2 on.
+
+- Corrected manifest: `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-corrected/output.manifest`, created 2026-11-27 21:35:37 UTC by a create-only put (`--if-none-match '*'`, `--content-md5`): 2,884,065 bytes, 70 lines, ETag `8ef28fde0885424b62ad01f9fc90728c` (equal to the MD5), sha256 `fa99f8d58e490c5a74dc150cd52992a512e25228fdbca418925f216175b18444`. Local copy: `car-assembly-instances-r2-corrected/output.manifest` in the run directory.
+- Corrections file: `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-corrected/corrections.json`, created 21:35:40 UTC: 2,849 bytes, ETag `c0ce4c68fa8d37b668e6fe0817407fd1`, sha256 `ed1a8c6ca03c50728028578250dc77297ab361849676f235bd11001740444bfe`.
+- Made by `tools/make_corrected_manifest.py` in the run directory, which refuses unless the source's sha256 and the expected annotations match. Lines 9 and 10 change; the other 68 lines are byte-identical to the source. `json.dumps` reproduces all 70 source lines, so the two edited lines keep the worker's format.
+
+| Line | Image | Polygon (0-based, in the source line) | Edit |
+|---|---|---|---|
+| 9 | `616kamr4-30c3ebf559f24521835ea7cfd2e72235-1794344242676.jpg` | 1: `front_fender`, box 1010,1826,1498,1277, 1,467,576 px | deleted, with its `objects` entry |
+| 10 | `616kamr4-31d8bb5c7cf14c7eb892e7df2ac400d8-1794344108442.jpg` | 1: box 1010,1832,1523,1254 | `rear_fender` to `front_fender` |
+
+Triage_File edit:
+
+- Backup `/home/ubuntu/github/jp5/main/.agents/tasks/car-assembly-check/placement-triage.v3.csv`, made with `cp -p --no-clobber` at 21:32:06 UTC. It is byte-identical to the file before the edit (sha256 `da138d44…bb0d`).
+- Edited at 21:32:06 UTC by `tools/fix_triage_rows.py` in the run directory. The script refuses unless the file's sha256 and every old field value match, and it replaces the file atomically, keeping the CRLF line ends and the CSV quoting. `diff placement-triage.v3.csv placement-triage.csv` shows only file lines 50, 51, 52 and 54, the four rows (`3.1-rerun/placement-triage.v3-to-current.diff`). New sha256 `9d37141291a9c32dcebd9922a4a5dd52bf1e8e83548ceccb287aa3e2e66a6acd`, 34,148 bytes.
+- Re-confirmation (0.10(a)): the reader lists nothing and prints 37 / 33 / 0. `cd edge-cv-portal/backend && /home/ubuntu/.dda-test-venv/bin/python -m pytest tests/test_datasets_assembly_triage.py -q -p no:cacheprovider -rP` gives 29 passed, and its smoke test on the real file prints Known_Good 37 / Fail_Set 33 / Occluded_Correct 0.
+
+### Task 3.1, final report (2026-11-27 21:33:53 UTC)
+
+Inputs: the corrected manifest (sha256 `fa99f8d5…8444`) and the corrected Triage_File (sha256 `9d371412…6acd`).
+
+1. `python3 datasets/assembly_triage.py --triage <triage>`: exit 0, nothing listed. Known_Good 37 / Fail_Set 33 / Occluded_Correct 0 (`3.1-rerun/3.1-assembly_triage.txt`).
+2. `python3 datasets/check_assembly_manifests.py --labeled <corrected manifest> --triage <triage> --expect-lines 70`: **exit 0**. Output, verbatim (`3.1-rerun/3.1-check_assembly_manifests.txt`):
+
+```
+labeled: 70 lines from /home/ubuntu/github/jp5/main/.agents/tasks/DefectDetectionApplication-docs-car-assembly-check-data-training-2026-11-27/car-assembly-instances-r2-corrected/output.manifest
+shape: 70 lines parsed, 0 failures; 1 lines with zero annotations
+triage: Known_Good 37 / Fail_Set 33 / Occluded_Correct 0
+counts: 0 failures
+OK
+```
+
+Per image, all 70 match (`3.1-rerun/3.1-per-image.txt`, made the same way as the first report's table):
+
+| Line | Image | Set | Verdict | `unlabeled_stray` | Expected (`piece_counts`) | Labeled | Result |
+|---|---|---|---|---|---|---|---|
+| 1 | `616kamr4-0c53be4b4bed49c3ace92b8ddea759db-1794343736630.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 2 | `616kamr4-1699e476b4a44b298fb1782a4587ffac-1794343882246.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 3 | `616kamr4-18c81d9f08494830b8fd8ebba2095dea-1794344309157.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 4 | `616kamr4-20b1996dc39042868e1762a1affab08b-1794343859272.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 5 | `616kamr4-232f9ab26c664baf8f021d55937257ae-1794343805701.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 6 | `616kamr4-25cd63135740418aab47b748827e664c-1794343926392.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 7 | `616kamr4-285cc0447fd048daa931356e94c48bc5-1794343992274.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 8 | `616kamr4-2fcca437b18a45059aa648456015dcaa-1794344130520.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 9 | `616kamr4-30c3ebf559f24521835ea7cfd2e72235-1794344242676.jpg` | Fail_Set | incorrect | 1 | 1;1;1 | 1;1;1 | match |
+| 10 | `616kamr4-31d8bb5c7cf14c7eb892e7df2ac400d8-1794344108442.jpg` | Fail_Set | incorrect_and_missing | 0 | 2;0;1 | 2;0;1 | match |
+| 11 | `616kamr4-34c4a8687d1b445f8bde33b2450e2b2a-1794343906116.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 12 | `616kamr4-38ed42ac2eb44d058a8781a3ab0be31e-1794344296562.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 13 | `616kamr4-3efc3ecb6b5c4d7e844625bdc174b4f9-1794343963415.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 14 | `616kamr4-3fee67ea1db041fe9576199782e0cc32-1794344387058.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 15 | `616kamr4-4d5f4076e0ec48f89ed4c2eb1aa700e5-1794344074320.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 16 | `616kamr4-4fdc5ea680d7451082b78e7d03513b34-1794344158627.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 17 | `616kamr4-519afa0b1fa44b21a7ac31648048aadf-1794343816674.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 18 | `616kamr4-5659c384f0aa46a2b0e5a770f1adc8e3-1794344031719.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 19 | `616kamr4-6194fb8a29eb4585b63a9be8dfe3b0c9-1794344148823.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 20 | `616kamr4-636e9e17a71f41458e93dff6c3048287-1794344366519.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 21 | `616kamr4-63c3bed825f24aab8db2e5de08fb7ac7-1794344264595.jpg` | Fail_Set | incorrect | 1 | 1;1;1 | 1;1;1 | match |
+| 22 | `616kamr4-6bf7d19a9fb14b7baae572b389d41b61-1794344038437.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 23 | `616kamr4-717bdf83e37c4d258399837e87c5153c-1794343972284.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 24 | `616kamr4-7cb6572e49b048299acf51c346d81077-1794343797536.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 25 | `616kamr4-80a77693f47345c493cf9243f0d3d3fa-1794343866847.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 26 | `616kamr4-81011a0b2c9e41af840231e1208732f9-1794343986019.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 27 | `616kamr4-87efcbb46d794275a8f6d4e2a2bedb55-1794343889112.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 28 | `616kamr4-999d012aecd74811aa1ee7a47a9f80c0-1794343758618.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 29 | `616kamr4-9ec91b1c645c460a88740bc5a1d1b2c2-1794344249632.jpg` | Fail_Set | incorrect_and_missing | 1 | 0;0;1 | 0;0;1 | match |
+| 30 | `616kamr4-9f3c26a50838492991717a2e7e830e27-1794343920629.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 31 | `616kamr4-b46107f4166145fbac41507d6283fb9a-1794343931477.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 32 | `616kamr4-b911c6a164374a66ab85cdb85f6f4638-1794344334944.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 33 | `616kamr4-bda5aa7a247f41c391fb13cb6d26ffe6-1794344055410.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 34 | `616kamr4-beb72469ef83445ab7ec3ace2927d339-1794344208582.jpg` | Fail_Set | incorrect | 1 | 1;1;1 | 1;1;1 | match |
+| 35 | `616kamr4-c3889f8226684c24b0551b88b3f8417d-1794344227042.jpg` | Known_Good | correct | 1 | 1;1;1 | 1;1;1 | match |
+| 36 | `616kamr4-c7a6ac8b3ef1418d8ccfad95ec6ee582-1794344348148.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 37 | `616kamr4-d2a03de864e24638916f415f0ee889c6-1794344016631.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 38 | `616kamr4-dc7bf42a2918456e8292622f0db38b33-1794344196793.jpg` | Known_Good | correct | 1 | 1;1;1 | 1;1;1 | match |
+| 39 | `616kamr4-dc86b0bcb91947f498acb71965f9b5ba-1794343945841.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 40 | `616kamr4-dfdedb11f5764bdf8cc5a795334bba64-1794343939927.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 41 | `616kamr4-e5a317cc871a416e8df470974d42f6f3-1794344142233.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 42 | `616kamr4-e799c43c69cf4720b7cf0281d9d76049-1794343842625.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 43 | `616kamr4-eb7b5271cdbd4ecc8b3dd5b526ea7b51-1794343782906.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 44 | `616kamr4-f24b1c45564a4b368f8c4a9d2054939a-1794344181725.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 45 | `616kamr4-f336da54fa5b47a392e23e441afa9c78-1794343828900.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 46 | `616kamr4-fad39a5a9d8e471bb73b1f83316804ab-1794344287976.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 47 | `616kamr4-fbfee8943df743f6a5f9f254fcc0515b-1794344234960.jpg` | Fail_Set | incorrect | 1 | 1;1;1 | 1;1;1 | match |
+| 48 | `616kamr4-fcd4628dba324cf8a44007aa1d397c5c-1794344326441.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 49 | `616kamr4-ff787a14bd034634b35b68bedc601429-1794343675124.jpg` | Known_Good | correct | 0 | 1;1;1 | 1;1;1 | match |
+| 50 | `anomaly_-616kamr4-075f4047ca504348a178ccf55aded7f5-1794424837637.jpg` | Fail_Set | incorrect | 0 | 0;1;1 | 0;1;1 | match |
+| 51 | `anomaly_-616kamr4-20cab28fac1348729a5bef5f58af4474-1794424876904.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 52 | `anomaly_-616kamr4-2794c3832efa453082e9178a4185c4b8-1794424911677.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 53 | `anomaly_-616kamr4-36361d7ec32f4e3cad8842d208a410eb-1794424949472.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 54 | `anomaly_-616kamr4-40ea7a5c6f944841af93fa0ba987c8ba-1794424859738.jpg` | Fail_Set | incorrect_and_missing | 0 | 0;2;1 | 0;2;1 | match |
+| 55 | `anomaly_-616kamr4-4c0ffabcd9c9441cb32455bc76c9013f-1794424786445.jpg` | Fail_Set | incorrect_and_missing | 0 | 1;0;1 | 1;0;1 | match |
+| 56 | `anomaly_-616kamr4-4d2a0759492745d0b4ff2e5edbb56a48-1794424997340.jpg` | Fail_Set | incorrect_and_missing | 0 | 1;0;0 | 1;0;0 | match |
+| 57 | `anomaly_-616kamr4-5339fb6bd8f649e3bd04f1e161361bd5-1794424851460.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 58 | `anomaly_-616kamr4-69b1386b84714714a68374212da228b2-1794424801134.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 59 | `anomaly_-616kamr4-77dd8d24c24b4f82afec4aac5fd9a4e9-1794425010659.jpg` | Fail_Set | incorrect_and_missing | 0 | 1;0;1 | 1;0;1 | match |
+| 60 | `anomaly_-616kamr4-8c3400aefb1947909c1a85cc188923dd-1794424827095.jpg` | Fail_Set | incorrect_and_missing | 0 | 0;2;1 | 0;2;1 | match |
+| 61 | `anomaly_-616kamr4-ac414a009b3b4e45b4d3b285d8b5b0e8-1794424894452.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 62 | `anomaly_-616kamr4-b236a70bdf46469d85561f6fd571dedb-1794424988386.jpg` | Fail_Set | missing | 0 | 0;0;0 | 0;0;0 | match |
+| 63 | `anomaly_-616kamr4-b5842e226ded428dae6a86cca41807a7-1794424936449.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 64 | `anomaly_-616kamr4-b834c7a986704b1ca72e7458a6f5da23-1794425017628.jpg` | Fail_Set | incorrect_and_missing | 0 | 1;0;1 | 1;0;1 | match |
+| 65 | `anomaly_-616kamr4-c0a0e7f4c02c4c34a10e809a7f9e676d-1794424941851.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 66 | `anomaly_-616kamr4-c4aca2ea676e455288a14b4c504d7c6b-1794424984683.jpg` | Fail_Set | incorrect_and_missing | 0 | 0;1;1 | 0;1;1 | match |
+| 67 | `anomaly_-616kamr4-d13d98e7dafd4bc2938566b79330bf9a-1794424867721.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 68 | `anomaly_-616kamr4-e1c5a92691f74d808ec87cd067117a31-1794424980854.jpg` | Fail_Set | incorrect_and_missing | 0 | 0;1;1 | 0;1;1 | match |
+| 69 | `anomaly_-616kamr4-ee8754ebed1a47109bd4635e0fe3c055-1794424815304.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+| 70 | `anomaly_-616kamr4-f118bc6f3738484ba105b05b05997a36-1794424821210.jpg` | Fail_Set | incorrect | 0 | 1;1;1 | 1;1;1 | match |
+
+Final set sizes: Known_Good 37 / Fail_Set 33 / Occluded_Correct 0. They are unchanged because none of the four corrected rows is Known_Good, and each still names a misplaced or missing piece.
+
+## Derived_Manifest (task 3.2)
+
+- Source: the corrected manifest of 3.1, by the owner's decision, instead of `labeled/labeling-485efbd9/output.manifest` as 3.2's text names it.
+- `python3 datasets/rewrite_manifest_source_refs.py --manifest <corrected manifest> --out <run dir>/car-assembly-instances-r2-monochrome/output.manifest --from-prefix s3://dda-usecase-reinvent-326334468650-us-west-2/assembly-photos/ --to-prefix s3://dda-usecase-reinvent-326334468650-us-west-2/assembly-photos-monochrome/ --verify-dir /home/ubuntu/data/assembly-photos/monochrome` (21:36:53 UTC): exit 0, `lines: 70, rewritten: 70`.
+- Local path `/home/ubuntu/github/jp5/main/.agents/tasks/DefectDetectionApplication-docs-car-assembly-check-data-training-2026-11-27/car-assembly-instances-r2-monochrome/output.manifest`: 2,884,835 bytes, 70 lines including the zero-annotation line of `b236a70b`, sha256 `5c37be1b9a94ade52f90b0c08a5b7729dc1b9e7f4a426a305222ac7ce49f5db5`. Every `source-ref` is under `s3://dda-usecase-reinvent-326334468650-us-west-2/assembly-photos-monochrome/`.
+- All 70 rewritten `source-ref`s exist in S3 (read-only `list-objects-v2` of `assembly-photos-monochrome/`: 70 objects), each the size of its local grayscale file.
+- Key `labeled/car-assembly-instances-r2-monochrome/output.manifest`, created 2026-11-27 21:37:14 UTC by a create-only put: URI `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-monochrome/output.manifest`, 2,884,835 bytes, ETag `122a2f3085fa3b01b3dfaee8bf1223f5` (equal to the MD5).
+- Pre-Labeled Dataset `car-assembly-instances-r2-monochrome`: not registered. The owner's go-ahead covered the S3 writes only; the registration is a Portal write that needs its own go-ahead and the admin credential.
+
+## Split
+
+Task 3.3, 2026-11-27 21:38 UTC, on the corrected manifest, the Derived_Manifest and the corrected Triage_File.
+
+(a) `python3 datasets/check_assembly_manifests.py --labeled <corrected manifest> --derived <Derived_Manifest> --triage <triage> --images-mono /home/ubuntu/data/assembly-photos/monochrome`: exit 0 (`3.3/3.3a-check_assembly_manifests.txt`). Pairwise identity holds (`derived: 70 lines, 0 failures`). The split replay over the 70 gives 27 groups:
+
+| Split | Images | Known_Good | Fail_Set |
+|---|---|---|---|
+| train | 48 | 19 | 29 |
+| valid | 11 | 8 | 3 |
+| test | 11 | 10 | 1 |
+
+`train` holds Fail_Set images, so the stop rule of Requirement 2.3 does not apply. The `test` split is the held-out set of Requirement 2.4:
+
+| Test image | Triage set |
+|---|---|
+| `616kamr4-25cd63135740418aab47b748827e664c-1794343926392.jpg` | Known_Good |
+| `616kamr4-5659c384f0aa46a2b0e5a770f1adc8e3-1794344031719.jpg` | Known_Good |
+| `616kamr4-63c3bed825f24aab8db2e5de08fb7ac7-1794344264595.jpg` | Fail_Set |
+| `616kamr4-6bf7d19a9fb14b7baae572b389d41b61-1794344038437.jpg` | Known_Good |
+| `616kamr4-7cb6572e49b048299acf51c346d81077-1794343797536.jpg` | Known_Good |
+| `616kamr4-b46107f4166145fbac41507d6283fb9a-1794343931477.jpg` | Known_Good |
+| `616kamr4-d2a03de864e24638916f415f0ee889c6-1794344016631.jpg` | Known_Good |
+| `616kamr4-eb7b5271cdbd4ecc8b3dd5b526ea7b51-1794343782906.jpg` | Known_Good |
+| `616kamr4-f24b1c45564a4b368f8c4a9d2054939a-1794344181725.jpg` | Known_Good |
+| `616kamr4-fad39a5a9d8e471bb73b1f83316804ab-1794344287976.jpg` | Known_Good |
+| `616kamr4-ff787a14bd034634b35b68bedc601429-1794343675124.jpg` | Known_Good |
+
+The held-out set has one Fail_Set image (`63c3bed8`), so the test-set numbers rest almost entirely on Known_Good images.
+
+(b) The same command with `--images-color /home/ubuntu/data/assembly-photos/original` added: exit 0 (`3.3/3.3b-check_assembly_manifests.txt`). The colour replay gives the same 27 groups and the same 48 / 11 / 11 split, and the script reports `cross-set split identity: identical`: each of the 70 filenames falls in the same split for the grayscale and the colour images (Requirement 11.2).
