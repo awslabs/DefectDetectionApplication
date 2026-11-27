@@ -336,12 +336,12 @@ All five rows read "roof-top view (set A orientation) … seated; all three flus
 
 ## Reference layout — labels (task 6.2)
 
-The label run of 6.2, 2026-11-27 23:24:57–23:25:07 UTC, local files only (`tools/run_6_2.sh` in the run directory; `python3` 3.9.5 with OpenCV 4.13, worktree `9910ff79`). Outputs are under `6.2/` in the run directory.
+The label run of 6.2, 2026-11-27 23:24:57–23:25:07 UTC, local files only (`tools/run_6_2.sh` in the run directory; `python3` 3.9.5 with OpenCV 4.13, worktree `9910ff79`). Outputs are under `6.2/` in the run directory. After the owner's Triage_File correction it was re-run at 23:54:19–23:55:03 UTC (below), with outputs under `6.2/triage-fix/`.
 
 Inputs:
 - The golden sample of gate 0.7, `616kamr4-1699e476b4a44b298fb1782a4587ffac-1794343882246.jpg`.
 - The corrected labeled manifest (sha256 `fa99f8d5…8444`), which by the owner's decision is the input from 3.2 on. Its line 2, the golden sample, is byte-identical to the line in `labeled/labeling-485efbd9/output.manifest`.
-- The corrected Triage_File (sha256 `9d371412…6acd`).
+- The corrected Triage_File (sha256 `9d371412…6acd`). The re-run reads it after the 6.2 correction of two rows (sha256 `d2727052…2b43`).
 - The 11 `test` names of 3.3 (`6.2/test-files.txt`; all 11 are lines of the manifest).
 
 **Capture.** `python3 datasets/layout_reference.py --manifest <corrected manifest> --source-ref s3://dda-usecase-reinvent-326334468650-us-west-2/assembly-photos/616kamr4-1699e476b4a44b298fb1782a4587ffac-1794343882246.jpg --triage <triage> --out 6.2/expected_regions.json` exits 0. The defaults applied: at most 64 vertices, polygon IoU ≥ 0.98, all three labels required. The script accepted the row as Known_Good. Output:
@@ -377,13 +377,14 @@ Occluded_Correct (no expectation):
 
 - **Known_Good table.** All 37 rows are in the distribution: no would-be-missing and no duplicate. The lowest scores are front_fender 0.9307, rear_fender 0.9061 and roof 0.8680. The test rows' lowest are 0.9307, 0.9061 and 0.8799.
 - **Margin rows.** A fender scored against the other fender's region gives at most 0.0035 (front) and 0.0030 (rear). A roof scored against the vertically flipped roof region gives at most 0.5336.
-- **Recommendation.** `recommended_min_iou = 0.70 (source: labels)`: the rule of Requirement 4.6(a) reaches its 0.70 ceiling on every class. **No `min_iou` is set here.** By the parent session's instruction (2026-11-27), threshold calibration stays with the steps that own it: 21.2 on the grayscale model's predicted masks, 22.2 on the colour model's.
-- **Fail_Set true-fail check at 0.70.** All 33 Fail_Set images fail, and none passes. The listing is not empty: one triage-named piece comes back `ok` on each of two images, both with `occluder = none` and `confidence = high`:
+- **Recommendation.** `recommended_min_iou = 0.70 (source: labels)`: the rule of Requirement 4.6(a) reaches its 0.70 ceiling on every class.
+- **Chosen value: `min_iou` = 0.70**, 6.2's label-based value, by the owner's decision of 2026-11-27 (relayed by the parent session; the first run left it unset on the parent session's instruction). It is the rule's value. The Known_Good minima are 0.9307 / 0.9061 / 0.8680. The cross-region maxima are 0.0035 / 0.0030 for a fender scored against the other fender's region and 0.5336 for a roof scored against the flipped roof region. The value feeds 13.3 and 20.1. 21.2 (grayscale) and 22.2 (colour) still recalibrate it from predicted masks.
+- **Fail_Set true-fail check at 0.70, first run** (before the Triage_File correction below). All 33 Fail_Set images fail, and none passes. The listing is not empty: one triage-named piece comes back `ok` on each of two images, both with `occluder = none` and `confidence = high`:
   - `anomaly_-616kamr4-77dd8d24c24b4f82afec4aac5fd9a4e9-1794425010659.jpg`: the roof scores 0.8270. The row names it misplaced ("black roof lies rotated ~10 deg and shifted, not seated in the roof pocket"). The image still fails: front_fender misplaced 0.0000, rear_fender missing.
   - `anomaly_-616kamr4-b834c7a986704b1ca72e7458a6f5da23-1794425017628.jpg`: the roof scores 0.8410. The row names it misplaced ("black roof lies rotated and shifted, not seated in the roof pocket"). The image still fails: front_fender misplaced 0.0000, rear_fender missing.
 - **Roof scores by set and capture session** (from the per-image table below):
 
-| Set | Triage `set` (capture session) | Roof named in the row | Images | Lowest roof IoU | Highest roof IoU |
+| Set | Triage `set` (capture session) | Roof named in the row before the 6.2 correction | Images | Lowest roof IoU | Highest roof IoU |
 |---|---|---|---|---|---|
 | Known_Good | assembly48 | no | 37 | 0.8680 (`dc86b0bc`) | 0.9870 (`1699e476`, the golden sample) |
 | Fail_Set | assembly48 | no | 11 | 0.8603 (`fbfee894`) | 0.9514 (`63c3bed8`) |
@@ -393,7 +394,7 @@ Occluded_Correct (no expectation):
 
 The 17 seated roofs of the 21-image anomaly session score 0.8271 to 0.9029. The two roofs that are not seated (0.8270 and 0.8410) sit at the bottom of that range, so no roof threshold separates them from the seated roofs of their own session. A threshold above 0.8410 would flag both, but it is above the rule's 0.70 ceiling. It would also report four seated roofs of that session as misplaced (0.8271 to 0.8398), though those images fail on their fenders either way.
 
-**Open, the owner's decision (6.2).** The task requires an empty Fail_Set listing. A non-empty one means "the reference, the labels or a triage row need attention before deployment; the owner decides which". The task's box stays unticked until the owner decides.
+**Open point after the first run.** The task requires an empty Fail_Set listing. A non-empty one means "the reference, the labels or a triage row need attention before deployment; the owner decides which". The evidence below was put to the owner.
 
 **Follow-up evidence for that decision** (2026-11-27 23:39:49–23:39:55 UTC, local files only; `tools/run_6_2_followup.sh` in the run directory, log `6.2/followup.log`):
 
@@ -402,9 +403,50 @@ The 17 seated roofs of the 21-image anomaly session score 0.8271 to 0.9029. The 
   - On lines 59 and 64 the labeled roof follows the piece. The piece is tilted: its flat edge drops from left to right, and its right end sits in the empty right-hand fender pocket.
   - On the four seated roofs the flat edge is level. Line 57 scores low (0.8271) because its label polygon overshoots the piece's curved edge at the upper left.
   - So the labels and the reference look right. The two tilted roofs score 0.8270 and 0.8410, inside the range of seated roofs (0.8271 to 0.9870), and no Position_Score threshold separates a tilt of this size from a seated roof.
-- **Consequence for later steps.** 21.2 and 22.2 read the same Triage_File. A Fail_Set piece reported `ok` in their listings is treated as the class-from-position signal: the run stops under 0.8's residual rule. If the predicted roof masks follow these two tilted pieces as the labels do, the two roofs will be listed there too.
+- **Why it matters for later steps.** 21.2 and 22.2 read the same Triage_File. A Fail_Set piece reported `ok` in their listings is treated as the class-from-position signal: the run stops under 0.8's residual rule. With the two roofs still named, the predicted roof masks would probably follow the tilted pieces as the labels do, and the two roofs would be listed there too.
 
-**Per-image scores at `min_iou` 0.70.** Every line is checked with the functions `--calibrate` uses (`load_manifest_images`, `layout.check_layout`, `min_confidence` 0.5, the default `min_outline_overlap`), via `tools/per_image_layout.py` (`6.2/6.2-per-image.tsv`). Each cell gives the status and the Position_Score. A `missing` class has no instance. A `duplicate` class has two instances, both in the triage row's `piece_counts`.
+**The owner's decision (2026-11-27, relayed by the parent session): option B.** The two Triage_File rows are corrected, and the tilt is recorded as a known limit. The other options put to the owner were A, change nothing and exempt these two roofs from 0.8's stop rule in 21.2 and 22.2, and C, fix the labels or capture from another reference. C was not recommended, because the labels follow the pieces and every candidate reference reads both roofs `ok`.
+
+**Known limit (owner decision, 2026-11-27).** The Layout Check's IoU test does not detect a roof that is tilted while still over its pocket. The two tilted roofs score 0.8270 (`77dd8d24`) and 0.8410 (`b834c7a9`), and the seated roofs score 0.8271 to 0.9870. The first tilted roof sits 0.0001 below that range and the second inside it, so no `min_iou` flags both tilted roofs without also flagging seated ones. The Fail_Set therefore no longer expects these two roofs to be flagged. Both images still fail on their fenders: front_fender misplaced, rear_fender missing.
+
+**Triage_File correction** (2026-11-27 23:54:19 UTC, local; `tools/run_6_2_triage_fix.sh` and `tools/fix_triage_roofs.py` in the run directory, log `6.2/triage-fix.log`, outputs in `6.2/triage-fix/`):
+
+- Backup first: `/home/ubuntu/github/jp5/main/.agents/tasks/car-assembly-check/placement-triage.v4.csv`, made with `cp -p --no-clobber`. It is byte-identical to the file before the edit (sha256 `9d371412…6acd`).
+- The edit script refuses unless the file's sha256 and every old field value match. It replaces the file atomically and keeps the CRLF line ends and the CSV quoting. `diff placement-triage.v4.csv placement-triage.csv` shows only file lines 60 and 65, the two rows (`6.2/triage-fix/placement-triage.v4-to-current.diff`). New sha256 `d2727052f5daa7e2af7a7d37bdd1f0ba18de335348e0ce0b244f5bd451e52b43`, 34,808 bytes.
+
+| File line | Image | `misplaced_pieces` before | `misplaced_pieces` after |
+|---|---|---|---|
+| 60 | `anomaly_-616kamr4-77dd8d24c24b4f82afec4aac5fd9a4e9-1794425010659.jpg` | `front_fender;roof` | `front_fender` |
+| 65 | `anomaly_-616kamr4-b834c7a986704b1ca72e7458a6f5da23-1794425017628.jpg` | `front_fender;roof` | `front_fender` |
+
+- Kept on both rows: `verdict = incorrect_and_missing`, `missing_pieces = rear_fender`, `piece_counts = front_fender=1;rear_fender=0;roof=1`. Appended to `notes`: "Owner correction 2026-11-27 after task 6.2: roof tilted, not seated; misplaced_pieces changed from front_fender;roof to front_fender, because the Layout Check's IoU does not detect a roof tilted while still over its pocket (a known limit, recorded in verification-notes.md for task 6.2); verdict, missing_pieces and piece_counts kept" (`6.2/triage-fix/triage-fix-fields.txt`).
+
+**Re-confirmation, and a re-run of every `--triage` consumer run so far** (0.10(a); the same run, 23:54:20–23:55:03 UTC, worktree `85e2f332`):
+
+- Reader: `python3 datasets/assembly_triage.py --triage <triage>` exits 0, lists nothing and prints Known_Good 37 / Fail_Set 33 / Occluded_Correct 0. Compared with 3.1's final reader output, only the two rows' lines change.
+- 3.1: `check_assembly_manifests.py --labeled <corrected manifest> --triage <triage> --expect-lines 70` exits 0, and the output is identical to 3.1's final run.
+- 3.3: both split checks (`--derived <Derived_Manifest> --images-mono <gray-70>`, then with `--images-color <colour-70>` as well) exit 0, and their outputs are identical to 3.3's. The split is unchanged.
+- 6.2 capture: exit 0. The regions are byte-identical to `6.2/expected_regions.json`.
+- 6.2 calibration: `--calibrate <corrected manifest> --regions 6.2/expected_regions.json --triage <triage> --test-files 6.2/test-files.txt` exits **0** with the same table, and the Fail_Set listing is empty. Output, verbatim (`6.2/triage-fix/6.2-calibrate.txt`):
+
+```
+source: labels
+label | n | min | p5 | median | max | min(test) | swapped | flipped_roof | recommended_min_iou
+front_fender | 37 | 0.9307 | 0.9335 | 0.9468 | 0.9832 | 0.9307 | 0.0035 | - | 0.70
+rear_fender | 37 | 0.9061 | 0.9169 | 0.9411 | 0.9858 | 0.9061 | 0.0030 | - | 0.70
+roof | 37 | 0.8680 | 0.8747 | 0.9111 | 0.9870 | 0.8799 | - | 0.5336 | 0.70
+recommended_min_iou = 0.70 (source: labels)
+check at min_iou = 0.70
+Fail_Set true-fail check (file | set | expected pieces | verdict | pieces not flagged):
+  (empty: every Fail_Set image fails with its pieces flagged or missing)
+Occluded_Correct (no expectation):
+```
+
+- Per-image check at 0.70 (`tools/per_image_layout.py`): exit 0, no unexpected image. All 37 Known_Good images pass, and all 33 Fail_Set images fail with their named pieces flagged or missing. Every score and verdict is identical to the first run; only the triage-named columns of lines 59 and 64 change.
+- 2.4's smoke test: `cd edge-cv-portal/backend && /home/ubuntu/.dda-test-venv/bin/python -m pytest tests/test_datasets_assembly_triage.py -q -p no:cacheprovider -rP` gives 29 passed and prints Known_Good 37 / Fail_Set 33 / Occluded_Correct 0.
+- 6.2's Verify command: `cd edge-cv-portal/backend && /home/ubuntu/.dda-test-venv/bin/python -m pytest tests/test_datasets_layout_reference.py -q -p no:cacheprovider` gives 23 passed and 6 skipped (cv2 is absent in the venv). The same file under `python3` (OpenCV 4.13) gives 29 passed.
+
+**Per-image scores at `min_iou` 0.70.** Every line is checked with the functions `--calibrate` uses (`load_manifest_images`, `layout.check_layout`, `min_confidence` 0.5, the default `min_outline_overlap`), via `tools/per_image_layout.py`. Each cell gives the status and the Position_Score. A `missing` class has no instance. A `duplicate` class has two instances, both in the triage row's `piece_counts`. The table is the re-run's, after the Triage_File correction (`6.2/triage-fix/6.2-per-image.tsv`). Its scores and verdicts are identical to the first run's (`6.2/6.2-per-image.tsv`). In the first run, lines 59 and 64 named `front_fender;rear_fender;roof`, and their roof came back `ok`.
 
 | Line | Image | Set | front_fender | rear_fender | roof | Check | Triage-named pieces | Named piece `ok` |
 |---|---|---|---|---|---|---|---|---|
@@ -466,12 +508,12 @@ The 17 seated roofs of the 21-image anomaly session score 0.8271 to 0.9029. The 
 | 56 | `anomaly_-616kamr4-4d2a0759492745d0b4ff2e5edbb56a48-1794424997340.jpg` | Fail_Set | misplaced 0.0000 | missing | missing | fail | front_fender;rear_fender;roof | - |
 | 57 | `anomaly_-616kamr4-5339fb6bd8f649e3bd04f1e161361bd5-1794424851460.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8271 | fail | front_fender;rear_fender | - |
 | 58 | `anomaly_-616kamr4-69b1386b84714714a68374212da228b2-1794424801134.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8689 | fail | front_fender;rear_fender | - |
-| 59 | `anomaly_-616kamr4-77dd8d24c24b4f82afec4aac5fd9a4e9-1794425010659.jpg` | Fail_Set | misplaced 0.0000 | missing | ok 0.8270 | fail | front_fender;rear_fender;roof | roof |
+| 59 | `anomaly_-616kamr4-77dd8d24c24b4f82afec4aac5fd9a4e9-1794425010659.jpg` | Fail_Set | misplaced 0.0000 | missing | ok 0.8270 | fail | front_fender;rear_fender | - |
 | 60 | `anomaly_-616kamr4-8c3400aefb1947909c1a85cc188923dd-1794424827095.jpg` | Fail_Set | missing | duplicate 0.9195 | ok 0.8624 | fail | front_fender;rear_fender | - |
 | 61 | `anomaly_-616kamr4-ac414a009b3b4e45b4d3b285d8b5b0e8-1794424894452.jpg` | Fail_Set | misplaced 0.0023 | misplaced 0.0000 | ok 0.8886 | fail | front_fender;rear_fender | - |
 | 62 | `anomaly_-616kamr4-b236a70bdf46469d85561f6fd571dedb-1794424988386.jpg` | Fail_Set | missing | missing | missing | fail | front_fender;rear_fender;roof | - |
 | 63 | `anomaly_-616kamr4-b5842e226ded428dae6a86cca41807a7-1794424936449.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8719 | fail | front_fender;rear_fender | - |
-| 64 | `anomaly_-616kamr4-b834c7a986704b1ca72e7458a6f5da23-1794425017628.jpg` | Fail_Set | misplaced 0.0000 | missing | ok 0.8410 | fail | front_fender;rear_fender;roof | roof |
+| 64 | `anomaly_-616kamr4-b834c7a986704b1ca72e7458a6f5da23-1794425017628.jpg` | Fail_Set | misplaced 0.0000 | missing | ok 0.8410 | fail | front_fender;rear_fender | - |
 | 65 | `anomaly_-616kamr4-c0a0e7f4c02c4c34a10e809a7f9e676d-1794424941851.jpg` | Fail_Set | misplaced 0.0031 | misplaced 0.0000 | ok 0.8398 | fail | front_fender;rear_fender | - |
 | 66 | `anomaly_-616kamr4-c4aca2ea676e455288a14b4c504d7c6b-1794424984683.jpg` | Fail_Set | missing | misplaced 0.0000 | ok 0.8648 | fail | front_fender;rear_fender | - |
 | 67 | `anomaly_-616kamr4-d13d98e7dafd4bc2938566b79330bf9a-1794424867721.jpg` | Fail_Set | misplaced 0.0000 | misplaced 0.0000 | ok 0.8312 | fail | front_fender;rear_fender | - |
