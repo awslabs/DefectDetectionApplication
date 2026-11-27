@@ -262,10 +262,23 @@ Final set sizes: Known_Good 37 / Fail_Set 33 / Occluded_Correct 0. They are unch
 - Local path `/home/ubuntu/github/jp5/main/.agents/tasks/DefectDetectionApplication-docs-car-assembly-check-data-training-2026-11-27/car-assembly-instances-r2-monochrome/output.manifest`: 2,884,835 bytes, 70 lines including the zero-annotation line of `b236a70b`, sha256 `5c37be1b9a94ade52f90b0c08a5b7729dc1b9e7f4a426a305222ac7ce49f5db5`. Every `source-ref` is under `s3://dda-usecase-reinvent-326334468650-us-west-2/assembly-photos-monochrome/`.
 - All 70 rewritten `source-ref`s exist in S3 (read-only `list-objects-v2` of `assembly-photos-monochrome/`: 70 objects), each the size of its local grayscale file.
 - Key `labeled/car-assembly-instances-r2-monochrome/output.manifest`, created 2026-11-27 21:37:14 UTC by a create-only put: URI `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-monochrome/output.manifest`, 2,884,835 bytes, ETag `122a2f3085fa3b01b3dfaee8bf1223f5` (equal to the MD5).
-- Pre-Labeled Datasets: not registered yet. The owner's direction (relayed by the parent session, 2026-11-27) is to register two:
-  - `car-assembly-instances-r2-monochrome`, for this Derived_Manifest (task 3.2);
-  - `car-assembly-instances-r2-corrected`, for the corrected colour manifest. The colour job of 4.1(b) then trains on it instead of `labeled/labeling-485efbd9/output.manifest`, so that both jobs train on the same corrected labels.
-- The registration waits for the owner's go-ahead, the choice of how the admin credential is supplied, and the end of the 18.2 demo deploy. It is prepared as `tools/register-prelabeled-datasets-prompt.sh check|register` in the run directory. The script reads the credential at a hidden prompt and keeps it only in the environment of the one Python process. It creates nothing unless both manifests validate on the Portal (valid, 70 images, the expected image prefix) and no listed dataset conflicts.
+- Pre-Labeled Datasets, registered 2026-11-27 22:41:25 UTC on the demo Portal, use case `reinvent`, on the owner's go-ahead (relayed by the parent session). By the owner's decision there are two, so that the grayscale and colour jobs train on the same corrected labels:
+
+| Dataset name | dataset_id | Manifest | Used by |
+|---|---|---|---|
+| `car-assembly-instances-r2-monochrome` | `e60f0f6f-8966-41af-b856-6504a39c2a54` | `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-monochrome/output.manifest` (this Derived_Manifest) | 4.1(a), the grayscale job (task 3.2's dataset) |
+| `car-assembly-instances-r2-corrected` | `11b142b2-5128-4d09-8e55-4e3b93953d11` | `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-corrected/output.manifest` (the corrected colour manifest of 3.1) | 4.1(b), the colour job |
+
+- **Owner-decided deviation for 4.1(b):** the colour job trains on `car-assembly-instances-r2-corrected` instead of the labeling job's own manifest `labeled/labeling-485efbd9/output.manifest`, which keeps the two label errors that 3.1 corrected.
+- Both records: `task_type = unknown` (cosmetic for an instance manifest, as the requirements' Facts say), `image_count = 70`, `created_at` 1795819285, `created_by = tmp-cac-data-20261127T224112Z@example.com`. That creator is the temporary account below, now deleted.
+- Before the registration, `POST /datasets/validate-manifest` found each manifest valid: 70 images, no error or warning, the first `source-ref` under `assembly-photos-monochrome/` and `assembly-photos/` respectively. The use case listed no dataset before and exactly these two after.
+- **Credential method A (owner decision):** one temporary PortalAdmin, made the way the PR #173 lab check made one (`deploy-lab.md`):
+  - The Cognito account `tmp-cac-data-20261127T224112Z` (sub `c8b1a310-d0a1-70cb-3cd4-dffeae2975d3`), created 22:41:13 UTC with `AdminCreateUser` and `MessageAction SUPPRESS` (no email was sent), the address `<username>@example.com` and `custom:role=PortalAdmin`.
+  - Its one global registry row (`PortalAdmin`, `enabled`) in `dda-portal-user-roles`, written at 22:41:14 UTC.
+  - Its password was made in the registering process with `secrets` and passed only as a function argument; it is in no file, command line, environment or log.
+  - Deleted at 22:41:26 UTC, registry row first, then the account. Read back: `AdminGetUser` gives `UserNotFoundException`, with 0 registry rows for the sub and 0 with the username.
+  - The pool has no Lambda triggers and MFA is off, so the sign-in wrote no Portal record. The audit log holds 0 entries for the sub.
+- Records: `3.2-register/` in the run directory (`temp-user.json`, `temp-user-deleted.json`, `audit-entries.json`, `temp-admin-summary.json`, and the request records of the check and register runs). They hold no password or token. Scripts: `tools/register_with_temp_admin.py` and `tools/register_prelabeled_datasets.py`.
 
 ## Split
 
