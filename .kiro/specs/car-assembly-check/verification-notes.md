@@ -680,3 +680,35 @@ Polled read-only with `tools/poll_training_job.py`. The records are in `4.1b-col
   - Labels: this job trained on the corrected colour manifest, sha256 `fa99f8d5…8444`, checked at the launch. The grayscale job's Derived_Manifest was rewritten from that manifest with only the `source-ref`s changed (3.2), and 3.3(a)'s pairwise identity check found 0 failures.
   - Split: the converter's counts above equal the grayscale job's. Both jobs bundle the same converter, byte for byte (`4.1b-color/sourcedir-check.txt`). The 70 colour images in S3 were byte-identical to those of the 4.1-split replay at 06:33 UTC, before the launch, and that replay gives each of the 70 files the same split in both variants.
 - **Open in group 4.** 4.3, packaging and publishing both records, needs the owner's go. 4.4, the comparison check, follows it.
+
+## Packaging and publishing (task 4.3)
+
+### 4.3, packaging both records (2026-11-28 23:51 UTC)
+
+The owner's go, relayed by the parent session at 23:50 UTC, with credential method A. The tool is `tools/package_publish_with_temp_admin.py package`, run by `tools/run_4_3.sh`. The records are in the run directory: `4.3/preflight/`, `4.3/20261128T224703Z-package-check/`, `4.3/20261128T235110Z-package/`, `4.3/PACKAGED.json` and `4.3/run.log`.
+
+- **Before.**
+  - Read-only, 22:39–22:47 UTC: both training records are `Completed`, with `runtime onnx`, `model_type instance_segmentation`, `detection.detection_arch rf_detr_seg`, `detection.output_mode instance` and the artifacts of 4.2. Neither had `packaged_components` or `published_components`. No `model-*` Greengrass component and no model-registry item (`dda-portal-models`) existed, and the use-case bucket had nothing under `model_artifacts/`.
+  - The PackagingHandler (900 s, 3,008 MB, 8 GB `/tmp`, `PORTAL_RFDETR_SEG_ENABLED true`) and the GreengrassPublishHandler run deploy #2's functions asset, CodeSha256 `1cuM9m6tStAwq97T6kIp+tpEfXtAlAAawoOZomsSB1U=`. The deployed `packaging.py` and `greengrass_publish.py`, and the shared layer's `detection_training.py` and `shared_utils.py` (`SharedLayer27DFABF0:10`), are byte-identical to the worktree's.
+  - The run's prechecks (23:51:10–23:51:12 UTC) passed. The deploy checks at 23:51:14, 23:51:22 and 23:51:37 UTC were clear: no `EdgeCVPortal*` stack was in progress or had changed in the last 300 s, and no change set was pending. The 22 old `REVIEW_IN_PROGRESS` shells are excluded, as at every earlier check.
+- **Requests.** For each record, gray first: `GET /training/{id}` (the model page's load), then `POST /training/{id}/package` with `{"output_mode": "instance"}`, the body the Package Models button sends for a trained Seg record. Each POST was sent once.
+- **Answers.**
+  - Gray `71005228-95e9-46cb-a67a-d2644bb3b328`: HTTP 200 at 23:51:35 UTC after 13.4 s, "Packaged detection (ONNX) component for 4 target(s)".
+  - Colour `1c59fb7f-fffb-4674-be17-4ccffb923641`: HTTP 200 at 23:51:49 UTC after 11.7 s, with the same message.
+  - Each record now has `packaged_output_mode instance` and `packaged_components` for `jetson-xavier-jp5`, `jetson-xavier-jp6`, `jetson-xavier-jp7` and `x86_64-cpu`. All four are `packaged` and point at the record's one ZIP. The colour record's `GET` also wrote its `metrics` from SageMaker's final metrics, the six values of 4.2.
+  - The PackagingHandler's log shows the two invocations (11.9 s and 11.6 s, at most 645 MB used) with no warning. It logged no ONNX IR rewrite, and the `model.onnx` in each ZIP has the artifact's size, 123,192,164 bytes.
+- **Component ZIPs**, in `s3://dda-usecase-reinvent-326334468650-us-west-2/`:
+
+  | Model | ZIP key | Bytes | sha256 | `model.onnx` sha256 |
+  |---|---|---|---|---|
+  | `car-assembly-seg-gray` | `model_artifacts/model-040e795cd349/040e795cd349_greengrass_model_component.zip` | 113,991,231 | `3694772a5d344b4aa7d142e0bfa302300ce46de8c71e7f0756a3248e9970998c` | `01b50f16b246d96ef715c986b8720e84d352d79afda1be926e36e801ea8ff561` |
+  | `car-assembly-seg-color` | `model_artifacts/model-d336c5cd6dfa/d336c5cd6dfa_greengrass_model_component.zip` | 113,988,530 | `f5ea45cf988f7f137912fca5be828109de9fa769b74708347a382c130d32ff7d` | `0997a316855beec289ec8180ac78e34ad1bebe51283bcdd4f09902b06de16c60` |
+
+  Each ZIP has two members, `manifest.json` (1,648 bytes) and `rf_detr_instance_segmentation/model.onnx`. These are the only two objects under `model_artifacts/` after the run.
+- **Manifest check** (read-only: each ZIP downloaded to a temporary directory, read and removed). The two `manifest.json` files are identical, and each passes all 17 checks:
+  - `detection.output_names` is present and is `["dets", "labels", "masks"]`, the trainer's `onnx_output_names` (Requirement 3.3: the three-class Seg model gives boxes and logits the same shape, `[1, 100, 4]`).
+  - The stage type is `rf_detr_instance_segmentation`, and `model.onnx` sits in that directory.
+  - `detection`: `layout rf_detr`, `output_mode instance`, `num_classes 3`, `class_names ["front_fender", "rear_fender", "roof"]`, `score_threshold 0.5`, `mask_threshold 0.5`, `top_k 100`, `network_input 384`, `preserve_aspect false`.
+  - The stage has `normalize true`, `threshold 0.5`, `output_shape [1, 100, 4]` and `output_shapes [[1, 100, 4], [1, 100, 4], [1, 100, 96, 96]]`. The input shape is `[1, 3, 384, 384]`, `runtime onnx`, `task object_detection`, and `pixel_level_classes.names` is `background` plus the three classes.
+- **Temporary account.** `tmp-cac-pkg-20261128T235114Z` (sub `1821e3c0-4021-700a-04e5-566ad99c80ac`) was created at 23:51:14 UTC and deleted at 23:51:50 UTC. Read back, `AdminGetUser` gives `UserNotFoundException`, with 0 registry rows for the sub and 0 with the username. Its two audit entries, `package_components` with `success` for each record, are kept.
+- **Not published.** Packaging created no Greengrass component, no model-registry item and no deployment. Publishing needs its own go.
