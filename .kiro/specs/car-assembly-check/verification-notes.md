@@ -579,3 +579,18 @@ The parent session released the launch after deploy #2: commit `f9e1a7f9`, the m
   - D: a trainer change that evaluates the masks at the mask head's resolution. It needs a code change and a deploy, and it changes the mask metric.
   - For A to C, also a higher `max_runtime_seconds` for both jobs.
   - Nothing is relaunched without the owner's go, and 4.1(b) has not been launched.
+
+### Owner deviation from Requirement 3.1 for both jobs (2026-11-28)
+
+- **Decision.** After the OOM above, the owner chose option A of `4.1a-gray/diagnosis/failure-diagnosis.md` in the run directory (relayed by the parent session). Both 4.1(a) and 4.1(b) run with:
+  - **`instance_type = ml.g5.xlarge`** (NVIDIA A10G, 24 GB) instead of Requirement 3.1's `ml.g4dn.xlarge`;
+  - **`max_runtime_seconds = 21600`** instead of the Create Training form's default 10800.
+- **Unchanged from the 04:33:57 UTC request.**
+  - The two Pre-Labeled Datasets and their labels, and the split of 4.1-split.
+  - The hyperparameters: `rfdetr_seg_size small`, `resolution 384`, `epochs 100`, `batch 4`, `grad_accum 4`, `lr 0.0001`, `patience 10`, `score_threshold 0.5` and `mask_threshold 0.5`.
+  - `detection_arch rf_detr_seg`, `base_model {kind: published, ref: small}` and `output_mode instance`.
+  - The model names and versions (`car-assembly-seg-gray` and `car-assembly-seg-color`, both 1.0.0), and credential method A.
+  - The grayscale relaunch request differs from the 04:33:57 one in these two fields only (`4.1a-gray/request-diff-relaunch.txt`, computed from the launch tool offline).
+- **The A/B stays valid.** Both jobs get the same instance type and limit, so they still differ only in dataset and model name (Requirement 11.2, 4.4). The launch tool `tools/launch_training_with_temp_admin.py` holds the settings once (`SETTINGS`) for both variants. The offline check gives exactly `dataset_manifest_s3` and `model_name` as the colour-versus-grayscale differences.
+- **The failed attempt stays as it is.** The SageMaker job `car-assembly-seg-gray-20261128-043357` and the Portal training record `b40082cc-3a16-4bf8-9116-c3f81834bf0e` are not deleted. The launch marker is kept as `4.1a-gray/LAUNCHED.failed-attempt-1.car-assembly-seg-gray-20261128-043357.json`, and the poll records stay in `4.1a-gray/poll/`. The poll tool now writes each job's records to `<variant dir>/poll-<training job name>/`.
+- **Double-launch guard.** The launch tool accepts, per variant, only these known failed attempts beside a new launch. Any other job or Portal record of the model name, or a job in progress on `ml.g5.xlarge`, refuses the launch. The quota `ml.g5.xlarge for training job usage` is 1, so the jobs stay serialised.
