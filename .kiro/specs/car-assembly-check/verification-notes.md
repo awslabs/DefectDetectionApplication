@@ -594,3 +594,20 @@ The parent session released the launch after deploy #2: commit `f9e1a7f9`, the m
 - **The A/B stays valid.** Both jobs get the same instance type and limit, so they still differ only in dataset and model name (Requirement 11.2, 4.4). The launch tool `tools/launch_training_with_temp_admin.py` holds the settings once (`SETTINGS`) for both variants. The offline check gives exactly `dataset_manifest_s3` and `model_name` as the colour-versus-grayscale differences.
 - **The failed attempt stays as it is.** The SageMaker job `car-assembly-seg-gray-20261128-043357` and the Portal training record `b40082cc-3a16-4bf8-9116-c3f81834bf0e` are not deleted. The launch marker is kept as `4.1a-gray/LAUNCHED.failed-attempt-1.car-assembly-seg-gray-20261128-043357.json`, and the poll records stay in `4.1a-gray/poll/`. The poll tool now writes each job's records to `<variant dir>/poll-<training job name>/`.
 - **Double-launch guard.** The launch tool accepts, per variant, only these known failed attempts beside a new launch. Any other job or Portal record of the model name, or a job in progress on `ml.g5.xlarge`, refuses the launch. The quota `ml.g5.xlarge for training job usage` is 1, so the jobs stay serialised.
+
+### 4.1(a), the grayscale job: relaunched on `ml.g5.xlarge` (2026-11-28 05:16:28 UTC)
+
+The owner's go, relayed by the parent session, with credential method A. The records are `4.1a-gray/preflight-20261128T051514Z.txt`, `4.1a-gray/20261128T051604Z-check/`, `4.1a-gray/20261128T051610Z-launch/` and `4.1a-gray/run.log` in the run directory.
+
+- **Before the launch.**
+  - At 05:15:14 UTC the `dda-usw2` session was valid. No `EdgeCVPortal*` stack was in progress (20 `UPDATE_COMPLETE`, plus the 22 old `REVIEW_IN_PROGRESS` shells, excluded), and the latest change was 03:24:56 UTC.
+  - The TrainingHandler had LastModified 2026-11-28T03:10:31Z and CodeSha256 `agKPgyDIMQ/Za106cvYlOHD2IHIq/vy2CIwZLm0PQMk=`, the same as at 04:33. Its `training.py` takes `instance_type` and `max_runtime_seconds` from the request without an allow-list.
+  - The check mode (05:16:04–05:16:09 UTC) and the launch's own prechecks passed. The only SageMaker job of the model name was the known failed one (`Failed`), and none was in progress on `ml.g5.xlarge`. `GET /training` listed only the known failed record `b40082cc-…`, with status `Failed`.
+  - The deploy checks at 05:16:16 and 05:16:27 UTC were clear.
+- **Request.** `POST /training` at 05:16:28 UTC: the 04:33:57 request with `instance_type ml.g5.xlarge` and `max_runtime_seconds 21600` (`10-create-training.json`).
+- **Answer: HTTP 201.**
+  - Portal training id **`71005228-95e9-46cb-a67a-d2644bb3b328`**, read as `InProgress`.
+  - SageMaker job **`car-assembly-seg-gray-20261128-051628`**, created 05:16:28 UTC, `InProgress / Pending`.
+  - `DescribeTrainingJob` (`12-sagemaker-describe.json`) shows `ml.g5.xlarge`, one instance, a 60 GB volume and `MaxRuntimeInSeconds 21600`, with the same DLC image, `train_rfdetr_seg.py` and environment as the failed job. The output path is `s3://dda-usecase-reinvent-326334468650-us-west-2/models/training/car-assembly-seg-gray-20261128-051628`.
+- **Temporary account.** `tmp-cac-train-20261128T051615Z` (sub `089113d0-7051-70bc-f593-8d96600b1e8d`) was created at 05:16:16 UTC and deleted at 05:16:29 UTC. Read back, `AdminGetUser` gives `UserNotFoundException`, with 0 registry rows for the sub and 0 with the username. The audit log keeps its one entry, `create_training_job`.
+- **4.1(b) has not been launched.** The train-colour step launches it after this job ends.
