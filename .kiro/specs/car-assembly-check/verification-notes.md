@@ -558,3 +558,24 @@ The parent session released the launch after deploy #2: commit `f9e1a7f9`, the m
   - `DescribeTrainingJob` (`12-sagemaker-describe.json`) shows the DLC `763104351884.dkr.ecr.us-west-2.amazonaws.com/pytorch-training:2.5.1-gpu-py311-cu124-ubuntu22.04-sagemaker`, `sagemaker_program train_rfdetr_seg.py` and the environment `RFDETR_SEG_SIZE small`, `RESOLUTION 384`, `EPOCHS 100`, `BATCH 4`, `GRAD_ACCUM 4`, `LR 0.0001`, `PATIENCE 10`, `ONNX_OPSET 17`, with `MANIFEST_S3` = the Derived_Manifest. It also shows one `ml.g4dn.xlarge` with a 60 GB volume, `MaxRuntimeInSeconds 10800`, the six metric definitions and the output path `s3://dda-usecase-reinvent-326334468650-us-west-2/models/training/car-assembly-seg-gray-20261128-043357`.
 - **Temporary account.** `tmp-cac-train-20261128T043345Z` (sub `a8d1b350-9031-70f7-e666-1f6340a49f5d`) was created at 04:33:46 UTC and deleted at 04:33:59 UTC. Read back, `AdminGetUser` gives `UserNotFoundException`, with 0 registry rows for the sub and 0 with the username. The audit log keeps its one entry, `create_training_job`.
 - **4.1(b) has not been launched.** It stays with the train-colour step, which runs after this job ends.
+
+### 4.1(a): the job failed with CUDA out of memory in validation (2026-11-28 04:42:04 UTC)
+
+- **Result.** `car-assembly-seg-gray-20261128-043357` (Portal training id `b40082cc-3a16-4bf8-9116-c3f81834bf0e`) ended **Failed** at 04:42:04 UTC (TrainingEndTime), after 425 billable seconds. The FailureReason: `AlgorithmError: ExecuteUserScriptError: ExitCode 1 ErrorMessage "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 4.40 GiB. GPU 0 has a total capacity of 14.56 GiB of which 4.11 GiB is free. Including non-PyTorch memory, this process has 10.45 GiB memory in use. Of the allocated memory 8.57 GiB is allocated by PyTorch, and 1.75 GiB is reserved by PyTorch but unallocated. …"`.
+  - No metrics: `FinalMetricDataList` is empty, the log has no `TEST METRICS` line, and no `model.tar.gz` exists. 4.2's checks (`num_classes`, `class_names`, `onnx_output_shapes`, the `TEST METRICS` keys) could not be made.
+  - CloudWatch log: the stream `car-assembly-seg-gray-20261128-043357/algo-1-1795840499` in `/aws/sagemaker/TrainingJobs` (https://us-west-2.console.aws.amazon.com/cloudwatch/home?region=us-west-2#logsV2:log-groups/log-group/$252Faws$252Fsagemaker$252FTrainingJobs/log-events/car-assembly-seg-gray-20261128-043357$252Falgo-1-1795840499).
+- **Diagnosis from the log, before any retry.** The full write-up is `4.1a-gray/diagnosis/failure-diagnosis.md` in the run directory.
+  - The allocation failed in the first validation pass, after epoch 0's 20 training batches. It failed in rfdetr 1.10.1's per-batch mask matching: `coco_eval.py:486`, then `evaluation/matching.py:68`, which makes a float32 copy of one class's predicted masks.
+  - rfdetr evaluates the masks at the original 4608 × 3288 resolution. It keeps 100 predicted masks per image and 4 images per validation batch (the training batch size), and one mask takes 15.2 MB as bool and 60.6 MB as float32. The failing copy held 78 masks (4.40 GiB).
+  - The same path runs in the in-fit test and in the trainer's own test evaluation.
+  - The data and the split are not the cause. Every image is 4608 × 3288, so the colour job would fail the same way with the same settings.
+- **The 20 training batches.** When the training set holds fewer than batch × grad_accum × 5 = 80 images, rfdetr samples 80 images per epoch with replacement. Here the training set is 48 images.
+  - The job trained on 4.1-split's 48 train images and validated on its 11 valid images. Read-only checks: the bundled code equals the worktree's, and the manifest and the 70 grayscale objects are byte-identical to what `tools/split_lists.py` read. The job's converter counts (27 groups; 48 images / 131 boxes / 1 negative, 11 / 33 / 0, 11 / 33 / 0) equal 4.1-split's.
+- **Runtime.** Epoch 0's training took 33 s, and its validation ran 67 s without finishing. That is at least 100 s per epoch, so 100 epochs need at least about 10,000 s against the 10,800-s limit.
+- **Options put to the owner.** Each applies to both jobs, and none changes the split, the labels or the datasets.
+  - A: `ml.g5.xlarge`, with no code change.
+  - B: batch 2 with grad_accum 8 on `ml.g4dn.xlarge` (or B′, batch 1 with grad_accum 16), with no code change.
+  - C: a trainer change that sets rfdetr's `eval_batch_size` to 1. It keeps every pinned setting but needs a code change and a deploy.
+  - D: a trainer change that evaluates the masks at the mask head's resolution. It needs a code change and a deploy, and it changes the mask metric.
+  - For A to C, also a higher `max_runtime_seconds` for both jobs.
+  - Nothing is relaunched without the owner's go, and 4.1(b) has not been launched.
