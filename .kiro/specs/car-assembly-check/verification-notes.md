@@ -611,3 +611,27 @@ The owner's go, relayed by the parent session, with credential method A. The rec
   - `DescribeTrainingJob` (`12-sagemaker-describe.json`) shows `ml.g5.xlarge`, one instance, a 60 GB volume and `MaxRuntimeInSeconds 21600`, with the same DLC image, `train_rfdetr_seg.py` and environment as the failed job. The output path is `s3://dda-usecase-reinvent-326334468650-us-west-2/models/training/car-assembly-seg-gray-20261128-051628`.
 - **Temporary account.** `tmp-cac-train-20261128T051615Z` (sub `089113d0-7051-70bc-f593-8d96600b1e8d`) was created at 05:16:16 UTC and deleted at 05:16:29 UTC. Read back, `AdminGetUser` gives `UserNotFoundException`, with 0 registry rows for the sub and 0 with the username. The audit log keeps its one entry, `create_training_job`.
 - **4.1(b) has not been launched.** The train-colour step launches it after this job ends.
+
+### 4.2 for 4.1(a): `car-assembly-seg-gray-20261128-051628` completed (2026-11-28 06:20:52 UTC)
+
+Polled read-only with `tools/poll_training_job.py`. The records are in `4.1a-gray/poll-car-assembly-seg-gray-20261128-051628/` in the run directory: `final-describe.json`, `training-log.txt` (895 events), `log-extract.txt`, `training_metadata.json`, `model-tar-members.txt` and `poll-result.json`.
+
+- **Job.**
+  - Portal training id `71005228-95e9-46cb-a67a-d2644bb3b328`. The record (DynamoDB `dda-portal-training-jobs`, read at 06:2x UTC) has `status Completed`, `progress 100`, `instance_type ml.g5.xlarge` and the artifact below, for model `car-assembly-seg-gray` 1.0.0.
+  - SageMaker job `car-assembly-seg-gray-20261128-051628`, `Completed / Completed`. Created 05:16:28 UTC; Pending to 05:18:59; image download to 05:22:40; Training 05:22:40–06:20:35; Uploading to 06:20:52, the TrainingEndTime. 3,713 billable seconds on one `ml.g5.xlarge`.
+  - CloudWatch log: the stream `car-assembly-seg-gray-20261128-051628/algo-1-1795843139` in `/aws/sagemaker/TrainingJobs` (https://us-west-2.console.aws.amazon.com/cloudwatch/home?region=us-west-2#logsV2:log-groups/log-group/$252Faws$252Fsagemaker$252FTrainingJobs/log-events/car-assembly-seg-gray-20261128-051628$252Falgo-1-1795843139). SageMaker console: https://us-west-2.console.aws.amazon.com/sagemaker/home?region=us-west-2#/jobs/car-assembly-seg-gray-20261128-051628.
+- **Training.**
+  - The converter gave 27 scene groups: train 48 images / 131 instances / 1 negative, valid 11 / 33 / 0, test 11 / 33 / 0. That is the split of 4.1-split.
+  - rfdetr's small-dataset sampler drew 80 training samples per epoch, 20 batches of 4.
+  - Each epoch took about 22 s of training and about 105 s of validation at full mask resolution, with no OOM.
+  - The best EMA validation metric (`__rfdetr_effective_map__`) rose to 0.4896 (epoch 0), 0.9387 (6), 0.9601 (7), 0.9743 (8), 0.9798 (10) and 0.9829 (13).
+  - Early stopping (patience 10) ended training after 24 validated epochs (06:16:30 UTC): "did not improve in the last 10 records. Best score: 0.983". The best checkpoint is the EMA one of epoch 13 (`checkpoint_best_total.pth`, 133,905,230 bytes). It was reloaded for the test.
+- **`TEST METRICS`** (one line, the reloaded best checkpoint on the 11 `test` images: 10 Known_Good, 1 Fail_Set; 33 instances): `{"test_map50": 1.0, "test_map50_95": 0.9713523983955383, "test_precision": 1.0, "test_recall": 1.0, "test_mask_map50": 1.0, "test_mask_map50_95": 0.9711670875549316}`. SageMaker's `FinalMetricDataList` carries the same six values. The raw `rfdetr evaluate(test)` line also gives `test/mAP_75 1.0`, `test/mAR 0.9788` and `test/F1 1.0`. **These are the grayscale M1 numbers of 22.3.**
+- **`training_metadata.json`** (from `model.tar.gz`):
+  - `num_classes = 3` and `class_names = ["front_fender", "rear_fender", "roof"]`.
+  - Three `onnx_output_shapes`: `[1, 100, 4]`, `[1, 100, 4]` and `[1, 100, 96, 96]`, with `onnx_output_names` `["dets", "labels", "masks"]` and `onnx_input_shape [1, 3, 384, 384]`.
+  - `logits_slots 4`, `background_slot 3`, `top_k 100`, `mask_downsample_ratio 4`, `resolution 384`, `rfdetr_seg_size small`, `model_class RFDETRSegSmall` and `base_weights RFDETRSegSmall`.
+  - `device_manifest_hints`: `stage_type rf_detr_instance_segmentation`, `output_mode instance`, `score_threshold 0.5`, `mask_threshold 0.5`.
+  - The trainer logged "ONNX contract OK: boxes [1, 100, 4] logits [1, 100, 4] masks [1, 100, 96, 96] names ['dets', 'labels', 'masks'] (Q=100, num_classes=3 + 1 background slot)".
+- **Artifact.** `s3://dda-usecase-reinvent-326334468650-us-west-2/models/training/car-assembly-seg-gray-20261128-051628/car-assembly-seg-gray-20261128-051628/output/model.tar.gz`: 238,138,646 bytes, ETag `f3804519b836bf4bb5e01e2b031e7c03-29`, written 06:20:48 UTC. Its members are `training_metadata.json` (1,447 bytes), `model.onnx` (123,192,164 bytes) and `checkpoint_best_total.pth` (133,905,230 bytes).
+- **Open in group 4.** 4.1(b), the colour job, has not been launched; the train-colour step launches it with the same settings. 4.2 for the colour job, and 4.3 and 4.4, follow. Packaging and publishing need their own go. 4.1 and 4.2 are ticked when both jobs are recorded.
