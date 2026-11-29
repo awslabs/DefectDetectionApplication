@@ -21,7 +21,17 @@ FROM public.ecr.aws/ubuntu/ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 # GStreamer runtime, plus the shared libraries the DDA plugin set links
-# against (libexif/libcurl/libarchive, mirroring src/backend/Dockerfile).
+# against (libexif/libcurl/libarchive, as in src/backend/Dockerfile).
+# LocalServer's images also install gstreamer1.0-libav and ffmpeg; this
+# one installs neither, nor gstreamer1.0-plugins-bad. Test runs and the
+# plugin simulator use only elements from GStreamer core, plugins-base,
+# plugins-good and the DDA plugin set, and the harness re-encodes every
+# dataset image as a JPEG with Pillow before GStreamer reads it.
+# gstreamer1.0-libav and gstreamer1.0-plugins-bad brought in FFmpeg's
+# libraries, zbar and fluidsynth, which carried all of the image's
+# CRITICAL ECR scan findings; Ubuntu 22.04 fixes them only in Ubuntu
+# Pro, if at all. A workflow that names one of their elements fails at
+# that node when the pipeline is parsed.
 # python3 is Ubuntu 22.04's 3.10, the interpreter the copied Triton
 # python-backend stub embeds (libpython3.10 below). Its GI bindings
 # (python3-gi / python3-gst-1.0) stay for tools run with the system
@@ -51,13 +61,22 @@ RUN apt-get update && apt-get upgrade -y \
         gstreamer1.0-tools \
         gstreamer1.0-plugins-base \
         gstreamer1.0-plugins-good \
-        gstreamer1.0-plugins-bad \
-        gstreamer1.0-libav \
+        # The plugins-bad helper libraries without the plugins: custom
+        # x86_64 plugins built against libgstreamer-plugins-bad1.0-dev
+        # (plugin-build-images/Dockerfile.x86_64) may link them.
+        libgstreamer-plugins-bad1.0-0 \
         gir1.2-gst-plugins-base-1.0 \
         libexif12 \
         libcurl4 \
         libarchive13 \
         libb64-0d \
+        # libnuma.so.1 for tritonserver and DDA's libgstemltriton.so. It
+        # used to arrive only through libx265, which only the FFmpeg
+        # libraries and gstreamer1.0-plugins-bad depend on; both
+        # verification gates below fail without it.
+        libnuma1 \
+        # libusb-1.0 for DDA's libaravis, which libgstgenicamsrc.so links.
+        libusb-1.0-0 \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
