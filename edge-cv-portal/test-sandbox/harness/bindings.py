@@ -22,10 +22,13 @@ is one run, so every event gate starts inactive.
 
 The Layout Check (``layout_check``, car-assembly-check Requirement 5.7)
 runs in the same pass as the counters through
-``workflow_core.analytics.layout``. The simulated detections are the
-Detection_List in built form, so each is mapped to the raw form the check
-reads (:func:`_raw_form`); without ``mask_rle`` a configured class's entry
-is ``misplaced`` and the outcome a warning.
+``workflow_core.analytics.layout``. After a real model run it reads what
+the device reads: the marshal's raw entries, which carry ``mask_rle``,
+with the Detection_IDs of the run's Detection_List joined on (design
+DD5). The simulated detections are the Detection_List in built form, so
+each is mapped to the raw form the check reads (:func:`_raw_form`);
+without ``mask_rle`` a configured class's entry is ``misplaced`` and the
+outcome a warning.
 """
 
 import re
@@ -496,7 +499,8 @@ def run_scene_analytics(bindings: List[Dict], metadata: Dict[str, Any], *,
                         states: Optional[Dict[str, Any]] = None,
                         now_ms: int = 0,
                         store: Optional[ResultsStore] = None,
-                        detections_configured: bool = True) -> SceneAnalyticsRun:
+                        detections_configured: bool = True,
+                        raw_detections: Optional[List[Any]] = None) -> SceneAnalyticsRun:
     """Run a document's Scene_Analytics_Nodes over one run.
 
     ``metadata`` is the run metadata, carrying the Detection_List under
@@ -510,6 +514,10 @@ def run_scene_analytics(bindings: List[Dict], metadata: Dict[str, Any], *,
     run configured no simulated detections: a layout check then reports
     "no detections to check", as the device does without a capture
     record, while counters count the empty Detection_List.
+    ``raw_detections`` are the raw entries a real model run produced (the
+    marshal's list form, with ``mask_rle``): a layout check then reads them
+    with the Detection_IDs of ``detections`` joined on, as the device
+    does, instead of mapping the built entries.
     """
     run_metadata = dict(metadata)
     for key in (COUNTER_KEY, ASSOCIATION_KEY, EVENT_KEY, LAYOUT_KEY):
@@ -556,10 +564,15 @@ def run_scene_analytics(bindings: List[Dict], metadata: Dict[str, Any], *,
                 frame_size=frame_size)
             section = COUNTER_KEY
         elif kind == LAYOUT_CHECK_BINDING:
-            # Simulated entries are built-form with ids: mapped, not joined.
-            entries = ([_raw_form(entry) for entry in detections]
-                       if detections_configured and isinstance(detections, list)
-                       else None)
+            if raw_detections is not None:
+                # A real model run: the raw entries keep their masks and
+                # take the Detection_IDs of the run's list (design DD5).
+                entries = _layout.attach_detection_ids(raw_detections, detections)
+            else:
+                # Simulated entries are built-form with ids: mapped, not joined.
+                entries = ([_raw_form(entry) for entry in detections]
+                           if detections_configured and isinstance(detections, list)
+                           else None)
             regions, parse_problems = _layout.parse_expected_regions(
                 parameters.get("expected_regions"))
             outcome = _layout.check_layout(
@@ -676,18 +689,21 @@ def execute_bindings(bindings: List[Dict], metadata: Dict[str, Any],
                      store: ResultsStore, *,
                      detections: Optional[List[Any]] = None,
                      frame_size: Any = None,
-                     now_ms: Optional[int] = None) -> None:
+                     now_ms: Optional[int] = None,
+                     raw_detections: Optional[List[Any]] = None) -> None:
     """Execute the document's executor bindings against the pipeline's
     inference metadata, flushing the results store after each node.
 
     - Scene analytics (rtsp-rtmp-stream-cameras): when the document has a
       Scene_Analytics_Node, the run metadata gains ``detections`` — the
-      configured simulated detections, else an empty Detection_List — and
-      ``frame`` when the configured frame size is known. Counters and
+      ``detections`` given, else the Detection_List the metadata already
+      carries (a real model run's), else an empty Detection_List — and
+      ``frame`` when the frame size given or carried is known. Counters and
       associations, then event gates (each starting inactive), run before
       everything else (see :func:`run_scene_analytics`), so every later
-      condition and recorder sees their metadata. A document without one
-      runs exactly as before.
+      condition and recorder sees their metadata. ``raw_detections`` are a
+      real model run's raw entries, which a layout check reads with their
+      masks. A document without one runs exactly as before.
     - ``inference_filter``: evaluate the condition; the boolean gates
       downstream recorders exactly like the executor gates actuations.
     - ``conditional``: evaluate the per-port gate conditions (the compiler's
@@ -717,7 +733,7 @@ def execute_bindings(bindings: List[Dict], metadata: Dict[str, Any],
         analytics = run_scene_analytics(
             bindings, metadata, frame_size=frame,
             now_ms=_now_ms() if now_ms is None else now_ms, store=store,
-            detections_configured=configured)
+            detections_configured=configured, raw_detections=raw_detections)
         metadata = analytics.metadata
         filter_outcomes.update(analytics.gating_outcomes())
         store.flush()

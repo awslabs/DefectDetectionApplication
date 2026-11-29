@@ -4,6 +4,15 @@ All notable changes to the DDA Portal will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed - Workflow test runs pass a real model's detections, masks and frame size to the downstream nodes (2026-11-29)
+
+When a test run stages a model's CPU component, the sandbox runs the model on CPU Triton, but the nodes after it did not get its results. The harness passed on only the `is_anomalous` and `confidence` tags, so a Layout Check reported every class as missing ("no detections to check; frame size unknown") and its workflow took the fail path. The harness also did not give the model's `emltriton` element the `metadata` input that the DDA models require and that the device's executor provides.
+
+- **Inference metadata.** Each staged model whose Triton ensemble declares a `METADATA` input gets the `metadata` and `correlation-id` arguments the device's executor gives it. The model's marshal step then writes the run's detections, with the instance masks, to a file in the run's work directory.
+- **Real results for the bindings.** After the run, the run metadata carries the Detection_List (`detections`, with Detection_IDs and without masks), `detection_count`, and `frame`, the size of the frame the model processed. A Layout Check reads the instance masks and evaluates them as a device does. The configured simulated detections and frame are used only in a run without a real model.
+- **Unchanged.** Runs without a staged model, and runs whose model falls back to the simulated outcome, behave as before. A Test_Dataset of several images reports the last image's results, and the Detection_List is sorted left to right, the default of the model node's `detection_sort_order`.
+- **Rollout.** Each environment builds and pushes the sandbox image by hand (`test-sandbox/README.md`, "Build and push"); until it does, its test runs keep the image they have.
+
 ### Fixed - Workflow test sandbox image: current LocalServer module copies and Ubuntu packages (2026-11-27)
 
 The workflow test sandbox image (`test-sandbox/`) runs copies of LocalServer modules from `test-sandbox/dda_triton_resources/`. Five of them had fallen behind: each lacked one later `src/backend` change, so test runs used older code for these modules than devices do. The image also kept the packages of its Ubuntu 22.04 base image at the versions that image shipped with.

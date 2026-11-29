@@ -24,6 +24,12 @@ serve the model. This module closes that gap:
    matches the staged repository entry name exactly, so the pipeline
    performs real CPU inference instead of injecting the simulated
    outcome.
+4. Each of those elements whose model declares a ``METADATA`` input gets
+   the ``metadata`` and ``correlation-id`` arguments the device's
+   executor injects (:func:`inject_inference_metadata`). The DDA
+   ensembles require that input, and their marshal step writes the run's
+   detections sidecar to the capture folder it names
+   (:mod:`harness.detections` reads it back).
 
 Artifact layout (inspected against live registry components — see
 backend/functions/workflow_model_staging.py for the registry side):
@@ -724,6 +730,71 @@ def realize_inference_elements(document: Dict,
                 }
                 realized.append(node_id)
     return realized
+
+
+#: A ``config.pbtxt`` naming a ``METADATA`` tensor. Only an input carries
+#: that name: the DDA ensembles route it to their marshal step. Matches the
+#: list form :func:`ensemble_config_pbtxt` writes and the one-block-per-
+#: tensor form of the device's converter.
+_METADATA_TENSOR_PATTERN = re.compile(r'\bname\s*:\s*"METADATA"')
+
+
+def model_declares_metadata_input(model_name: Optional[str],
+                                  repo_dir: Optional[str] = None) -> bool:
+    """True when the staged repository entry ``model_name`` declares a
+    ``METADATA`` input, which every DDA ensemble does and a prebuilt
+    single-model repository may not. emltriton refuses ``metadata`` for a
+    model without that input, so only such models get it. A missing or
+    unreadable config yields False."""
+    if not model_name:
+        return False
+    path = os.path.join(repo_dir or model_repo_dir(), model_name, "config.pbtxt")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return bool(_METADATA_TENSOR_PATTERN.search(handle.read()))
+    except OSError:
+        return False
+
+
+def inference_metadata_json(capture_folder: str, capture_id: str) -> str:
+    """The ``metadata`` value the device's executor gives emltriton
+    (``WorkflowExecutor._inject_inference_metadata``): the capture id, the
+    folder the marshal step writes the detections sidecar to, and an empty
+    device fleet name. The marshal reads all three keys."""
+    return json.dumps({
+        "capture_id": capture_id,
+        "sagemaker_edge_core_capture_data_disk_path": capture_folder,
+        "sagemaker_edge_core_device_fleet_name": "",
+    })
+
+
+def inject_inference_metadata(document: Dict, capture_folder: str,
+                              capture_id: str,
+                              repo_dir: Optional[str] = None) -> List[str]:
+    """Give every ``emltriton`` element whose model declares a ``METADATA``
+    input the ``metadata`` and ``correlation-id`` arguments, as the device's
+    executor does.
+
+    Without ``metadata`` Triton rejects every request of a DDA ensemble
+    (its ``METADATA`` input is required), and the marshal step, which reads
+    the capture folder and id from it, writes no detections sidecar. An
+    argument the element already carries is kept. Returns the node ids that
+    were given the metadata, in document order."""
+    metadata = inference_metadata_json(capture_folder, capture_id)
+    injected: List[str] = []
+    for segment in document.get("segments", []):
+        for element in segment.get("elements", []):
+            if element.get("factory") != "emltriton":
+                continue
+            args = element.setdefault("args", {})
+            if not model_declares_metadata_input(args.get("model"), repo_dir):
+                continue
+            args.setdefault("metadata", metadata)
+            args.setdefault("correlation-id", capture_id)
+            node_id = element.get("nodeId")
+            if node_id not in injected:
+                injected.append(node_id)
+    return injected
 
 
 def revert_inference_elements(document: Dict, original_document: Dict,

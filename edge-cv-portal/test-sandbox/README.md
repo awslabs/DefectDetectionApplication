@@ -148,6 +148,24 @@ cp -r src/backend/lyra_anomalies_mask_utils \
 The image builds with the directory empty; staging a model then fails
 at runtime with a clear per-node error naming the missing resources.
 
+A staged model's results reach the bindings as they do on a device.
+The harness gives each `emltriton` element whose model declares a
+`METADATA` input the `metadata` and `correlation-id` arguments the
+device's executor injects. The DDA ensembles require that input, and
+their marshal step writes the run's detections, with each instance's
+`mask_rle`, to `captures/test-run.detections.json` in the run's work
+directory. After the run the harness reads that file
+(`harness/detections.py`) and adds the Detection_List (`detections`,
+with Detection_IDs and without masks) and `detection_count` to the run
+metadata, next to `frame`, the size of the frame the model processed
+(from the caps on the `emltriton` sink pad). A Layout Check reads the
+raw entries with their masks. `SIMULATED_INFERENCE`'s detections and
+frame are then not used. Two differences from a device remain: a
+Test_Dataset of several images reports the last image's results, as it
+does for the tags, and the Detection_List is sorted `left_to_right` (the
+`detection_sort_order` default), because the compiled document does not
+carry the model node's parameters.
+
 ## Provisioning on a new system (one-time)
 
 The sandbox image is an **environment-level artifact**: CDK creates the
