@@ -523,6 +523,8 @@ Occluded_Correct (no expectation):
 
 ## Training (tasks 4.1, 4.2)
 
+The subsections are in time order, and each one states the open points as of its own time. The jobs of record are `car-assembly-seg-gray-20261128-051628` (4.1(a), the relaunch) and `car-assembly-seg-color-20261128-063947` (4.1(b)), both `Completed`. Their packaging and publishing are under task 4.3, and the comparison check is under task 4.4.
+
 ### 4.1(a), the grayscale job: launch refused by the Portal (2026-11-28)
 
 One launch attempt on the owner's go, given in advance and relayed by the parent session, with credential method A. The scripts are `tools/launch_training_with_temp_admin.py`, `tools/poll_training_job.py` and `tools/run_4_1a.sh` in the run directory, and the records are under `4.1a-gray/`. No training job exists: Create Training refuses the Derived_Manifest.
@@ -662,6 +664,7 @@ Polled read-only with `tools/poll_training_job.py`. The records are in `4.1b-col
 - **Job.**
   - Portal training id `1c59fb7f-fffb-4674-be17-4ccffb923641`, model `car-assembly-seg-color` 1.0.0.
   - SageMaker job `car-assembly-seg-color-20261128-063947`, `Completed / Completed`. Created 06:39:47 UTC; Pending to 06:40:35; image download to 06:44:21; Training 06:44:21–07:46:20; Uploading to 07:46:37, the TrainingEndTime. 3,962 billable seconds on one `ml.g5.xlarge`.
+  - The Portal record was read after the end at 4.3's preflight, 2026-11-28 22:39:28 UTC (`aws dynamodb get-item --consistent-read` on `dda-portal-training-jobs`; `4.3/preflight/record-1c59fb7f-fffb-4674-be17-4ccffb923641.json`): `status Completed`, `progress 100`, `completed_at` 07:46:41 UTC, `instance_type ml.g5.xlarge`.
   - CloudWatch log: the stream `car-assembly-seg-color-20261128-063947/algo-1-1795848034` in `/aws/sagemaker/TrainingJobs` (https://us-west-2.console.aws.amazon.com/cloudwatch/home?region=us-west-2#logsV2:log-groups/log-group/$252Faws$252Fsagemaker$252FTrainingJobs/log-events/car-assembly-seg-color-20261128-063947$252Falgo-1-1795848034). SageMaker console: https://us-west-2.console.aws.amazon.com/sagemaker/home?region=us-west-2#/jobs/car-assembly-seg-color-20261128-063947.
 - **Training.**
   - The converter read 70 manifest lines: 70 images, 197 boxes, 1 negative, classes `front_fender`, `rear_fender`, `roof`, and 27 scene groups. The splits: train 48 images / 131 instances / 1 negative, valid 11 / 33 / 0, test 11 / 33 / 0. These are the grayscale job's numbers, line for line, and the split of 4.1-split.
@@ -767,3 +770,42 @@ The owner's go, relayed by the parent session at 00:56 UTC, was option C of the 
      - Workflow packaging refuses any other architecture with `RFDETR_SEG_UNSUPPORTED_ARCH` (`workflow_packaging.py:1125`).
      - The jp6 components also depend on `aws.edgeml.dda.LocalServer.arm64JP6`, which the account does not have.
      - The floor has no `x86_64` entry either, so the `x86_64-cpu` components serve only the sandbox. Their `aws.edgeml.dda.LocalServer.amd64` dependency is not in the account.
+
+
+## Validity of the comparison (task 4.4)
+
+Checked 2026-11-29 from the recorded launch and job files, locally and read-only, with no AWS or Portal call. The side-by-side output, with the sha256 of each input file, is `4.4/side-by-side.txt` in the run directory.
+
+**The two jobs differ only in dataset and model name** (Requirement 11.2). The two `POST /training` bodies, `4.1a-gray/20261128T051610Z-launch/10-create-training.json` and `4.1b-color/20261128T063929Z-launch/10-create-training.json`, side by side (the two differing fields first):
+
+| Field | Grayscale, 4.1(a) | Colour, 4.1(b) |
+|---|---|---|
+| `model_name` | `car-assembly-seg-gray` | `car-assembly-seg-color` |
+| `dataset_manifest_s3` | `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-monochrome/output.manifest` | `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-corrected/output.manifest` |
+| `usecase_id` | `92e67861-8596-4497-b941-fbc394512528` | `92e67861-8596-4497-b941-fbc394512528` |
+| `model_source` | `rf_detr` | `rf_detr` |
+| `model_version` | `1.0.0` | `1.0.0` |
+| `model_type` | `instance_segmentation` | `instance_segmentation` |
+| `detection_arch` | `rf_detr_seg` | `rf_detr_seg` |
+| `base_model` | `{kind: published, ref: small}` | `{kind: published, ref: small}` |
+| `output_mode` | `instance` | `instance` |
+| `instance_type` | `ml.g5.xlarge` | `ml.g5.xlarge` |
+| `max_runtime_seconds` | 21600 | 21600 |
+| `hyperparameters.rfdetr_seg_size` | `small` | `small` |
+| `hyperparameters.resolution` | 384 | 384 |
+| `hyperparameters.epochs` | 100 | 100 |
+| `hyperparameters.batch` | 4 | 4 |
+| `hyperparameters.grad_accum` | 4 | 4 |
+| `hyperparameters.lr` | 0.0001 | 0.0001 |
+| `hyperparameters.patience` | 10 | 10 |
+| `hyperparameters.score_threshold` | 0.5 | 0.5 |
+| `hyperparameters.mask_threshold` | 0.5 | 0.5 |
+
+- **The SageMaker jobs** (`final-describe.json` in each poll directory). These are equal: the training image `763104351884.dkr.ecr.us-west-2.amazonaws.com/pytorch-training:2.5.1-gpu-py311-cu124-ubuntu22.04-sagemaker`, the role, the six metric definitions, one `ml.g5.xlarge` with 60 GB, `MaxRuntimeInSeconds 21600`, `sagemaker_program train_rfdetr_seg.py`, and the hyperparameters and environment `BATCH 4`, `EPOCHS 100`, `GRAD_ACCUM 4`, `LR 0.0001`, `ONNX_OPSET 17`, `PATIENCE 10`, `RESOLUTION 384` and `RFDETR_SEG_SIZE small`. The jobs differ in `MANIFEST_S3`, the dataset, and in two S3 paths named after each job: `sagemaker_submit_directory` and the output path. The two submitted `sourcedir.tar.gz` hold the same six trainer files, byte for byte (`4.1b-color/sourcedir-check.txt`).
+- **The models' `training_metadata.json`.** Every key except `manifest_s3` and `metrics` is equal, including `num_classes`, `class_names`, the ONNX contract and `device_manifest_hints`.
+- **The owner's deviation from Requirement 3.1** (`ml.g5.xlarge` and 21600 s instead of `ml.g4dn.xlarge` and the form's 10800 s; "Owner deviation from Requirement 3.1 for both jobs" above) applies to both jobs, so it is not a difference between the variants.
+- **Labels.** The Derived_Manifest was made from the corrected colour manifest by rewriting only the `source-ref`s (3.2). 3.3(a)'s pairwise identity check found the annotations identical on all 70 lines (`3.3/3.3a-check_assembly_manifests.txt`: `derived: 70 lines, 0 failures`; Requirement 11.1).
+
+**3.3(b) reported identical splits.** `3.3/3.3b-check_assembly_manifests.txt` (exit 0) ends with `cross-set split identity: identical`: each of the 70 filenames is in the same split for the grayscale and the colour images, with 27 groups and train 48, valid 11, test 11 ("Split" above). Both jobs' converters logged the same counts: 27 scene groups; train 48 images / 131 boxes / 1 negative, val 11 / 33 / 0, test 11 / 33 / 0 (`log-extract.txt` in each poll directory).
+
+**Result: the comparison is valid.** 4.4 does not hold group 22. Group 22 still needs gates 0.4 and 0.5 and groups 18 to 21.
