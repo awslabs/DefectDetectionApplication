@@ -640,7 +640,7 @@ Polled read-only with `tools/poll_training_job.py`. The records are in `4.1a-gra
 
 ### 4.1(b), the colour job: launched (2026-11-28 06:39:48 UTC)
 
-The owner's option-A go covers this launch (relayed again by the parent session at 06:37 UTC), with credential method A. The records are in the run directory: `4.1b-color/preflight-20261128T063226Z.txt`, `4.1b-color/20261128T063250Z-check/`, `4.1b-color/colour-images-check.txt`, `4.1b-color/deploy-check-cli-20261128T063927Z.txt`, `4.1b-color/20261128T063929Z-launch/`, `4.1b-color/launch-vs-gray.txt`, `4.1b-color/sourcedir-check.txt` and `4.1b-color/run.log`.
+The owner's option-A go covers this launch (relayed again by the parent session at 06:35:34 UTC), with credential method A. The records are in the run directory: `4.1b-color/preflight-20261128T063226Z.txt`, `4.1b-color/20261128T063250Z-check/`, `4.1b-color/colour-images-check.txt`, `4.1b-color/deploy-check-cli-20261128T063927Z.txt`, `4.1b-color/20261128T063929Z-launch/`, `4.1b-color/launch-vs-gray.txt`, `4.1b-color/sourcedir-check.txt` and `4.1b-color/run.log`.
 
 - **Before the launch.**
   - At 06:32:26 UTC the `dda-usw2` session was valid. The TrainingHandler had LastModified 2026-11-28T03:10:31Z, CodeSha256 `agKPgyDIMQ/Za106cvYlOHD2IHIq/vy2CIwZLm0PQMk=` and `PORTAL_RFDETR_SEG_ENABLED = true`, the same as at the grayscale relaunch.
