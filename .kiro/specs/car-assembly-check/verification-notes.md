@@ -712,3 +712,58 @@ The owner's go, relayed by the parent session at 23:50 UTC, with credential meth
   - The stage has `normalize true`, `threshold 0.5`, `output_shape [1, 100, 4]` and `output_shapes [[1, 100, 4], [1, 100, 4], [1, 100, 96, 96]]`. The input shape is `[1, 3, 384, 384]`, `runtime onnx`, `task object_detection`, and `pixel_level_classes.names` is `background` plus the three classes.
 - **Temporary account.** `tmp-cac-pkg-20261128T235114Z` (sub `1821e3c0-4021-700a-04e5-566ad99c80ac`) was created at 23:51:14 UTC and deleted at 23:51:50 UTC. Read back, `AdminGetUser` gives `UserNotFoundException`, with 0 registry rows for the sub and 0 with the username. Its two audit entries, `package_components` with `success` for each record, are kept.
 - **Not published.** Packaging created no Greengrass component, no model-registry item and no deployment. Publishing needs its own go.
+
+### 4.3, publishing both records (2026-11-29 00:57–00:58 UTC)
+
+The owner's go, relayed by the parent session at 00:56 UTC, was option C of the go request (`4.3/publish-targets.md`): every packaged target for both models, with the body the publish dialog sends. Credential method A. The tool is `tools/package_publish_with_temp_admin.py publish`, run by `tools/run_4_3.sh publish`. The records are in the run directory: `4.3/20261129T005724Z-publish/`, `4.3/PUBLISHED.json`, `4.3/20261129T010114Z-publish-recheck/` and `4.3/run.log`.
+
+- **Before.**
+  - The prechecks (00:57:24–00:57:26 UTC) passed. `PACKAGED.json` recorded a passed manifest check for both ZIPs. Both records were packaged as recorded above and had no `published_components`. Both handlers still had CodeSha256 `1cuM9m6tStAwq97T6kIp+tpEfXtAlAAawoOZomsSB1U=`. No Greengrass component of either base name existed, and no registry item `<training_id>-1.0.0`.
+  - The deploy checks at 00:57:28, 00:57:35 and 00:57:53 UTC were clear.
+  - The GreengrassPublishHandler's log holds two earlier publishes (2026-11-25, Seg-Nano components). In both, the component was `DEPLOYABLE` at the first status read, 2 s after its creation.
+- **Requests.** For each record, gray first: `GET /training/{id}`, then one `POST /training/{id}/publish` with `{"component_name": "model-<model name>", "component_version": "1.0.0", "friendly_name": "<model name>"}`. The body has no `targets` field, so every packaged target is published, as the dialog does (`CompilationTab.tsx:409-414`).
+- **Answers.**
+  - Gray: HTTP 200 at 00:57:51 UTC after 15.6 s. Colour: HTTP 200 at 00:58:07 UTC after 13.3 s. Each said "Published 4 component(s) successfully".
+  - In the handler's log every component was `DEPLOYABLE` at its first status read. The invocations took 14.4 s and 13.3 s.
+- **Component versions.** All are in Greengrass in us-west-2, account 326334468650, created 2026-11-29 UTC. Each is tagged `dda-portal:managed true`, with the use case, the training id, the model name and the creator's sub.
+
+  | Model | Target | Component and version | ARN | State | Created (UTC) | LocalServer dependency (stored form) | Platform |
+  |---|---|---|---|---|---|---|---|
+  | `car-assembly-seg-gray` | `jetson-xavier-jp5` | `model-car-assembly-seg-gray-jetson-xavier-jp5` 1.0.0 | `arn:aws:greengrass:us-west-2:326334468650:components:model-car-assembly-seg-gray-jetson-xavier-jp5:versions:1.0.0` | DEPLOYABLE | 00:57:38 | `aws.edgeml.dda.LocalServer.arm64JP5` HARD `>=1.0.0 <2.0.0` | `aarch64` |
+  | `car-assembly-seg-gray` | `jetson-xavier-jp6` | `model-car-assembly-seg-gray-jetson-xavier-jp6` 1.0.0 | `arn:aws:greengrass:us-west-2:326334468650:components:model-car-assembly-seg-gray-jetson-xavier-jp6:versions:1.0.0` | DEPLOYABLE | 00:57:41 | `aws.edgeml.dda.LocalServer.arm64JP6` HARD `>=1.0.0 <2.0.0` | `aarch64` |
+  | `car-assembly-seg-gray` | `jetson-xavier-jp7` | `model-car-assembly-seg-gray-jetson-xavier-jp7` 1.0.0 | `arn:aws:greengrass:us-west-2:326334468650:components:model-car-assembly-seg-gray-jetson-xavier-jp7:versions:1.0.0` | DEPLOYABLE | 00:57:45 | `aws.edgeml.dda.LocalServer.arm64JP7` HARD `>=1.0.0 <2.0.0` | `aarch64` |
+  | `car-assembly-seg-gray` | `x86_64-cpu` | `model-car-assembly-seg-gray-x86-64-cpu` 1.0.0 | `arn:aws:greengrass:us-west-2:326334468650:components:model-car-assembly-seg-gray-x86-64-cpu:versions:1.0.0` | DEPLOYABLE | 00:57:48 | `aws.edgeml.dda.LocalServer.amd64` HARD `>=1.0.0 <2.0.0` | `amd64` |
+  | `car-assembly-seg-color` | `jetson-xavier-jp5` | `model-car-assembly-seg-color-jetson-xavier-jp5` 1.0.0 | `arn:aws:greengrass:us-west-2:326334468650:components:model-car-assembly-seg-color-jetson-xavier-jp5:versions:1.0.0` | DEPLOYABLE | 00:57:54 | `aws.edgeml.dda.LocalServer.arm64JP5` HARD `>=1.0.0 <2.0.0` | `aarch64` |
+  | `car-assembly-seg-color` | `jetson-xavier-jp6` | `model-car-assembly-seg-color-jetson-xavier-jp6` 1.0.0 | `arn:aws:greengrass:us-west-2:326334468650:components:model-car-assembly-seg-color-jetson-xavier-jp6:versions:1.0.0` | DEPLOYABLE | 00:57:57 | `aws.edgeml.dda.LocalServer.arm64JP6` HARD `>=1.0.0 <2.0.0` | `aarch64` |
+  | `car-assembly-seg-color` | `jetson-xavier-jp7` | `model-car-assembly-seg-color-jetson-xavier-jp7` 1.0.0 | `arn:aws:greengrass:us-west-2:326334468650:components:model-car-assembly-seg-color-jetson-xavier-jp7:versions:1.0.0` | DEPLOYABLE | 00:58:00 | `aws.edgeml.dda.LocalServer.arm64JP7` HARD `>=1.0.0 <2.0.0` | `aarch64` |
+  | `car-assembly-seg-color` | `x86_64-cpu` | `model-car-assembly-seg-color-x86-64-cpu` 1.0.0 | `arn:aws:greengrass:us-west-2:326334468650:components:model-car-assembly-seg-color-x86-64-cpu:versions:1.0.0` | DEPLOYABLE | 00:58:03 | `aws.edgeml.dda.LocalServer.amd64` HARD `>=1.0.0 <2.0.0` | `amd64` |
+
+- **Recipe check** (read-only, `20261129T010114Z-publish-recheck/`, 01:01 UTC). All 8 recipes pass all 7 checks:
+  - The component is `DEPLOYABLE`, and its name and version are right.
+  - It has one dependency, on the target's LocalServer: `HARD`, `^1.0.0`, stored as `>=1.0.0 <2.0.0`.
+  - The platform is the target's.
+  - The artifact is the model's packaged ZIP, with `Unarchive ZIP`.
+  - The stored artifact digest equals the ZIP's sha256: gray `3694772a…998c`, colour `f5ea45cf…ff7d`.
+  - The Startup script converts `{artifacts:decompressedPath}/<ZIP stem>/` with `--model_version 1.0.0 --model_name <component>`.
+  - The account's private components of the two base names are exactly these 8, each with only version 1.0.0.
+  - The publish run's own first check failed one item on all 8 components. It compared the dependency with the literal `^1.0.0` that the handler submits, and Greengrass stores the equivalent range `>=1.0.0 <2.0.0`. That check's records are kept as written, with `ok false`: `17-` and `18-*-components.json`, and `PUBLISHED.json`. The tool now accepts both forms, and the re-check above is the result.
+- **Registry items** (`dda-portal-models`):
+  - `71005228-95e9-46cb-a67a-d2644bb3b328-1.0.0`, created 00:57:51 UTC:
+    - `name model-car-assembly-seg-gray`, `version 1.0.0`, `stage candidate`, `training_job_id 71005228-95e9-46cb-a67a-d2644bb3b328`.
+    - `dataset_manifest_id` is the Derived_Manifest `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-monochrome/output.manifest`.
+    - It holds the 4.2 metrics, `component_arns` for the four targets (the ARNs above) and `deployed_devices []`.
+  - `1c59fb7f-fffb-4674-be17-4ccffb923641-1.0.0`, created 00:58:06 UTC:
+    - `name model-car-assembly-seg-color`, with the same fields.
+    - `dataset_manifest_id` is the corrected colour manifest `s3://dda-usecase-reinvent-326334468650-us-west-2/labeled/car-assembly-instances-r2-corrected/output.manifest`.
+- **Training records.** Each now has `published_components`: the four entries above, each `status published` with its target, platform, name, version and ARN.
+- **Temporary account.** `tmp-cac-pub-20261129T005728Z` (sub `a8b10320-4041-70a4-4fcb-d711860debdf`) was created at 00:57:28 UTC and deleted at 00:58:07 UTC. Read back, `AdminGetUser` gives `UserNotFoundException`, with 0 registry rows for the sub and 0 with the username. Its two audit entries are kept: `publish_greengrass_component`, `success`, `published_count 4`, one per record.
+- **Nothing deployed.** Publishing creates no deployment. The newest Greengrass deployment in the account is still `portal-deployment-20261115-221945` on `mic-730ai`: revision 19, created 2026-11-25 22:35:30 UTC, `COMPLETED`.
+- **Open points for the owner.** These are recorded on the parent session's instruction, and 20.3's text is not changed.
+  1. Both models now have an `x86_64-cpu` component.
+     - The Portal sandbox picks a `-x86-64-cpu` component from the registry item (`workflow_model_staging.py:77`, `:130`), and every test run stages the models it can (`workflow_testing.py:1043-1044`).
+     - The harness then runs the model on CPU (`test-sandbox/harness/model_staging.py:1-25`). It falls back to the simulated outcome only when the model cannot be staged or loaded (`:623-690`, `:729`).
+     - So 20.3's expected result, which rests on "the simulated (mask-less) detections" (`misplaced` / `missing`, `pass = false`), no longer holds as written. The owner decides 20.3's expectations before group 20 runs.
+  2. The `jetson-xavier-jp6` and `jetson-xavier-jp7` components cannot be used by a Seg workflow under the deployed Seg floor `{"arm64_jp5":"1.0.4"}`.
+     - Workflow packaging refuses any other architecture with `RFDETR_SEG_UNSUPPORTED_ARCH` (`workflow_packaging.py:1125`).
+     - The jp6 components also depend on `aws.edgeml.dda.LocalServer.arm64JP6`, which the account does not have.
+     - The floor has no `x86_64` entry either, so the `x86_64-cpu` components serve only the sandbox. Their `aws.edgeml.dda.LocalServer.amd64` dependency is not in the account.
