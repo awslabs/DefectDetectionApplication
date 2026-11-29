@@ -19,7 +19,10 @@ machine — edge-cv-portal/infrastructure/lib/test-runner-stack.ts):
                               under the run's prefix; each is unpacked
                               into /aws_dda/dda_triton/triton_model_repo
                               and the node's stub is rewritten into a
-                              real emltriton element (harness/model_staging.py)
+                              real emltriton element (harness/model_staging.py).
+                              The real model's detections, instance masks
+                              and frame size then feed the bindings
+                              (harness/detections.py)
     TEST_RUNS_TABLE           TestRuns table (status is finalized by the
                               CollectResults/record_failure steps, not here)
     WORKFLOWS_S3_PREFIX       Portal workflow key prefix (default "workflows")
@@ -44,6 +47,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import bindings as bindings_module
 from . import dataset as dataset_module
+from . import detections as detections_module
 from . import model_staging
 from . import renderer
 from .results import (
@@ -142,6 +146,14 @@ DEFAULT_SIMULATED_INFERENCE = {"is_anomalous": False, "confidence": 0.9}
 #: supply for the Scene_Analytics_Nodes (rtsp-rtmp-stream-cameras 13.9):
 #: far above any real frame, and small enough to keep a run bounded.
 MAX_SIMULATED_DETECTIONS = 1000
+
+#: The capture id and the folder (in the run's work directory) the harness
+#: names in every real emltriton element's ``metadata``. The marshal step
+#: writes the run's detections sidecar ``<folder>/<id>.detections.json``
+#: there (harness/detections.py). The folder is the run's own, so a fixed
+#: id cannot collide.
+CAPTURE_ID = "test-run"
+CAPTURE_FOLDER_NAME = "captures"
 
 
 def parse_simulated_inference(raw: Optional[str]) -> Dict[str, Any]:
@@ -475,12 +487,53 @@ def record_missing_element(document: Dict, store: ResultsStore,
 # parse_launch + bus watch + GLib loop + watchdog + tag parsing)
 # ---------------------------------------------------------------------------
 
+def inference_frame_size(pipeline: Any, gst: Any) -> Optional[Dict[str, int]]:
+    """``{"width", "height"}`` of the last frame the pipeline's ``emltriton``
+    elements processed, from the caps on each element's sink pad, or None.
+
+    Read after the end of stream: the caps stay on the pad until the
+    pipeline is torn down. The model's boxes and masks are in this frame's
+    pixels, so a Layout Check needs exactly this size; the device reads it
+    from the capture record's input image, which the sandbox does not
+    write. None when the pipeline has no ``emltriton`` element, when a pad
+    has no width and height, or when two elements processed frames of
+    different sizes. Best-effort: a failure is logged, never raised."""
+    sizes = set()
+    try:
+        iterator = pipeline.iterate_all_by_element_factory_name("emltriton")
+        while iterator is not None:
+            result, element = iterator.next()
+            if result != gst.IteratorResult.OK:
+                break
+            pad = element.get_static_pad("sink")
+            caps = pad.get_current_caps() if pad is not None else None
+            if caps is None or caps.get_size() < 1:
+                return None
+            structure = caps.get_structure(0)
+            has_width, width = structure.get_int("width")
+            has_height, height = structure.get_int("height")
+            if not (has_width and has_height and width > 0 and height > 0):
+                return None
+            sizes.add((width, height))
+    except Exception:  # noqa: BLE001 — the frame size is best-effort
+        logger.warning("Could not read the inference frame size",
+                       exc_info=True)
+        return None
+    if len(sizes) != 1:
+        return None
+    width, height = sizes.pop()
+    return {"width": width, "height": height}
+
+
 def run_gst_pipeline(launch_string: str, sim_sources: List[Tuple[str, str]],
                      store: ResultsStore) -> Tuple[Dict[str, Any], Optional[Dict]]:
     """Execute the rendered launch string exactly as LocalServer does.
 
     Returns ``(tag_values, error)`` where error is
     ``{"element": <bus source element name>, "message": ...}`` or None.
+    After a run that ended without an error, ``tag_values`` also carries
+    ``frame``, the size of the frame the ``emltriton`` elements processed
+    (:func:`inference_frame_size`), when it is known.
     ``sim_sources`` are the simulation appsrc stubs (hardware event
     inputs); the harness closes them immediately — no GPIO is polled —
     and records the substitution as stub activity (12.6).
@@ -590,6 +643,10 @@ def run_gst_pipeline(launch_string: str, sim_sources: List[Tuple[str, str]],
             })
 
         loop.run()
+        if not pipeline_error:
+            frame = inference_frame_size(pipeline, Gst)
+            if frame is not None:
+                tag_values.setdefault(bindings_module.FRAME_KEY, frame)
     finally:
         try:
             GLib.source_remove(watchdog_id)
@@ -694,6 +751,7 @@ def execute(s3, bucket: str, results_key: str, dataset_prefix: str,
     #: Deep copy taken immediately before realize_inference_elements so a
     #: model-load fallback can restore the reverted nodes' original stubs.
     pre_realize_document: Optional[Dict] = None
+    capture_folder = os.path.join(workdir, CAPTURE_FOLDER_NAME)
     staged_entries = model_staging.parse_staged_models(
         os.environ.get("STAGED_MODELS"))
     if staged_entries:
@@ -721,6 +779,13 @@ def execute(s3, bucket: str, results_key: str, dataset_prefix: str,
             logger.info("Staged %d model(s); running real CPU inference for "
                         "node(s) %s",
                         len(set(staged_by_node.values())), realized)
+            # The ensembles' METADATA input names the folder the marshal
+            # step writes the run's detections sidecar to (step 5 reads it).
+            os.makedirs(capture_folder, exist_ok=True)
+            given = model_staging.inject_inference_metadata(
+                document, capture_folder, CAPTURE_ID)
+            logger.info("Inference metadata (capture %s in %s) given to "
+                        "node(s) %s", CAPTURE_ID, capture_folder, given)
         if unpack_fallbacks:
             logger.info("%d model(s) could not be staged; node(s) %s will "
                         "run with the injected simulated outcome",
@@ -965,15 +1030,39 @@ def execute(s3, bucket: str, results_key: str, dataset_prefix: str,
     store.set_statuses(gst_nodes, STATUS_COMPLETED)
 
     # 5. Executor bindings as recording stubs, flushed per node (12.6).
-    #    Scene_Analytics_Nodes read the configured simulated detections and
-    #    frame size (an empty Detection_List and an unknown frame size when
-    #    the test configuration supplies none); a document without one
-    #    runs exactly as before (rtsp-rtmp-stream-cameras 13.9, 18.1).
-    configured = simulated_inference_from_env()
-    bindings_module.execute_bindings(
-        document.get("executorBindings", []), tag_values, store,
-        detections=configured.get("detections"),
-        frame_size=configured.get("frame"))
+    #    After a real model run (an emltriton element survived), the
+    #    bindings get that run's results, as on a device: the run metadata
+    #    gains the Detection_List the marshal step wrote (``detections``
+    #    and ``detection_count``, harness/detections.py) beside the size of
+    #    the frame the model processed (``frame``, from run_gst_pipeline),
+    #    and a Layout Check reads the raw entries with their masks. The
+    #    configured simulated detections and frame size feed the
+    #    Scene_Analytics_Nodes only in a run without a real model (an empty
+    #    Detection_List and an unknown frame size when the test
+    #    configuration supplies none); a document without one runs exactly
+    #    as before (rtsp-rtmp-stream-cameras 13.9, 18.1).
+    executor_bindings = document.get("executorBindings", [])
+    if renderer.nodes_with_factory(document, "emltriton"):
+        raw_detections = detections_module.read_detections(capture_folder,
+                                                           CAPTURE_ID)
+        run_metadata = dict(tag_values)
+        if raw_detections is not None:
+            built = detections_module.build_detection_list(raw_detections)
+            run_metadata.setdefault(bindings_module.DETECTIONS_KEY, built)
+            run_metadata.setdefault(detections_module.DETECTION_COUNT_KEY,
+                                    len(built))
+        logger.info("Real model run: %s; frame %s",
+                    "no detections sidecar" if raw_detections is None
+                    else "{0} detection(s)".format(len(raw_detections)),
+                    run_metadata.get(bindings_module.FRAME_KEY) or "unknown")
+        bindings_module.execute_bindings(executor_bindings, run_metadata,
+                                         store, raw_detections=raw_detections)
+    else:
+        configured = simulated_inference_from_env()
+        bindings_module.execute_bindings(
+            executor_bindings, tag_values, store,
+            detections=configured.get("detections"),
+            frame_size=configured.get("frame"))
 
     store.flush()
     if store.has_failure():
