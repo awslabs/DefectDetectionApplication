@@ -4,6 +4,16 @@ All notable changes to the DDA Portal will be documented in this file.
 
 ## [Unreleased]
 
+### Security - Workflow test sandbox image: no GStreamer libav or plugins-bad packages (2026-11-28)
+
+The workflow test sandbox image (`test-sandbox/`) installed `gstreamer1.0-libav` and `gstreamer1.0-plugins-bad`, which bring in FFmpeg's libraries, zbar, fluidsynth and more than a hundred other packages. Every CRITICAL finding of the image's ECR scan, and most of the others, are in packages that only these two bring in, and Ubuntu 22.04 fixes them only in Ubuntu Pro, if at all. Test runs use none of them.
+
+- **Both packages are removed** from the image's first apt layer. Test runs and the plugin simulator use only elements from GStreamer core, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good` (which also provides `jpegparse`) and the DDA plugin set. The harness re-encodes every dataset image, JPEG or PNG, as a JPEG with Pillow before GStreamer reads it, so FFmpeg never decoded dataset files.
+- **Three libraries are now installed by name**, because they used to arrive only as dependencies of the removed packages: `libnuma1`, which `tritonserver` and DDA's `libgstemltriton.so` need (the Dockerfile's Triton and plugin verification gates fail without it); `libusb-1.0-0`, which DDA's `libgstgenicamsrc.so` needs to load; and `libgstreamer-plugins-bad1.0-0`, the plugins-bad helper libraries without the plugins, which custom x86_64 plugins built in the plugin build image may link.
+- **What changes for workflows.** The sandbox no longer has libav or plugins-bad elements (`avdec_*`, `zbar` and the like). A workflow, or a custom node type's x86_64 chain, that names one fails at that node when the pipeline is parsed. No node type in the catalog uses one. LocalServer's images are unchanged and still install `gstreamer1.0-libav` and `ffmpeg`.
+- **Tests.** The slim integration image in `tests/integration/conftest.py` gets the same package list.
+- **Rollout.** Each environment builds and pushes the image by hand (`test-sandbox/README.md`, "Build and push"); until it does, its test runs keep the image they have.
+
 ### Fixed - Workflow test sandbox image: current LocalServer module copies and Ubuntu packages (2026-11-27)
 
 The workflow test sandbox image (`test-sandbox/`) runs copies of LocalServer modules from `test-sandbox/dda_triton_resources/`. Five of them had fallen behind: each lacked one later `src/backend` change, so test runs used older code for these modules than devices do. The image also kept the packages of its Ubuntu 22.04 base image at the versions that image shipped with.
