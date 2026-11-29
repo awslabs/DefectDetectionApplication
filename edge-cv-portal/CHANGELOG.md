@@ -4,6 +4,15 @@ All notable changes to the DDA Portal will be documented in this file.
 
 ## [Unreleased]
 
+### Security - Workflow test sandbox image: python3-pip removed once the build is done with it (2026-11-29)
+
+The workflow test sandbox image (`test-sandbox/`) kept Ubuntu's `python3-pip`, which carries CVE findings in the image's ECR scan. The image needs it in one build step only: installing the Triton python-backend stub's packages (numpy, onnxruntime, OpenCV and scikit-learn) for the system `python3`.
+
+- **`python3-pip` is purged** after the image's last install step. It is the only installed package built from Ubuntu's `python-pip` source. Nothing uses the system pip at run time: test runs and the plugin simulator run the harness from its Python 3.11 venv, the Triton stub only imports its packages, and nothing creates a venv. The venv's own pip comes from Python 3.11's `ensurepip`, not from Ubuntu's package, and stays.
+- **Nothing else is removed.** The purge runs without `--auto-remove`, so `python3-setuptools` and `python3-wheel`, which came in with pip, stay installed, and so do the stub's packages.
+- **Tests.** The slim integration image in `tests/integration/conftest.py` gets the same step.
+- **Rollout.** Each environment builds and pushes the image by hand (`test-sandbox/README.md`, "Build and push"); until it does, its test runs keep the image they have.
+
 ### Fixed - Workflow test runs pass a real model's detections, masks and frame size to the downstream nodes (2026-11-29)
 
 When a test run stages a model's CPU component, the sandbox runs the model on CPU Triton, but the nodes after it did not get its results. The harness passed on only the `is_anomalous` and `confidence` tags, so a Layout Check reported every class as missing ("no detections to check; frame size unknown") and its workflow took the fail path. The harness also did not give the model's `emltriton` element the `metadata` input that the DDA models require and that the device's executor provides.

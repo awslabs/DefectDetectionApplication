@@ -165,7 +165,9 @@ COPY test-sandbox/dda_triton_resources/ /opt/dda/dda_triton_resources/
 # a calibrator pickled by a different sklearn minor may still emit a
 # version-mismatch warning but loads.
 # These are the stub's packages: the harness venv does not see them, and
-# the harness's own dependencies go into that venv (below).
+# the harness's own dependencies go into that venv (below). This is the
+# only step that uses the system pip (python3-pip, from the first apt
+# layer); a later step purges it.
 RUN python3 -m pip install --no-cache-dir \
         numpy==1.26.4 \
         onnxruntime==1.18.1 \
@@ -238,6 +240,15 @@ RUN set -e; \
     grep -qix "Pillow==$pil" /opt/harness/requirements.txt \
         || { echo "harness Pillow $pil is not the requirements.txt pin" >&2; exit 1; }; \
     "$py" -c 'import sys, PIL, boto3, gi; gi.require_version("Gst", "1.0"); from gi.repository import Gst, GLib; print("harness python", sys.version.split()[0], "Pillow", PIL.__version__, "boto3", boto3.__version__, Gst.version_string())'
+
+# The build is done with the system pip, and nothing runs it at run time:
+# the Triton stub only imports its packages, and the harness venv has its
+# own pip from python3.11-venv's ensurepip. Purge python3-pip, whose
+# Ubuntu version carries CVE findings in the ECR scan, so the final image
+# no longer has it installed. No --auto-remove: that would also take
+# python3-setuptools and python3-wheel, which came in with pip; only pip
+# goes.
+RUN apt-get purge -y python3-pip
 
 # Vendored workflow_core (shared node catalog / compiled-document
 # semantics — the same package the portal Lambdas and LocalServer use).
