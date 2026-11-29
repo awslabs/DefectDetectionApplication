@@ -108,6 +108,7 @@ RUN set -e; \\
     grep -qix "Pillow==$pil" /opt/harness/requirements.txt \\
         || { echo "harness Pillow $pil is not the requirements.txt pin" >&2; exit 1; }; \\
     "$py" -c 'import sys, PIL, boto3, gi; gi.require_version("Gst", "1.0"); from gi.repository import Gst, GLib; print("harness python", sys.version.split()[0], "Pillow", PIL.__version__, "boto3", boto3.__version__, Gst.version_string())'
+RUN apt-get purge -y python3-pip
 COPY backend/layers/workflow_core/python/workflow_core /opt/harness/workflow_core
 COPY test-sandbox/harness /opt/harness/harness
 ENV PYTHONPATH=/opt/harness
