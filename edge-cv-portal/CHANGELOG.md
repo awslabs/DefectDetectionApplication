@@ -3,7 +3,7 @@
 All notable changes to the DDA Portal will be documented in this file.
 
 ## [Unreleased]
-### Added - Text-only Bedrock Inference requests (2026-12-02)
+### Added - Text-only Bedrock Inference requests (2026-12-05)
 A Bedrock Inference node can now send its prompt without an image, for a Bedrock model that accepts text only. Amazon Ergo-1.0 (`us.amazon.ergo-1.0`) is one: Bedrock refuses a request to it that carries an image content block ("This model doesn't support the image content block that you provided") before generating anything.
 - **New parameter `send_images`**, on by default. Off, the request carries the prompt and the system prompt only, and the device reads no frame. `model`, `region`, `max_tokens` and `additional_model_request_fields` act as before. Anomaly mode still appends the JSON verdict instruction and parses `is_anomalous` and `confidence`; freeform mode records the answer text.
 - **`us.amazon.ergo-1.0` is offered** among the `model` examples.
