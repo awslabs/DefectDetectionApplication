@@ -29,6 +29,9 @@ not modified:
   ``limit`` (HMI polling, quality-station-hmi Requirement 3.6)
 - ``POST /workflows/registrations/{registration_id}/trigger`` — trigger a
   run; invalid registrations are rejected (never runnable, 13.3)
+- ``POST /workflows/registrations/{registration_id}/triggers/disable`` and
+  ``.../triggers/enable`` — switch the MQTT and OPC UA triggers of the
+  registration's workflow off or on on this device (``trigger_switch``)
 - ``GET  /workflows/executions/{execution_id}`` — run status
 
 The fixed ``registrations``/``executions`` path segments cannot collide
@@ -41,9 +44,9 @@ every actual workflow id is unchanged.
 import logging
 import os
 import time
-from typing import List
+from typing import List, Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
@@ -58,6 +61,7 @@ from workflow_engine.discovery import (
 )
 from workflow_engine.models import WorkflowExecution, WorkflowRegistration
 from workflow_engine.trigger_runtime import redact_signed_query, redacted_run_view
+from workflow_engine.trigger_switch import TriggerSwitchUnavailable
 from workflow_engine.watcher import new_execution_id
 
 logger = logging.getLogger(__name__)
@@ -126,7 +130,26 @@ def registration_to_dict(registration: WorkflowRegistration) -> dict:
     debug = _debug_status(registration.workflow_id)
     if debug is not None:
         payload["debug"] = debug
+    # Trigger switch (additive): present only for a registration whose MQTT
+    # or OPC UA triggers are subscribed, so every other payload is exactly
+    # the pre-feature one.
+    trigger_switch = _trigger_switch_status(registration.id)
+    if trigger_switch is not None:
+        payload["triggerSwitch"] = trigger_switch
     return payload
+
+
+def _trigger_switch_status(registration_id: str):
+    """The registration's ``triggerSwitch`` document, or ``None``;
+    contained so the registrations API never fails over the switch."""
+    try:
+        return runtime.trigger_switch_status(registration_id)
+    except Exception:  # noqa: BLE001 - additive field, never a 500
+        logger.debug(
+            "Trigger switch status of registration %s unavailable",
+            registration_id, exc_info=True,
+        )
+        return None
 
 
 def _debug_status(workflow_id: str):
@@ -364,6 +387,69 @@ def resume_continuous_workflow(registration_id: str, db: Session = Depends(get_d
     manager = runtime.get_continuous_manager()
     return _continuous_or_404(
         registration_id, manager.resume(registration_id) if manager is not None else None)
+
+
+def _request_actor(request: Request) -> Optional[str]:
+    """The account name the request was authorized as, recorded with a
+    switch-off; None under open access."""
+    decision = getattr(request.state, "auth_decision", None)
+    if decision is None or getattr(decision, "source", None) == "anonymous":
+        return None
+    username = getattr(decision, "username", None)
+    return username if isinstance(username, str) and username else None
+
+
+def _set_triggers_enabled(
+    registration_id: str, enabled: bool, request: Request, db: Session
+) -> dict:
+    _get_registration_or_404(registration_id, db)
+    manager = runtime.get_trigger_manager()
+    try:
+        status = (
+            manager.set_triggers_enabled(
+                registration_id, enabled, actor=_request_actor(request))
+            if manager is not None else None
+        )
+    except TriggerSwitchUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    if status is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"Workflow registration '{registration_id}' has no MQTT or "
+                f"OPC UA triggers subscribed on this device"
+            ),
+        )
+    return status
+
+
+@router.post("/workflows/registrations/{registration_id}/triggers/disable")
+def disable_workflow_triggers(
+    registration_id: str, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    """Switch off the MQTT and OPC UA triggers of the registration's
+    workflow on this device, without a deployment (``trigger_switch``).
+    Every later firing is discarded, and so is an activation still queued;
+    the run in flight finishes and manual runs stay possible. The switch
+    belongs to the workflow id, so it applies to every version of the
+    workflow, and it persists across restarts until the triggers are
+    switched on again. Idempotent. Returns the ``triggerSwitch`` document;
+    404 for a registration without subscribed triggers, 503 when the
+    switch cannot be saved."""
+    return _set_triggers_enabled(registration_id, False, request, db)
+
+
+@router.post("/workflows/registrations/{registration_id}/triggers/enable")
+def enable_workflow_triggers(
+    registration_id: str, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    """Switch the MQTT and OPC UA triggers of the registration's workflow
+    back on on this device. Firings discarded while they were off are not
+    replayed. The ``WorkflowDisabled`` component configuration is
+    independent: while it disables the workflow, its triggers start no
+    runs (``configurationDisabled`` in the returned document). Idempotent;
+    404 and 503 as for ``.../triggers/disable``."""
+    return _set_triggers_enabled(registration_id, True, request, db)
 
 
 @router.get("/workflows/executions/{execution_id}")

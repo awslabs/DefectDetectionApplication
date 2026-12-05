@@ -35,6 +35,7 @@ import {
   triggerWorkflowRegistration,
 } from "api/WorkflowRegistrationAPI";
 import { canTrigger, registrationStatusIndicator } from "../presentation";
+import TriggerSwitchToggle from "../TriggerSwitchToggle";
 import { DATE_TZ_OFFSET, DATE_WITHOUT_TZ } from "components/date-time-format";
 import EmptyTable from "components/empty-table/EmptyTable";
 import { AppLayoutContext } from "components/layout/AppLayoutContext";
@@ -79,6 +80,7 @@ export default function ListDeployedWorkflows(): JSX.Element {
   return (
     <Table
       wrapLines
+      trackBy="registrationId"
       loading={listQuery.isFetching}
       loadingText="Loading deployed workflows"
       header={
@@ -161,6 +163,34 @@ export default function ListDeployedWorkflows(): JSX.Element {
             item.registeredAt
               ? format(item.registeredAt * 1000, DATE_WITHOUT_TZ)
               : "-",
+        },
+        {
+          id: "triggers",
+          header: "Triggers",
+          cell: (item: WorkflowRegistration): React.ReactNode => {
+            // Only workflows whose MQTT or OPC UA triggers are subscribed on
+            // the device carry a switch.
+            if (!item.triggerSwitch) {
+              return "-";
+            }
+            return (
+              <>
+                <TriggerSwitchToggle
+                  registrationId={item.registrationId}
+                  triggerSwitch={item.triggerSwitch}
+                  ariaLabel={`Triggers of ${item.name || item.workflowId}`}
+                  onError={(message): void =>
+                    addError({ content: <>{message}</> })
+                  }
+                />
+                {item.triggerSwitch.configurationDisabled && (
+                  <Box variant="small" color="text-status-warning">
+                    Disabled in the component configuration
+                  </Box>
+                )}
+              </>
+            );
+          },
         },
         {
           id: "actions",

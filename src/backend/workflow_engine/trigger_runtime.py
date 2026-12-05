@@ -79,6 +79,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from workflow_engine.telemetry import hooks as telemetry_hooks
+from workflow_engine.trigger_switch import TriggerSwitchUnavailable, status_document
 
 logger = logging.getLogger(__name__)
 
@@ -880,6 +881,7 @@ class WorkflowActivationCore:
         dispatch_poll_timeout: float = DEFAULT_DISPATCH_POLL_TIMEOUT_SECONDS,
         workflow_id: Optional[str] = None,
         overrides_config: Any = None,
+        trigger_switch: Any = None,
     ) -> None:
         self.registration_id = registration_id
         # The Portal workflow id (``WorkflowRegistration.workflow_id``) the
@@ -889,15 +891,20 @@ class WorkflowActivationCore:
         # of every pre-feature caller (bedrock-inspection-chain).
         self.workflow_id = workflow_id
         self._overrides_config = overrides_config
+        # The device's ``trigger_switch.TriggerSwitch`` (``is_off``, an
+        # in-memory read), keyed by the same workflow id. ``None`` = the
+        # triggers are never switched off on the device.
+        self._trigger_switch = trigger_switch
         self.queue = ActivationQueue()
         self._sequence = FiringSequence()
         self._clock = clock
         self._timer_factory = timer_factory
         if run_starter is None:
             run_starter = default_run_starter(registration_id)
+        self._run_starter = run_starter
         self.dispatcher = ActivationDispatcher(
             self.queue,
-            run_starter,
+            self._start_unless_disabled,
             name=registration_id,
             poll_timeout=dispatch_poll_timeout,
         )
@@ -943,13 +950,61 @@ class WorkflowActivationCore:
             )
             return False
 
+    def is_switched_off(self) -> bool:
+        """True while the device's trigger switch has this workflow's
+        triggers off (in-memory read; never the database)."""
+        if self._trigger_switch is None or self.workflow_id is None:
+            return False
+        try:
+            return bool(self._trigger_switch.is_off(self.workflow_id))
+        except Exception:  # noqa: BLE001 - a switch fault never blocks a firing
+            logger.exception(
+                "Trigger switch check failed for workflow %s; treating its "
+                "triggers as on", self.workflow_id,
+            )
+            return False
+
+    def trigger_switch_status(self) -> Dict[str, Any]:
+        """The ``triggerSwitch`` wire document of this workflow: the
+        device's switch and the ``WorkflowDisabled`` configuration."""
+        state = None
+        if self._trigger_switch is not None and self.workflow_id is not None:
+            try:
+                state = self._trigger_switch.state(self.workflow_id)
+            except Exception:  # noqa: BLE001 - reported as on, like is_switched_off
+                logger.exception(
+                    "Trigger switch state of workflow %s could not be read",
+                    self.workflow_id,
+                )
+        return status_document(self.workflow_id, state, self.is_disabled())
+
+    def _start_unless_disabled(self, activation: RunActivation) -> None:
+        """The dispatcher's run_starter: an activation queued before the
+        workflow was disabled (``WorkflowDisabled``) or its triggers were
+        switched off is discarded at INFO instead of starting a run."""
+        if self.is_disabled():
+            reason = "is disabled by the WorkflowDisabled configuration"
+        elif self.is_switched_off():
+            reason = "has its triggers switched off on this device"
+        else:
+            self._run_starter(activation)
+            return
+        logger.info(
+            "Queued activation of trigger '%s' discarded: workflow %s "
+            "(registration %s) %s",
+            activation.trigger_node_id, self.workflow_id,
+            self.registration_id, reason,
+        )
+
     def fire(self, trigger_node_id: str, context: Dict[str, Any]) -> bool:
         """One trigger firing (OR semantics — any single trigger activates
         a run, Requirement 7.1). Returns True when the firing was accepted
         by the node's Concurrency_Policy. Before the policy: a disabled
-        workflow (``WorkflowDisabled``) discards the firing at INFO, and the
-        node's ``payload_condition``, when set, must admit the delivery
-        (bedrock-inspection-chain; legacy documents set neither)."""
+        workflow (``WorkflowDisabled``) and a workflow whose triggers are
+        switched off on the device (``trigger_switch``) discard the firing
+        at INFO, and the node's ``payload_condition``, when set, must admit
+        the delivery (bedrock-inspection-chain; legacy documents set
+        neither)."""
         gate = self._gates.get(trigger_node_id)
         if gate is None:
             logger.warning(
@@ -966,6 +1021,13 @@ class WorkflowActivationCore:
             logger.info(
                 "Trigger '%s' firing discarded: workflow %s (registration %s) "
                 "is disabled by the WorkflowDisabled configuration",
+                trigger_node_id, self.workflow_id, self.registration_id,
+            )
+            return False
+        if self.is_switched_off():
+            logger.info(
+                "Trigger '%s' firing discarded: workflow %s (registration %s) "
+                "has its triggers switched off on this device",
                 trigger_node_id, self.workflow_id, self.registration_id,
             )
             return False
@@ -1650,6 +1712,7 @@ class TriggerSubscriptionManager:
         clock: Callable[[], float] = time.monotonic,
         timer_factory: Callable = threading.Timer,
         overrides_config: Any = None,
+        trigger_switch: Any = None,
     ) -> None:
         self._session_factory = session_factory
         self._mqtt_transport_factory = mqtt_transport_factory
@@ -1662,6 +1725,9 @@ class TriggerSubscriptionManager:
         # The ``WorkflowOverridesConfig`` (``config_overrides``) every core
         # asks for ``WorkflowDisabled``; None = nothing is ever disabled.
         self._overrides_config = overrides_config
+        # The device's ``trigger_switch.TriggerSwitch`` every core asks
+        # whether its workflow's triggers are switched off; None = never.
+        self._trigger_switch = trigger_switch
         self._lock = threading.Lock()
         self._groups: Dict[str, WorkflowTriggerGroup] = {}
         # registration id -> Portal workflow id, refreshed by every
@@ -1678,6 +1744,9 @@ class TriggerSubscriptionManager:
         running groups and start/stop accordingly (Requirement 6.1 — the
         watcher notification after every ``sync_once`` drives this, so a
         new registration's subscriptions start within one watch cycle)."""
+        # The switched-off workflows are read before any group can start,
+        # and again each cycle until a read succeeds.
+        self._load_trigger_switch()
         try:
             desired = self._load_trigger_bindings()
         except Exception:  # noqa: BLE001 - never take LocalServer down
@@ -1772,8 +1841,61 @@ class TriggerSubscriptionManager:
             return self._groups.get(registration_id)
 
     # ------------------------------------------------------------------
+    # Trigger switch (trigger_switch)
+    # ------------------------------------------------------------------
+
+    def trigger_switch_status(
+        self, registration_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """The ``triggerSwitch`` document of a registration whose triggers
+        are subscribed, None for any other registration (unknown, invalid,
+        superseded or trigger-less)."""
+        with self._lock:
+            group = self._groups.get(registration_id)
+        if group is None:
+            return None
+        return group.core.trigger_switch_status()
+
+    def set_triggers_enabled(
+        self,
+        registration_id: str,
+        enabled: bool,
+        actor: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Switch the triggers of the registration's workflow on or off on
+        this device and return its ``triggerSwitch`` document; None when
+        the registration has no subscribed triggers. The switch applies to
+        the workflow id, so to every version of the workflow. Raises
+        :class:`TriggerSwitchUnavailable` when the switch cannot be
+        changed. The manager lock is not held during the database write."""
+        with self._lock:
+            group = self._groups.get(registration_id)
+        if group is None:
+            return None
+        switch = self._trigger_switch
+        workflow_id = group.core.workflow_id
+        if switch is None or workflow_id is None:
+            raise TriggerSwitchUnavailable(
+                "The workflow trigger switch is not available on this device"
+            )
+        switch.set_enabled(workflow_id, enabled, actor=actor)
+        return group.core.trigger_switch_status()
+
+    # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+
+    def _load_trigger_switch(self) -> None:
+        """Read the switched-off workflows unless they have been read (a
+        failed read is retried by the next reconcile; until then every
+        workflow's triggers stay on)."""
+        switch = self._trigger_switch
+        if switch is None:
+            return
+        try:
+            switch.ensure_loaded()
+        except Exception:  # noqa: BLE001 - never block the reconcile
+            logger.exception("Workflow trigger switch could not be read")
 
     def _default_run_starter_factory(
         self, registration_id: str
@@ -1844,6 +1966,7 @@ class TriggerSubscriptionManager:
             timer_factory=self._timer_factory,
             workflow_id=self._workflow_ids.get(registration_id),
             overrides_config=self._overrides_config,
+            trigger_switch=self._trigger_switch,
         )
         group = WorkflowTriggerGroup(
             registration_id, bindings_fingerprint(bindings), core

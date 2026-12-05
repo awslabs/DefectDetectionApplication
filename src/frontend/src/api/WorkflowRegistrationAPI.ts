@@ -45,6 +45,34 @@ export interface WorkflowRegistration {
   registeredAt: number;
   /** Present only when status is not "registered". */
   invalidReason?: string;
+  /**
+   * The device's trigger switch. Present only for a registration whose MQTT
+   * or OPC UA triggers are subscribed on the device; devices built before
+   * the switch existed never send it.
+   */
+  triggerSwitch?: TriggerSwitch;
+}
+
+/**
+ * Whether a deployed workflow's MQTT and OPC UA triggers start runs. The
+ * switch belongs to the workflow, so it applies to every version of it. The
+ * triggers start runs only while `enabled` is true and
+ * `configurationDisabled` is false; manual runs are never blocked.
+ */
+export interface TriggerSwitch {
+  /** The workflow the switch belongs to. */
+  workflowId: string;
+  /** False while the triggers are switched off on this device. */
+  enabled: boolean;
+  /** Epoch milliseconds of the switch-off; null while on, or when unknown. */
+  disabledAt: number | null;
+  /** The account that switched them off; null while on, or under open access. */
+  disabledBy: string | null;
+  /**
+   * True while the LocalServer component configuration (`WorkflowDisabled`)
+   * disables the workflow; the device's switch cannot override it.
+   */
+  configurationDisabled: boolean;
 }
 
 export interface WorkflowExecution {
@@ -175,6 +203,23 @@ export async function triggerWorkflowRegistration(
 ): Promise<WorkflowExecution> {
   const { data } = await axios.post<WorkflowExecution>(
     `${REGISTRATIONS_ENDPOINT}/${id}/trigger`,
+  );
+  return data;
+}
+
+/**
+ * Switch the MQTT and OPC UA triggers of a registration's workflow on or off
+ * on this device. Off persists across restarts and new versions of the
+ * workflow until they are switched on again.
+ */
+export async function setWorkflowTriggersEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<TriggerSwitch> {
+  const { data } = await axios.post<TriggerSwitch>(
+    `${REGISTRATIONS_ENDPOINT}/${id}/triggers/${
+      enabled ? "enable" : "disable"
+    }`,
   );
   return data;
 }
