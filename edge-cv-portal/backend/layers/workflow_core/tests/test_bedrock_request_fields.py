@@ -79,7 +79,10 @@ def _parameter():
 class TestCatalogParameter:
     def test_appended_last_with_its_declared_shape(self):
         names = [p.name for p in get_node_type("bedrock_inference").parameters]
-        assert names[-1] == ADDITIONAL_MODEL_REQUEST_FIELDS_PARAMETER
+        # Appended after every earlier parameter; only the later
+        # bedrock-text-only-requests parameter follows it.
+        assert names[names.index(ADDITIONAL_MODEL_REQUEST_FIELDS_PARAMETER)
+                     + 1:] == ["send_images"]
         assert names.count(ADDITIONAL_MODEL_REQUEST_FIELDS_PARAMETER) == 1
         param = _parameter()
         assert param.param_type == "string"

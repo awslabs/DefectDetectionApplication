@@ -146,6 +146,13 @@ _MQTT_RELAXED_PARAMETER = "broker_host"
 #: every other field byte-identical) — the additivity is pinned by
 #: ``test_bedrock_request_fields.py``.
 #:
+#: The bedrock-text-only-requests feature appended one parameter,
+#: ``send_images``, to ``bedrock_inference`` and added one example
+#: (``us.amazon.ergo-1.0``) to its ``model`` parameter, whose description
+#: now names the new parameter. Only that entry was regenerated per the
+#: same maintenance path; the prior parameter order is preserved as a
+#: prefix — pinned by ``test_bedrock_text_only.py``.
+#:
 #: The s3-upload output node appended one descriptor (``s3_upload``) and
 #: additively extended the two bridged Custom Python descriptors
 #: (``custom_python``, ``custom_python_preprocess``): the optional

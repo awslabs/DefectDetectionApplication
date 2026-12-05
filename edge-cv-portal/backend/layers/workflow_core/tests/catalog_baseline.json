@@ -337,13 +337,14 @@
         },
         "default": "us.amazon.nova-lite-v1:0",
         "depends_on": null,
-        "description": "Bedrock multimodal model invoked with the input frame and the reference image: any Converse model id, inference profile id or ARN, e.g. us.amazon.nova-lite-v1:0.",
+        "description": "Bedrock model invoked with the prompt and, unless send_images is unchecked, the input frame and the reference image: any Converse model id, inference profile id or ARN, e.g. us.amazon.nova-lite-v1:0. A text-only model such as us.amazon.ergo-1.0 needs send_images unchecked.",
         "examples": [
           "us.amazon.nova-pro-v1:0",
           "us.amazon.nova-lite-v1:0",
           "qwen.qwen3-vl-235b-a22b",
           "moonshotai.kimi-k2.5",
-          "us.anthropic.claude-opus-5-5"
+          "us.anthropic.claude-opus-5-5",
+          "us.amazon.ergo-1.0"
         ],
         "multiline": false,
         "name": "model",
@@ -702,6 +703,20 @@
         "multiline": true,
         "name": "additional_model_request_fields",
         "param_type": "string",
+        "required": false
+      },
+      {
+        "constraints": {},
+        "default": true,
+        "depends_on": null,
+        "description": "Checked: the input frame, and the reference image or files when configured, are sent with the prompt. Unchecked: text only — the prompt and system_prompt are sent with no image, for a model that accepts no image input, e.g. us.amazon.ergo-1.0; the captured frame is not read. Cannot be combined with answer_format inspection, crop_detection_index, a connected reference port, reference_payload_path or annotate. Needs a LocalServer built from the release in the Portal CHANGELOG entry \"Text-only Bedrock Inference requests\", or a later one; an older one still sends the frame, which a text-only model refuses.",
+        "examples": [
+          true,
+          false
+        ],
+        "multiline": false,
+        "name": "send_images",
+        "param_type": "bool",
         "required": false
       }
     ],

@@ -745,17 +745,22 @@ BEDROCK_INFERENCE = NodeTypeDescriptor(
         ParameterDescriptor("model", "string", required=False,
                             default="us.amazon.nova-lite-v1:0",
                             constraints={"regex": BEDROCK_MODEL_ID_REGEX},
-                            description="Bedrock multimodal model invoked "
-                                        "with the input frame and the "
+                            description="Bedrock model invoked with the "
+                                        "prompt and, unless send_images is "
+                                        "unchecked, the input frame and the "
                                         "reference image: any Converse "
                                         "model id, inference profile id or "
                                         "ARN, e.g. "
-                                        "us.amazon.nova-lite-v1:0.",
+                                        "us.amazon.nova-lite-v1:0. A "
+                                        "text-only model such as "
+                                        "us.amazon.ergo-1.0 needs "
+                                        "send_images unchecked.",
                             examples=["us.amazon.nova-pro-v1:0",
                                       "us.amazon.nova-lite-v1:0",
                                       "qwen.qwen3-vl-235b-a22b",
                                       "moonshotai.kimi-k2.5",
-                                      "us.anthropic.claude-opus-5-5"]),
+                                      "us.anthropic.claude-opus-5-5",
+                                      "us.amazon.ergo-1.0"]),
         ParameterDescriptor("prompt", "string", required=True,
                             default=BEDROCK_DEFAULT_PROMPT,
                             constraints={"min_length": 1},
@@ -1128,6 +1133,35 @@ BEDROCK_INFERENCE = NodeTypeDescriptor(
                             examples=['{"thinking": {"type": "disabled"}}',
                                       '{"inferenceConfig": {"topK": 20}}'],
                             multiline=True),
+        # Appended (additive — bedrock-text-only-requests): unchecked, the
+        # request carries the prompt only, for a model that accepts no
+        # image (Amazon Ergo-1.0). Checked, the default, keeps today's
+        # request, frame and reference included, byte for byte.
+        ParameterDescriptor("send_images", "bool", required=False,
+                            default=True,
+                            constraints={},
+                            description="Checked: the input frame, and the "
+                                        "reference image or files when "
+                                        "configured, are sent with the "
+                                        "prompt. Unchecked: text only — "
+                                        "the prompt and system_prompt are "
+                                        "sent with no image, for a model "
+                                        "that accepts no image input, "
+                                        "e.g. us.amazon.ergo-1.0; the "
+                                        "captured frame is not read. "
+                                        "Cannot be combined with "
+                                        "answer_format inspection, "
+                                        "crop_detection_index, a "
+                                        "connected reference port, "
+                                        "reference_payload_path or "
+                                        "annotate. Needs a LocalServer "
+                                        "built from the release in the "
+                                        "Portal CHANGELOG entry "
+                                        "\"Text-only Bedrock Inference "
+                                        "requests\", or a later one; an "
+                                        "older one still sends the frame, "
+                                        "which a text-only model refuses.",
+                            examples=[True, False]),
     ],
     # Executor-level on every physical device architecture: the node has
     # no GStreamer element of its own. The compiler terminates each

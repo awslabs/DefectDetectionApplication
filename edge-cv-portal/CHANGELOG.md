@@ -3,6 +3,14 @@
 All notable changes to the DDA Portal will be documented in this file.
 
 ## [Unreleased]
+### Added - Text-only Bedrock Inference requests (2026-12-05)
+A Bedrock Inference node can now send its prompt without an image, for a Bedrock model that accepts text only. Amazon Ergo-1.0 (`us.amazon.ergo-1.0`) is one: Bedrock refuses a request to it that carries an image content block ("This model doesn't support the image content block that you provided") before generating anything.
+- **New parameter `send_images`**, on by default. Off, the request carries the prompt and the system prompt only, and the device reads no frame. `model`, `region`, `max_tokens` and `additional_model_request_fields` act as before. Anomaly mode still appends the JSON verdict instruction and parses `is_anomalous` and `confidence`; freeform mode records the answer text.
+- **`us.amazon.ergo-1.0` is offered** among the `model` examples.
+- **Validation.** `send_images` off together with an option that needs an image (`answer_format` `inspection`, `crop_detection_index`, a connected `reference` port, `reference_payload_path` or `annotate`) is a new error, `BEDROCK_TEXT_ONLY_INPUTS`. A device fails such a node before calling Bedrock, so no option is dropped silently.
+- **Unchanged.** A node with `send_images` on, which every existing workflow has, sends the same request as before. A text-only run exports no workflow tuning sample, because there is no image to replay.
+- **Rollout.** The Portal deploy brings the parameter and the check. A device honours it from a LocalServer built from this release; an older LocalServer still sends the frame, which a text-only model refuses, so the node fails with Bedrock's ValidationException. The device's role needs `bedrock:InvokeModel` on the model's inference profile and on its foundation model in every Region the profile routes to.
+- **Token budget.** Ergo always reasons before it answers, and its reasoning counts against `max_tokens`. A one-line JSON verdict used about 170 output tokens in a test, close to the default 256, so raise `max_tokens` for longer answers.
 
 ### Added - LocalServer: switch a deployed workflow's triggers off on the device (2026-12-01)
 A deployed workflow's **MQTT Subscribe** and **OPC UA Subscribe** triggers can now be switched off and on from the LocalServer web UI, with no deployment. This helps when two workflows under test subscribe to the same topic and only one of them should run. Before this change the only way was a configuration deployment of `WorkflowDisabled`.

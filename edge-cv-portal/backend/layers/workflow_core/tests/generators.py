@@ -478,6 +478,11 @@ def node_parameters_strategy(draw, descriptor, forced: Optional[Dict[str, Any]] 
         # empty default sends no fields and fires no rule.
         # test_bedrock_request_fields.py exercises the parameter directly.
         parameters.pop("additional_model_request_fields", None)
+        # bedrock-text-only-requests: a drawn send_images=False with the
+        # always-wired 'reference' port is a BEDROCK_TEXT_ONLY_INPUTS
+        # error; the default (checked) fires no rule.
+        # test_bedrock_text_only.py exercises the parameter directly.
+        parameters.pop("send_images", None)
 
     # bedrock-inspection-chain: payload_format=json requires a
     # payload_template that parses as a JSON object/array

@@ -352,6 +352,66 @@ BEDROCK_IMAGE_FORMAT = "jpeg"
 #: per node and never defaulted or inferred from the model id.
 ADDITIONAL_MODEL_REQUEST_FIELDS_PARAMETER = "additional_model_request_fields"
 
+#: The ``bedrock_inference`` parameter that turns the image attachments
+#: off (bedrock-text-only-requests). Unchecked, the request carries the
+#: prompt and the system prompt only, for a model that accepts no image
+#: content block: Amazon Ergo-1.0 refuses one with a ValidationException
+#: ("This model doesn't support the image content block that you
+#: provided") before generating anything. Absent, blank or checked keeps
+#: today's request, input frame and reference image included, byte for
+#: byte.
+SEND_IMAGES_PARAMETER = "send_images"
+
+
+def _flag(raw: Any, default: bool) -> bool:
+    """A boolean node parameter as the device reads it
+    (``output_bindings._bool_parameter``): absent or blank text is
+    ``default``; any other value is coerced
+    (:func:`coerce_parameter_value`, so ``"false"`` reads as False) and
+    taken for its truth."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    return bool(coerce_parameter_value(raw))
+
+
+def sends_images(parameters: Mapping[str, Any]) -> bool:
+    """True when a ``bedrock_inference`` request attaches its images,
+    the default; False when ``send_images`` is unchecked (a text-only
+    request). The Invocation_Builder, the validator and the device all
+    decide with this rule."""
+    return _flag(parameters.get(SEND_IMAGES_PARAMETER), True)
+
+
+def text_only_conflicts(parameters: Mapping[str, Any],
+                        reference_connected: bool) -> List[str]:
+    """The image options a text-only request cannot honour, each as a
+    short phrase in a fixed order; empty when the request attaches its
+    images or sets none of them.
+
+    ``reference_connected`` tells whether the node's ``reference`` frame
+    port is fed: the validator reads that from the graph, the device
+    from the binding's ``capturePaths.reference``. The validator rejects
+    a node with any conflict at save time (BEDROCK_TEXT_ONLY_INPUTS) and
+    the device fails such a node before any Bedrock call, so a request
+    is never sent with an option silently dropped.
+    """
+    if sends_images(parameters):
+        return []
+    conflicts: List[str] = []
+    if is_inspection_format(parameters):
+        conflicts.append("'answer_format' is inspection")
+    crop = parameters.get("crop_detection_index")
+    if crop is not None and str(crop).strip() != "":
+        conflicts.append("'crop_detection_index' is set")
+    if reference_connected:
+        conflicts.append("the 'reference' input port is connected")
+    reference = parameters.get("reference_payload_path")
+    if reference is not None and str(reference).strip() != "":
+        conflicts.append("'reference_payload_path' is set")
+    if _flag(parameters.get("annotate"), False):
+        conflicts.append("'annotate' is checked")
+    return conflicts
+
 # ---------------------------------------------------------------------------
 # Reference lists: one reference per line of reference_payload_path
 # ---------------------------------------------------------------------------
@@ -443,7 +503,9 @@ class BedrockInvocation:
     ``attachments`` is the list form of several reference files (the
     input image first, then every reference with its label); it is empty
     for a request with at most one reference image, which ``images``
-    describes alone.
+    describes alone. ``images`` and ``attachments`` are both empty for a
+    text-only request (``send_images`` unchecked), which carries the
+    prompt alone.
     """
 
     model: str
@@ -575,7 +637,7 @@ def resolve_additional_model_request_fields(raw: Any) -> Optional[str]:
 
 def build_bedrock_invocation(
     parameters: Mapping[str, Any],
-    input_image: bytes,
+    input_image: Optional[bytes],
     reference_image: Optional[bytes] = None,
     references: Optional[Iterable[ReferenceFile]] = None,
 ) -> BedrockInvocation:
@@ -616,6 +678,13 @@ def build_bedrock_invocation(
       input image, then each reference labelled by
       :func:`reference_labels`, and ``images`` holds the image
       attachments as ``(label, data)`` pairs in the same order.
+    - ``send_images`` (bedrock-text-only-requests): absent, blank or
+      checked keeps every rule above byte for byte. Unchecked attaches
+      nothing: ``images`` and ``attachments`` are empty whatever
+      ``input_image`` (which may then be ``None``), ``reference_image``
+      or ``references`` hold, so the request carries the prompt (with
+      the instruction of its format appended) and the system prompt
+      only (:func:`sends_images`).
     """
     if reference_image is not None and references is not None:
         raise ValueError(
@@ -638,7 +707,10 @@ def build_bedrock_invocation(
                       + BEDROCK_JSON_INSTRUCTION)
     images: List[Tuple[str, bytes]] = [(INPUT_IMAGE_LABEL, input_image)]
     attachments: List[Attachment] = []
-    if reference_image is not None:
+    if not sends_images(parameters):
+        # bedrock-text-only-requests: the prompt alone, no image block.
+        images = []
+    elif reference_image is not None:
         images.append((REFERENCE_IMAGE_LABEL, reference_image))
     elif reference_files:
         labels = reference_labels([item.kind for item in reference_files])

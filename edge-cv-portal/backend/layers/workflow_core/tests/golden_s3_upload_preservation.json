@@ -36,6 +36,7 @@
               "reference_payload_path": "",
               "region": "us-east-1",
               "render_prompt": false,
+              "send_images": true,
               "system_prompt": ""
             },
             "upstreamNodeIds": [
@@ -236,6 +237,7 @@
               "reference_payload_path": "",
               "region": "us-east-1",
               "render_prompt": false,
+              "send_images": true,
               "system_prompt": ""
             },
             "upstreamNodeIds": [
@@ -429,6 +431,7 @@
               "reference_payload_path": "",
               "region": "us-east-1",
               "render_prompt": false,
+              "send_images": true,
               "system_prompt": ""
             },
             "upstreamNodeIds": [
@@ -603,6 +606,7 @@
               "reference_payload_path": "",
               "region": "us-east-1",
               "render_prompt": false,
+              "send_images": true,
               "system_prompt": ""
             },
             "upstreamNodeIds": [
@@ -796,6 +800,7 @@
               "reference_payload_path": "",
               "region": "us-east-1",
               "render_prompt": false,
+              "send_images": true,
               "system_prompt": ""
             },
             "upstreamNodeIds": [
@@ -996,6 +1001,7 @@
               "reference_payload_path": "",
               "region": "us-east-1",
               "render_prompt": false,
+              "send_images": true,
               "system_prompt": ""
             },
             "upstreamNodeIds": [

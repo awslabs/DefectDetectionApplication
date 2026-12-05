@@ -55,6 +55,7 @@ from ..anomaly_invocation import (
     parse_reference_list,
     reference_list_problems,
     resolve_additional_model_request_fields,
+    text_only_conflicts,
 )
 from ..catalog import NODE_CATALOG
 from ..catalog import metadata_config
@@ -354,6 +355,17 @@ CODE_BEDROCK_BUDGET_TOO_SMALL = "BEDROCK_BUDGET_TOO_SMALL"
 #   time, recorded against the node.
 CODE_BEDROCK_REQUEST_FIELDS_JSON = "BEDROCK_REQUEST_FIELDS_JSON"
 
+# Text-only request check (bedrock-text-only-requests):
+# - BEDROCK_TEXT_ONLY_INPUTS (error): ``send_images`` unchecked together
+#   with an option that needs an image: ``answer_format: inspection``,
+#   ``crop_detection_index``, a connected ``reference`` port,
+#   ``reference_payload_path`` or ``annotate``. Fires only when
+#   ``send_images`` is unchecked (it defaults to checked), so every
+#   pre-existing graph produces identical findings. The device applies
+#   the same rule (``text_only_conflicts``) and fails such a node before
+#   any Bedrock call.
+CODE_BEDROCK_TEXT_ONLY_INPUTS = "BEDROCK_TEXT_ONLY_INPUTS"
+
 # Model-reference resolution against a registry snapshot
 # (vllm-triton-inference Requirements 6.5, 6.12): the reference names no
 # record in the snapshot, or the record's model type does not match the
@@ -610,6 +622,7 @@ def validate(
     findings.extend(_check_w4_layout_no_detector(graph))
     findings.extend(_check_inspection_chain(graph, typed_nodes))
     findings.extend(_check_bedrock_request_fields(graph, typed_nodes))
+    findings.extend(_check_bedrock_text_only(graph, typed_nodes))
     if model_registry is not None:
         findings.extend(_check_model_references(graph, typed_nodes, model_registry))
 
@@ -1815,6 +1828,43 @@ def _check_bedrock_request_fields(graph: WorkflowGraph, typed_nodes: Dict[str, N
                 "Node '{0}': {1} (write it as a JSON object such as "
                 '{{"thinking": {{"type": "disabled"}}}}, or leave it '
                 "empty)".format(node.id, error),
+                node_id=node.id,
+            ))
+    return findings
+
+
+# --------------------------------------------------------------------------
+# Text-only request check (bedrock-text-only-requests)
+# --------------------------------------------------------------------------
+
+def _check_bedrock_text_only(graph: WorkflowGraph, typed_nodes: Dict[str, NodeTypeDescriptor]) -> List[ValidationFinding]:
+    """BEDROCK_TEXT_ONLY_INPUTS: at most one error per ``bedrock_inference``
+    node whose ``send_images`` is unchecked while an option that needs an
+    image is set, naming every such option. Judged by the rule the device
+    applies before the Converse call
+    (:func:`~workflow_core.anomaly_invocation.text_only_conflicts`), so a
+    graph this check accepts never fails on it at run time. A node with
+    ``send_images`` checked (the default) produces no finding."""
+    fed_reference_nodes = {
+        connection.target.node
+        for connection in graph.connections
+        if connection.target.port == BEDROCK_REFERENCE_PORT
+    }
+    findings = []
+    for node in graph.nodes:
+        descriptor = typed_nodes.get(node.id)
+        if descriptor is None or node.type != TYPE_BEDROCK_INFERENCE:
+            continue
+        conflicts = text_only_conflicts(
+            _effective_values(node, descriptor),
+            reference_connected=node.id in fed_reference_nodes)
+        if conflicts:
+            findings.append(ValidationFinding(
+                SEVERITY_ERROR,
+                CODE_BEDROCK_TEXT_ONLY_INPUTS,
+                "Node '{0}': 'send_images' is unchecked, so the request "
+                "carries no image, but {1}; check 'send_images' or clear "
+                "the image options".format(node.id, " and ".join(conflicts)),
                 node_id=node.id,
             ))
     return findings
