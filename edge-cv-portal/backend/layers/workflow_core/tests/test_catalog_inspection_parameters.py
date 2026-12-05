@@ -61,7 +61,9 @@ class TestBedrockInferenceAppendedParameters:
         # (bedrock-additional-model-request-fields:
         # test_bedrock_request_fields.py).
         assert names[start + len(NEW_BEDROCK_PARAMETERS):] == [
-            "additional_model_request_fields"]
+            "additional_model_request_fields",
+            # bedrock-text-only-requests: test_bedrock_text_only.py.
+            "send_images"]
 
     def test_each_parameter_type_default_and_constraints(self):
         params = _params_by_name("bedrock_inference")

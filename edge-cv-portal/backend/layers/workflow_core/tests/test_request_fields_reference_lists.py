@@ -167,7 +167,8 @@ class TestValidatorCatalogCompiler:
     def test_the_fields_parameter_follows_the_reference_parameters(self):
         parameters = get_node_type("bedrock_inference").parameters
         names = [parameter.name for parameter in parameters]
-        assert names[-1] == FIELDS
+        # Only the later bedrock-text-only-requests parameter follows it.
+        assert names[names.index(FIELDS) + 1:] == ["send_images"]
         assert names.index("reference_payload_path") < names.index(FIELDS)
         multiline = {parameter.name for parameter in parameters
                      if parameter.multiline}

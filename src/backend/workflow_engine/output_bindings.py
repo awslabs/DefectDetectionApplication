@@ -162,6 +162,8 @@ from workflow_engine.vendor.workflow_core.anomaly_invocation import (
     resolve_field_path,
     resolve_max_image_dimension,
     resolve_output_token_budget,
+    sends_images,
+    text_only_conflicts,
 )
 
 logger = logging.getLogger(__name__)
@@ -2947,6 +2949,23 @@ class BedrockInferenceProcessor:
                     record=True, fail_verdict=False)
             return self._recorded_error(
                 node_id, BEDROCK_DISABLED_MESSAGE, run_context)
+        # bedrock-text-only-requests: ``send_images`` unchecked sends the
+        # prompt alone, for a model that accepts no image (Amazon
+        # Ergo-1.0), and reads no frame. An option that needs an image
+        # (rejected at save time by BEDROCK_TEXT_ONLY_INPUTS) fails the
+        # node here before any Bedrock call, so a request is never sent
+        # with an option silently dropped.
+        text_only = not sends_images(parameters)
+        if text_only:
+            conflicts = text_only_conflicts(
+                parameters,
+                reference_connected=bool(capture_paths.get("reference")))
+            if conflicts:
+                raise BedrockInferenceError(
+                    node_id,
+                    "Bedrock inference node '{0}': 'send_images' is "
+                    "unchecked, so the request carries no image, but "
+                    "{1}".format(node_id, " and ".join(conflicts)))
         if inspection:
             return self._run_inspection(
                 binding, work_dir, run_context, export_context)
@@ -2974,7 +2993,10 @@ class BedrockInferenceProcessor:
         input_image: Optional[bytes] = None
         reference_image: Optional[bytes] = None
         crop_raw = parameters.get("crop_detection_index")
-        if crop_raw is not None and str(crop_raw).strip() != "":
+        if text_only:
+            # Nothing to read: the request carries the prompt alone.
+            pass
+        elif crop_raw is not None and str(crop_raw).strip() != "":
             crop_error, detection_id, crop_bytes = self._detection_crop(
                 node_id, parameters, capture_paths, work_dir, run_context)
             if crop_error is not None:
@@ -3014,7 +3036,11 @@ class BedrockInferenceProcessor:
         # parameter keeps today's reference-port behavior
         # byte-identical (Requirement 3.1).
         reference_raw = parameters.get("reference_payload_path")
-        if reference_raw is not None and str(reference_raw).strip() != "":
+        if text_only:
+            # No reference either (text_only_conflicts guarantees neither
+            # reference_payload_path nor the reference port is set).
+            pass
+        elif reference_raw is not None and str(reference_raw).strip() != "":
             reference_error, reference_bytes = self._payload_reference(
                 node_id, parameters, run_context)
             if reference_error is not None:

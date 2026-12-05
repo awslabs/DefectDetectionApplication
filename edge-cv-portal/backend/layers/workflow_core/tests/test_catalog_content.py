@@ -622,6 +622,9 @@ class TestBedrockInferenceNodeType:
             "qwen.qwen3-vl-235b-a22b",
             "moonshotai.kimi-k2.5",
             "us.anthropic.claude-opus-5-5",
+            # bedrock-text-only-requests: a text-only model, sent with
+            # send_images unchecked.
+            "us.amazon.ergo-1.0",
         ]
         assert params["model"].default == "us.amazon.nova-lite-v1:0"
         assert params["prompt"].required is True
