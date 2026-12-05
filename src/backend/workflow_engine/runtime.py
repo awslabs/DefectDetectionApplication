@@ -224,15 +224,20 @@ def start_workflow_engine() -> Optional[WorkflowWatcher]:
                 default_mqtt_transport_factory,
                 default_opcua_transport_factory,
             )
+            from workflow_engine.trigger_switch import TriggerSwitch
 
             # Production transports: the three MQTT paths (tasks 7.1/7.2:
             # greengrass IPC, aws_iot mutual TLS, plain broker) and the
             # OPC UA subscribe worker (task 8.1; the Liveness_Watchdog,
-            # auto-fallback, and poll mode land with task 8.2).
+            # auto-fallback, and poll mode land with task 8.2). The trigger
+            # switch holds the workflows whose triggers an operator
+            # switched off on this device; the manager reads it before its
+            # first reconcile.
             manager = TriggerSubscriptionManager(
                 mqtt_transport_factory=default_mqtt_transport_factory,
                 opcua_transport_factory=default_opcua_transport_factory,
                 overrides_config=overrides_config,
+                trigger_switch=TriggerSwitch(),
             )
             # Watcher notifications after every sync_once drive the
             # start-within-10s guarantee (Requirement 6.1); the immediate
@@ -599,6 +604,17 @@ def trigger_health(registration_id: str) -> list:
     if manager is None:
         return []
     return manager.health(registration_id)
+
+
+def trigger_switch_status(registration_id: str) -> Optional[dict]:
+    """The ``triggerSwitch`` document of a registration whose MQTT or OPC
+    UA triggers are subscribed (the device's switch and the
+    ``WorkflowDisabled`` configuration), or None for any other
+    registration and when the trigger manager is not running."""
+    manager = get_trigger_manager()
+    if manager is None:
+        return None
+    return manager.trigger_switch_status(registration_id)
 
 
 def invalid_reason(registration_id: str) -> Optional[str]:

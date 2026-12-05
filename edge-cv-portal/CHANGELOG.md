@@ -4,6 +4,14 @@ All notable changes to the DDA Portal will be documented in this file.
 
 ## [Unreleased]
 
+### Added - LocalServer: switch a deployed workflow's triggers off on the device (2026-12-01)
+A deployed workflow's **MQTT Subscribe** and **OPC UA Subscribe** triggers can now be switched off and on from the LocalServer web UI, with no deployment. This helps when two workflows under test subscribe to the same topic and only one of them should run. Before this change the only way was a configuration deployment of `WorkflowDisabled`.
+- **Where.** **Deployed workflows** has a **Triggers** column, and the workflow's details page has a **Triggers** panel. The API routes are `POST /workflows/registrations/<registration id>/triggers/disable` and `.../triggers/enable`. The registration payloads carry the state as `triggerSwitch` only for registrations whose triggers are subscribed, so every other payload is unchanged.
+- **Effect.** While the triggers are off, every firing is discarded at INFO before it starts a run. The trigger subscriptions stay open, a run in progress finishes, manual runs are still accepted, and firings discarded meanwhile are not replayed.
+- **Scope and persistence.** The switch belongs to the Portal workflow id, so it also applies to new versions of the workflow. It is stored in the configuration database's `device_settings` table, one row per switched-off workflow (`workflowTriggers.disabled.<workflow id>`). It survives restarts and needs no schema migration. If the rows cannot be read, the triggers stay on and a change is refused with a 503.
+- **Queued firings.** A firing accepted before the workflow was switched off, or before `WorkflowDisabled` disabled it, is now discarded when it reaches the dispatcher instead of starting a run. Before this change `WorkflowDisabled` let firings that were already queued run.
+- **Configuration.** `WorkflowDisabled` works as before and independently of the switch: either one keeps the workflow's triggers from starting runs, and the UI shows when the configuration disables a workflow.
+
 ### Security - Workflow test sandbox image: python3-pip removed once the build is done with it (2026-11-29)
 
 The workflow test sandbox image (`test-sandbox/`) kept Ubuntu's `python3-pip`, which carries CVE findings in the image's ECR scan. The image needs it in one build step only: installing the Triton python-backend stub's packages (numpy, onnxruntime, OpenCV and scikit-learn) for the system `python3`.

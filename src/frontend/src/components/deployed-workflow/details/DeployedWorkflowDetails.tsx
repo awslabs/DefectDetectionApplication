@@ -46,6 +46,7 @@ import {
 import ContinuousStatusPanel, {
   continuousStatusQueryKey,
 } from "./ContinuousStatusPanel";
+import TriggerSwitchPanel from "./TriggerSwitchPanel";
 import {
   canTrigger,
   canViewResults,
@@ -234,6 +235,13 @@ export default function DeployedWorkflowDetails(): JSX.Element {
             </div>
           </ColumnLayout>
         </Container>
+
+        {registration.triggerSwitch && (
+          <TriggerSwitchPanel
+            registrationId={registrationId}
+            triggerSwitch={registration.triggerSwitch}
+          />
+        )}
 
         {continuous && (
           <ContinuousStatusPanel

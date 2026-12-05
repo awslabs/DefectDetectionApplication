@@ -82,6 +82,14 @@ The detail page also shows the **Output path** where results are stored (`/aws_d
 
 **Deployed workflows** lists the Portal-packaged workflows registered on the device with **Workflow**, **Version**, **Architecture**, **Status** (**Registered**, or **invalid** when the device cannot load it) and **Registered** time. **Run** starts one run by hand. Click a workflow for its **Registration details** and its **Executions**: every run with **Status**, **Started** and **Finished**, and per run **View results** (the output images and verdict), **View run log** (the engine log of that run) and **Run status** (the workflow graph with each node coloured by its run status).
 
+**Triggers** switches off the **MQTT Subscribe** and **OPC UA Subscribe** triggers of a deployed workflow without a deployment, and back on. Use it, for example, when two workflows under test subscribe to the same topic and only one of them should run. The column shows the switch for each workflow whose triggers are subscribed on the device, and the workflow's details page shows it in its **Triggers** panel, with when and by whom the triggers were switched off.
+
+- **While the triggers are off**, every trigger message of the workflow is discarded before it starts a run, and so is a message still waiting in the trigger's queue. A run in progress finishes. **Run** still starts a run by hand.
+- **Switching them on** takes effect with the next message, because the workflow stays subscribed. Messages discarded while the triggers were off are not replayed.
+- **The switch belongs to the workflow, not to one version.** It stays off across LocalServer restarts and for new versions of the workflow until someone switches it on.
+- **Disabled in the component configuration** means that `WorkflowDisabled` in the LocalServer component configuration disables the workflow ([Configuration overrides](08-workflows.md#configuration-overrides-localserver-102-or-later)). Its triggers then start no runs, whatever the switch shows.
+- **API.** `POST /workflows/registrations/<registration id>/triggers/disable` and `.../triggers/enable` return the switch: `enabled`, `disabledAt` (epoch milliseconds), `disabledBy` and `configurationDisabled`. `GET /workflows/registrations` and `GET /workflows/registrations/<registration id>` include it as `triggerSwitch`.
+
 ![Execution results](images/d-05-execution-results.png)
 
 **Deployed models** lists the model components on the device with **Name**, **Status** (`READY` when loaded in the inference server), **Type (target)**, **Input shape** and **ID**. A model that stays in `LOADING` for long shows up as a warning here and in the Portal.
