@@ -260,8 +260,12 @@ def package_onnx_component(trained_model_s3: str, s3_client, usecase: Dict) -> s
 
         extract_dir = os.path.join(temp_dir, 'extracted')
         os.makedirs(extract_dir, exist_ok=True)
-        with tarfile.open(local_tar, 'r:gz') as tar:
-            tar.extractall(extract_dir)
+        # Safe extraction (CWE-59): reject any symlink /
+        # hard-link / device / absolute-path / '..' member BEFORE anything is
+        # written, so no hostile member is ever materialised or followed into
+        # the staged payload. Shares the detector-conversion screen and never
+        # uses a 3.12-only tarfile extraction filter (Python 3.11 runtime).
+        dconv.safe_extractall(local_tar, extract_dir)
         os.remove(local_tar)
 
         # Device manifest lives at export_artifacts/manifest.json.
@@ -288,6 +292,15 @@ def package_onnx_component(trained_model_s3: str, s3_client, usecase: Dict) -> s
                 break
         if not onnx_src:
             raise FileNotFoundError("No .onnx model file found in export_artifacts/")
+        # Stage bytes only from a real regular file (CWE-59,
+        # G2): safe_extractall above already rejected link members, so a vetted
+        # archive never reaches here with a linked model.onnx. This guard refuses
+        # to shutil.copy THROUGH a link (which would copy the link target's bytes
+        # into the uploaded component ZIP) should one ever slip past extraction.
+        if os.path.islink(onnx_src) or not os.path.isfile(onnx_src):
+            raise dconv.ConversionValidationError(
+                'tar-member',
+                f'model artifact {os.path.basename(onnx_src)!r} is not a regular file')
         onnx_file = os.path.basename(onnx_src)
 
         # Merge dataset (image dims) from config.yaml into the manifest so the
@@ -1131,6 +1144,33 @@ def _fail_conversion(table, training_id: str, training_job: Dict, user_id: str,
     return create_response(422, {'error': str(error), 'rule': error.rule})
 
 
+def _fail_imported_onnx_record(table, training_id: str, from_status: Optional[str],
+                               reason: str, now_ms: int) -> bool:
+    """Mark a rejected imported-ONNX record Failed (conditional) so a hostile
+    archive never leaves it Completed, matching the detector-conversion
+    fail-closed precedent (Req 2.6, task 6.1; CWE-59).
+
+    The imported-ONNX record carries its status as a top-level attribute (there
+    is no nested conversion map), so this writes `status`/`failure_reason`
+    directly, guarded on the status we read so a concurrent writer is never
+    clobbered. Returns False when another writer moved the record first (the
+    lost race is a no-op, like dconv.apply_conversion_transition)."""
+    try:
+        table.update_item(
+            Key={'training_id': training_id},
+            UpdateExpression='SET #st = :failed, failure_reason = :reason, updated_at = :updated',
+            ConditionExpression='#st = :from',
+            ExpressionAttributeNames={'#st': 'status'},
+            ExpressionAttributeValues={
+                ':failed': 'Failed', ':reason': reason, ':updated': now_ms, ':from': from_status},
+        )
+        return True
+    except ClientError as e:
+        if e.response.get('Error', {}).get('Code') == 'ConditionalCheckFailedException':
+            return False
+        raise
+
+
 def package_detector_conversion(training_id: str, training_job: Dict, body: Dict, user_id: str,
                                 requested_targets: Optional[List[str]],
                                 output_mode: Optional[str] = None) -> Dict:
@@ -1537,6 +1577,25 @@ def package_components(event: Dict, context: Any) -> Dict:
             logger.info(f"ONNX import: packaging one artifact for targets {onnx_targets}")
             try:
                 component_s3_uri = package_onnx_component(trained_model_s3, s3_usecase, usecase)
+            except dconv.ConversionValidationError as e:
+                # A hostile imported archive (symlink / hard-link / device /
+                # absolute / '..' member) fails closed before anything is
+                # staged, zipped, or uploaded. Mirror the detector-conversion
+                # precedent fully: HTTP 422 + rule tar-member, mark the record
+                # Failed with the reason (so a rejected archive never leaves it
+                # Completed), audit the refusal, and publish nothing (Req 2.6,
+                # task 6.1; CWE-59).
+                logger.error(f"ONNX component packaging refused: {str(e)}")
+                table = dynamodb.Table(TRAINING_JOBS_TABLE)
+                _fail_imported_onnx_record(
+                    table, training_id, training_job.get('status'), str(e),
+                    int(datetime.utcnow().timestamp() * 1000))
+                log_audit_event(
+                    user_id=user_id, action='package_components', resource_type='training_job',
+                    resource_id=training_id, result='failure',
+                    details={'runtime': 'onnx', 'rule': e.rule, 'error': str(e)[:500]},
+                )
+                return create_response(422, {'error': str(e), 'rule': e.rule})
             except Exception as e:
                 logger.error(f"ONNX component packaging failed: {str(e)}")
                 return create_response(500, {'error': f"Failed to package ONNX component: {str(e)}"})

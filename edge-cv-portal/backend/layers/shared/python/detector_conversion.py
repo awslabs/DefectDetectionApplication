@@ -1013,6 +1013,97 @@ def _normalise_member(name: str) -> str:
     return name
 
 
+# A tar member name and its link target are attacker-controlled and effectively
+# unbounded: a GNU/PAX long-name / long-link record lets an untrusted
+# model.tar.gz carry a name or linkname far larger than DynamoDB's 400 KB item
+# limit. The hostile-member rejection below is the single canonical failure
+# reason the packaging path persists (failure_reason) and returns to the API,
+# so the attacker-controlled text embedded in it is length-bounded here.
+# Otherwise an oversized member would make the failure-record write raise and
+# defeat the fail-closed Completed -> Failed transition, turning the required
+# HTTP 422 into a 500 (review finding; CWE-59).
+_MEMBER_TEXT_IN_ERROR_CAP = 120
+
+
+def _clip(text: Any, cap: int = _MEMBER_TEXT_IN_ERROR_CAP) -> str:
+    """Bound an attacker-controlled member name / link target embedded in a
+    rejection message so str(ConversionValidationError) stays small regardless
+    of the archive (a GNU/PAX long name/link cannot blow up the message)."""
+    text = str(text)
+    if len(text) <= cap:
+        return text
+    return f'{text[:cap]}...(+{len(text) - cap} chars)'
+
+
+def reject_unsafe_tar_member(member: tarfile.TarInfo) -> str:
+    """Screen one member of an untrusted model.tar.gz for the universally
+    hostile shapes it must never contain, BEFORE anything is read or written,
+    and return the member's normalised name.
+
+    Rejects an absolute path, a '..' traversal component, or a symlink /
+    hard-link member -- the CWE-59 link-following primitive reported as
+    Raises ConversionValidationError('tar-member', ...) whose
+    message embeds only a length-bounded view of the member name / link target
+    (see _clip), so a GNU/PAX long-name/long-link member cannot produce an
+    oversized failure reason. The regular-file-vs-directory policy is
+    deliberately left to the caller: the detector-conversion artifact is a flat
+    two-file set (every non-regular member is rejected), while a Smart-Import
+    ONNX package legitimately carries an export_artifacts/ directory tree (see
+    safe_extractall). Shared by both so there is a single audited screen rather
+    than a second extractor (Req 2.5)."""
+    raw = member.name
+    shown = _clip(raw)
+    if raw.startswith('/') or os.path.isabs(raw):
+        raise ConversionValidationError('tar-member', f'absolute path {shown!r}')
+    name = _normalise_member(raw)
+    if '..' in name.split('/'):
+        raise ConversionValidationError('tar-member', f"'..' in member {shown!r}")
+    if member.issym() or member.islnk():
+        raise ConversionValidationError(
+            'tar-member', f'link member {shown!r} -> {_clip(member.linkname)!r}')
+    return name
+
+
+def safe_extractall(tar_path: str, extract_dir: str) -> None:
+    """Expand an untrusted imported model.tar.gz onto disk WITHOUT ever
+    materialising or following a hostile member.
+
+    Every member is screened (reject_unsafe_tar_member, plus a device /
+    other-non-regular guard that still allows the archive's directory tree)
+    BEFORE anything is written; only the vetted members are then extracted, so
+    no symlink / hard-link / device / absolute-path / '..' member is ever
+    created on disk or followed. This is the generalised, directory-aware
+    counterpart of extract_artifact_members for the Smart-Import ONNX package,
+    whose member set is larger and not fixed in advance (config.yaml,
+    mochi.json, export_artifacts/manifest.json, export_artifacts/*.onnx, and
+    optional fine-tunable artifacts), so the members are extracted in place
+    rather than streamed by name.
+
+    Opened 'r:gz' to match the Smart-Import model.tar.gz contract and the
+    original extraction mode exactly -- the member screen, not the compression
+    mode, is the security boundary; a non-gzip or corrupt archive raises a
+    tarfile error that is wrapped as a fail-closed ConversionValidationError
+    below, consistent with the detector-conversion precedent. Fails closed with
+    ConversionValidationError('tar-member', ...) on any hostile member
+    (CWE-59). Never passes a tarfile extraction filter, so it
+    is correct on the Python 3.11 Lambda runtime (PEP 706 filters are 3.12+)."""
+    try:
+        with tarfile.open(tar_path, mode='r:gz') as tar:
+            members = tar.getmembers()
+            for member in members:
+                reject_unsafe_tar_member(member)
+                if member.isdir():
+                    continue
+                if not member.isreg():
+                    raise ConversionValidationError(
+                        'tar-member', f'non-regular member {_clip(member.name)!r}')
+            tar.extractall(extract_dir, members=members)
+    except ConversionValidationError:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as e:
+        raise ConversionValidationError('tar', f'unreadable artifact: {_clip(e)}')
+
+
 def extract_artifact_members(tar_path: str, workdir: str,
                              onnx_cap: int = ONNX_MEMBER_CAP,
                              metadata_cap: int = METADATA_MEMBER_CAP) -> Dict[str, Tuple[str, str]]:
@@ -1027,16 +1118,9 @@ def extract_artifact_members(tar_path: str, workdir: str,
         with tarfile.open(tar_path, mode='r:*') as tar:
             for member in tar:
                 raw = member.name
-                if raw.startswith('/') or os.path.isabs(raw):
-                    raise ConversionValidationError('tar-member', f'absolute path {raw!r}')
-                name = _normalise_member(raw)
-                if '..' in name.split('/'):
-                    raise ConversionValidationError('tar-member', f"'..' in member {raw!r}")
+                name = reject_unsafe_tar_member(member)
                 if name in ('', '.') and member.isdir():
                     continue  # the root directory entry itself
-                if member.issym() or member.islnk():
-                    raise ConversionValidationError(
-                        'tar-member', f'link member {raw!r} -> {member.linkname!r}')
                 if not member.isreg():
                     raise ConversionValidationError('tar-member', f'non-regular member {raw!r}')
                 if name not in _ARTIFACT_MEMBERS:

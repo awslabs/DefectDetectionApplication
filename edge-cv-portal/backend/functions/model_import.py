@@ -32,6 +32,11 @@ from shared_utils import (
     INTERNAL_MARKER_KEY, internal_marker,
 )
 
+# Safe-extraction primitive shared with the detector-conversion path: reuse the
+# in-repo hostile-member screen (symlink / hard-link / absolute / '..') rather
+# than a second extractor (CWE-59; Req 2.5).
+import detector_conversion as dconv
+
 # Preflight Fit_Check (pure sizing module bundled in this functions dir)
 from vllm_fit_check import estimate_weights, evaluate_fit
 
@@ -963,6 +968,14 @@ def find_model_artifact_file(export_artifacts_dir: str) -> Tuple[str, str]:
     onnx_files = []
 
     for file in os.listdir(export_artifacts_dir):
+        # Defence in depth (CWE-59, G2): a model weight is only
+        # ever a real regular file. safe_extractall already rejects link members
+        # at extraction, so this never fires for a vetted archive, but it
+        # guarantees the located model is a regular file and never a symlink
+        # whose target's bytes a later shutil.copy would follow.
+        full_path = os.path.join(export_artifacts_dir, file)
+        if os.path.islink(full_path) or not os.path.isfile(full_path):
+            continue
         if file.endswith('.pt'):
             pt_files.append(file)
         elif file.endswith('.onnx'):
@@ -1058,8 +1071,13 @@ def validate_model_artifact(model_s3_uri: str, usecase: Dict, *, purpose: str) -
         os.makedirs(extract_dir, exist_ok=True)
         
         logger.info("Extracting model archive")
-        with tarfile.open(local_tar, 'r:gz') as tar:
-            tar.extractall(extract_dir)
+        # Safe extraction (CWE-59): reject any symlink /
+        # hard-link / device / absolute-path / '..' member before anything is
+        # read, so a crafted export_artifacts/model.onnx -> <secret> (or a linked
+        # required file) is rejected here instead of being accepted by the
+        # existence / location checks below. Shares the detector-conversion
+        # screen; never uses a 3.12-only tarfile extraction filter.
+        dconv.safe_extractall(local_tar, extract_dir)
         
         # Check required files exist
         missing_files = []
@@ -1123,6 +1141,14 @@ def validate_model_artifact(model_s3_uri: str, usecase: Dict, *, purpose: str) -
         # validation failure of the artifact.
         raise
     except Exception as e:
+        # safe_extractall's ConversionValidationError('tar-member', ...) for a
+        # hostile archive lands here and is re-raised as the import endpoint's
+        # own ModelValidationError -> HTTP 400 with 'tar-member' inside the
+        # message (str(e) carries it). This is intentionally the import path's
+        # long-standing fail-closed contract: `details` is a List[str] rendered
+        # verbatim by the UI, and no caller keys on a structured `rule` field at
+        # this endpoint (the structured 422 + rule belongs to the packaging
+        # path), so the rejection is not reshaped here.
         logger.error(f"Unexpected error during validation: {str(e)}")
         raise ModelValidationError(f"Validation failed: {str(e)}")
     finally:
