@@ -48,7 +48,8 @@ LOCAL_SERVER_PREFIX = "aws.edgeml.dda.LocalServer."
 # The arch -> LocalServer variant partition from the design (Fix
 # Implementation §7 / greengrass_publish.TARGET_TO_LOCAL_SERVER naming
 # discipline): the generic arm64 CPU build and JP5/JP6 are distinct
-# variants; both x86_64 flavors collapse to the single amd64 variant.
+# variants, and so are the two x86_64 flavors (the CPU .amd64 and, since the
+# x86 GPU LocalServer fix, the GPU .amd64Nvidia build).
 # Hardcoded as an independent oracle rather than read back from the module
 # under test.
 VARIANT_OF = {
@@ -56,7 +57,7 @@ VARIANT_OF = {
     "arm64_jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "x86_64": "aws.edgeml.dda.LocalServer.amd64",
-    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64",
+    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64Nvidia",
 }
 ARCHS = sorted(VARIANT_OF)
 
@@ -81,7 +82,7 @@ def local_server_entries(dependencies):
 # Hypothesis strategy: non-empty arch subsets of
 # {arm64_cpu, arm64_jp5, arm64_jp6, x86_64, x86_64_nvidia} that map to MORE
 # THAN ONE distinct LocalServer variant (isBugCondition_F). Any 2+ subset
-# qualifies except {x86_64, x86_64_nvidia}, which collapses to amd64.
+# qualifies.
 # --------------------------------------------------------------------------
 
 multi_variant_arch_sets = st.sets(

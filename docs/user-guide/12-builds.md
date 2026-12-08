@@ -66,7 +66,7 @@ Actions: **Cancel** (table) or **Cancel build** (detail) while a job is queued, 
 
 ## 12.4 After the build
 
-Each successful build publishes the next patch version of its component (the first build publishes `1.0.0`), tagged `dda-portal:managed=true`. In a single-account setup the version appears on **Create Deployment** right away under **Recommended** and **Portal Components**. In a multi-account setup the Portal copies LocalServer components into each use case account: creating a use case copies the latest versions, and after a later build a UseCaseAdmin or PortalAdmin runs **Use Cases → Actions → Re-provision Shared Components** (or **Update All Usecases**). The copy currently covers the `arm64JP5`, `arm64JP6`, `amd64` and generic `arm64` variants, so `arm64JP7` and `amd64Nvidia` builds appear only in single-account setups.
+Each successful build publishes the next patch version of its component (the first build publishes `1.0.0`), tagged `dda-portal:managed=true`. In a single-account setup the version appears on **Create Deployment** right away under **Recommended** and **Portal Components**. In a multi-account setup the Portal copies LocalServer components into each use case account: creating a use case copies the latest versions, and after a later build a UseCaseAdmin or PortalAdmin runs **Use Cases → Actions → Re-provision Shared Components** (or **Update All Usecases**). The copy currently covers the `arm64JP5`, `arm64JP6`, `amd64`, `amd64Nvidia` and generic `arm64` variants, so `arm64JP7` builds appear only in single-account setups.
 
 To move a device to the new version, revise its deployment and click **Update to latest** on the LocalServer row ([13.4](13-deployments.md#134-revise-a-deployment)).
 

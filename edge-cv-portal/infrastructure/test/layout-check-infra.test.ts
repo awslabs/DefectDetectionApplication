@@ -148,7 +148,6 @@ describe('Layout_Check floor environment (Requirement 9.3)', () => {
         arm64_jp5: '1.0.62',
         arm64_jp6: '1.0.85',
         x86_64: '1.0.56',
-        x86_64_nvidia: '1.0.56',
       });
     }
   });

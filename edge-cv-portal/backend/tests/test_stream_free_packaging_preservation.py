@@ -96,14 +96,15 @@ ARCH_FLOOR_ATTR = 'MIN_LOCAL_SERVER_VERSIONS'
 # imported from the module under test, so a change to either side shows up)
 # --------------------------------------------------------------------------
 
-#: arch id -> LocalServer variant component name.
+#: arch id -> LocalServer variant component name (x86_64_nvidia moved to
+#: the NVIDIA GPU build with the x86 GPU LocalServer fix).
 GOLDEN_LOCAL_SERVER_VARIANTS = {
     "arm64_cpu": "aws.edgeml.dda.LocalServer.arm64",
     "arm64_jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "arm64_jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
     "x86_64": "aws.edgeml.dda.LocalServer.amd64",
-    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64",
+    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64Nvidia",
 }
 
 ARCHS = sorted(GOLDEN_LOCAL_SERVER_VARIANTS)
@@ -357,7 +358,7 @@ class TestDefaultFloorResolutionIsPreFeature:
 # --------------------------------------------------------------------------
 
 class TestStreamFreeDependencyEntriesUnchanged:
-    ARCH_SETS = [[arch] for arch in ARCHS] + [["x86_64", "x86_64_nvidia"]]
+    ARCH_SETS = [[arch] for arch in ARCHS]
 
     @pytest.mark.parametrize("archs", ARCH_SETS,
                              ids=lambda archs: "+".join(archs))
@@ -385,6 +386,9 @@ class TestStreamFreeDependencyEntriesUnchanged:
         floors(FLOOR_MAP_CASES["complete"],
                {arch: HIGH_FEATURE_FLOOR for arch in ARCHS})
         assert packaging.local_server_component_dependencies(ARCHS) == {}
+        # The two x86 flavors are two variants (.amd64, .amd64Nvidia).
+        assert packaging.local_server_component_dependencies(
+            ["x86_64", "x86_64_nvidia"]) == {}
 
 
 # --------------------------------------------------------------------------

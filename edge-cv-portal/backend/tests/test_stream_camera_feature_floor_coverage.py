@@ -80,6 +80,11 @@ UNVERIFIED_STREAM_ARCHES = {
     "arm64_cpu": (
         "owner decision 2026-09-30, spec task 26.3: skip plain arm64 for "
         "now; it has no portal build target and no test device"),
+    "x86_64_nvidia": (
+        "x86 GPU LocalServer fix: x86_64_nvidia workflows now depend on "
+        "aws.edgeml.dda.LocalServer.amd64Nvidia, a separate version lineage "
+        "with no build verified for the feature; spec task 26.3 verified the "
+        ".amd64 build (1.0.47) on the Dell and checked no amd64Nvidia build"),
 }
 
 #: Semantic version shape every floor value must carry (plain N.N.N).

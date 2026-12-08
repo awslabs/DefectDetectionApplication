@@ -380,8 +380,9 @@ def test_plugin_component_dependencies_golden(packaging_env):
 def test_local_server_dependencies_single_variant_golden(packaging_env):
     """local_server_component_dependencies emits today's single-variant
     entries: one HARD entry at the arch's minimum-version floor for a single
-    arch, and one amd64 entry for the x86_64 + x86_64_nvidia pair (both run
-    the one amd64 build).
+    arch, each x86 flavor on its own build (x86_64 -> .amd64, x86_64_nvidia
+    -> .amd64Nvidia), and none for the x86_64 + x86_64_nvidia pair, which
+    spans the two builds.
 
     **Validates: Requirements 3.2 (Defect F single-variant rule)**
     """
@@ -395,15 +396,18 @@ def test_local_server_dependencies_single_variant_golden(packaging_env):
         },
     }
 
-    amd64_floor = max(packaging.min_local_server_version_for("x86_64"),
-                      packaging.min_local_server_version_for("x86_64_nvidia"))
+    for arch, variant in (
+            ("x86_64", "aws.edgeml.dda.LocalServer.amd64"),
+            ("x86_64_nvidia", "aws.edgeml.dda.LocalServer.amd64Nvidia")):
+        assert packaging.local_server_component_dependencies([arch]) == {
+            variant: {
+                "VersionRequirement":
+                    ">=" + packaging.min_local_server_version_for(arch),
+                "DependencyType": "HARD",
+            },
+        }
     assert packaging.local_server_component_dependencies(
-        ["x86_64", "x86_64_nvidia"]) == {
-        "aws.edgeml.dda.LocalServer.amd64": {
-            "VersionRequirement": ">=" + amd64_floor,
-            "DependencyType": "HARD",
-        },
-    }
+        ["x86_64", "x86_64_nvidia"]) == {}
 
 
 def test_local_server_dependencies_multi_variant_omitted_golden(

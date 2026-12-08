@@ -170,8 +170,9 @@ MODELS_TABLE = os.environ.get('MODELS_TABLE')
 #
 # LocalServer ships as independently-versioned per-architecture variants
 # (aws.edgeml.dda.LocalServer.arm64 / .arm64JP5 / .arm64JP6 / .arm64JP7 /
-# .amd64), whose version lineages are NOT comparable to each other: at time
-# of writing the bare .arm64 variant is ~1.0.124 while .arm64JP6 is ~1.0.35.
+# .amd64 / .amd64Nvidia), whose version lineages are NOT comparable to each
+# other: at time of writing the bare .arm64 variant is ~1.0.124 while
+# .arm64JP6 is ~1.0.35.
 # A single global minimum therefore falsely blocks the JetPack variants (a
 # JP6 device running 1.0.35 can never satisfy an arm64-derived "1.0.63").
 # The bare .arm64 lineage is now the generic arm64 CPU component
@@ -510,15 +511,16 @@ ARCH_TO_GG_PLATFORM = {
 # discipline as greengrass_publish.TARGET_TO_LOCAL_SERVER: every JetPack
 # variant is explicitly JetPack-tagged, the bare '.arm64' name is the
 # generic arm64 CPU (non-Jetson) build, and an unknown arch raises instead
-# of guessing a variant. Both x86_64 flavors run the single amd64
-# LocalServer build.
+# of guessing a variant. x86_64 runs the CPU '.amd64' build and
+# x86_64_nvidia the NVIDIA GPU '.amd64Nvidia' build; the two bind the same
+# host ports, so a workflow for one must never pull in the other.
 ARCH_TO_LOCAL_SERVER_COMPONENT = {
     ARCH_ARM64_CPU: 'aws.edgeml.dda.LocalServer.arm64',
     ARCH_ARM64_JP5: 'aws.edgeml.dda.LocalServer.arm64JP5',
     ARCH_ARM64_JP6: 'aws.edgeml.dda.LocalServer.arm64JP6',
     ARCH_ARM64_JP7: 'aws.edgeml.dda.LocalServer.arm64JP7',
     ARCH_X86_64: 'aws.edgeml.dda.LocalServer.amd64',
-    ARCH_X86_64_NVIDIA: 'aws.edgeml.dda.LocalServer.amd64',
+    ARCH_X86_64_NVIDIA: 'aws.edgeml.dda.LocalServer.amd64Nvidia',
 }
 
 # arch id (workflow_core) -> greengrass_publish.py compile-target id, for
@@ -2324,13 +2326,13 @@ def local_server_component_dependencies(archs, stream_features: bool = False,
     architectures — emitted ONLY when they collapse to exactly one distinct
     LocalServer variant (edge-deploy-reliability Defect F, 2.15/2.16/2.17).
 
-    Single distinct variant (any single arch, or the x86_64 +
-    x86_64_nvidia pair, which both run the single ``...amd64`` build):
-    one entry carrying the arch's existing minimum-version floor
-    (min_local_server_version_for) as the ``VersionRequirement`` — the
-    same per-lineage discipline as the manifest's
-    ``minLocalServerVersion``; when several archs collapse to the one
-    variant, the floor is the maximum of their per-arch floors. FAILS
+    Single distinct variant (any single arch; every arch has its own
+    variant, so the x86_64 + x86_64_nvidia pair is two variants, ``.amd64``
+    and ``.amd64Nvidia``): one entry carrying the arch's existing
+    minimum-version floor (min_local_server_version_for) as the
+    ``VersionRequirement`` — the same per-lineage discipline as the
+    manifest's ``minLocalServerVersion``; were several archs to share one
+    variant, the floor would be the maximum of their per-arch floors. FAILS
     CLOSED on an unknown arch (the greengrass_publish.
     TARGET_TO_LOCAL_SERVER naming discipline): the bare '.arm64' name is
     emitted only for arm64_cpu (the generic arm64 CPU build) and no

@@ -109,26 +109,28 @@ _PUBLISH_PATH = os.path.join(_FUNCTIONS, "greengrass_publish.py")
 #: TARGET_TO_LOCAL_SERVER / TARGET_TO_PLATFORM, observed unfixed). The fix
 #: ADDS the three onnx-jetson-xavier-jp{N} keys; these pairs must never
 #: change (3.1). JetPack 4 removal retired the 'jetson-xavier' target and
-#: moved 'arm64-cpu' onto the bare generic arm64 CPU LocalServer.
+#: moved 'arm64-cpu' onto the bare generic arm64 CPU LocalServer; the x86 GPU
+#: LocalServer fix moved 'x86_64-cuda' onto the NVIDIA GPU build.
 BASELINE_TARGET_RESOLUTION = {
     "jetson-xavier-jp5": ("aws.edgeml.dda.LocalServer.arm64JP5", "aarch64"),
     "jetson-xavier-jp6": ("aws.edgeml.dda.LocalServer.arm64JP6", "aarch64"),
     "jetson-xavier-jp7": ("aws.edgeml.dda.LocalServer.arm64JP7", "aarch64"),
     "arm64-cpu": ("aws.edgeml.dda.LocalServer.arm64", "aarch64"),
     "x86_64-cpu": ("aws.edgeml.dda.LocalServer.amd64", "amd64"),
-    "x86_64-cuda": ("aws.edgeml.dda.LocalServer.amd64", "amd64"),
+    "x86_64-cuda": ("aws.edgeml.dda.LocalServer.amd64Nvidia", "amd64"),
 }
 
 #: workflow_packaging.py arch maps as they exist TODAY — asserted
 #: byte-identical (dict equality) because the fix must not touch either
-#: map (3.8).
+#: map (3.8). (The x86 GPU LocalServer fix later moved x86_64_nvidia onto
+#: the NVIDIA GPU build.)
 BASELINE_ARCH_TO_LOCAL_SERVER_COMPONENT = {
     "arm64_cpu": "aws.edgeml.dda.LocalServer.arm64",
     "arm64_jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "arm64_jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
     "x86_64": "aws.edgeml.dda.LocalServer.amd64",
-    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64",
+    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64Nvidia",
 }
 BASELINE_ARCH_TO_GG_PLATFORM = {
     "x86_64": "amd64",
