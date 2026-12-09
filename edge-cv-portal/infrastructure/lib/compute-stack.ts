@@ -769,7 +769,19 @@ export class ComputeStack extends cdk.Stack {
       // the generic arm64 CPU build) floors at 1.1.0: every 1.0.x build of
       // that name still installed in the field is a JetPack 4-era build that
       // identifies as arm64_jp4 on device, so a workflow's dependency must
-      // pull such a device up to an arm64_cpu-aware build.
+      // pull such a device up to an arm64_cpu-aware build. x86_64 floors the
+      // .amd64 lineage and x86_64_nvidia the .amd64Nvidia one. That split is
+      // the packager's. The pre-submit deployment gate does not follow it:
+      // deployments.local_server_component_arch classifies an installed
+      // .amd64Nvidia as x86_64, so for a GPU device the gate reads the x86_64
+      // key of this map and of the stream, Seg and Layout floor maps below,
+      // and never an x86_64_nvidia key. Packager and gate agree only while
+      // x86_64 and x86_64_nvidia carry the same value here and x86_64_nvidia
+      // has no entry in a feature floor map. Whoever makes the two values
+      // differ, or enters an x86_64_nvidia feature floor (a literal below, or
+      // a key in a configured rfdetrSegMinLocalServerVersions or
+      // layoutCheckMinLocalServerVersions map), has to change that
+      // classification in the same change.
       WORKFLOW_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify({
         arm64_cpu: '1.1.0',
         arm64_jp5: '1.0.0',
@@ -790,21 +802,27 @@ export class ComputeStack extends cdk.Stack {
     // Each value is the first LocalServer build verified on hardware with the
     // feature and its task 28 fixes (spec task 26.3, 2026-10-02): JP5 on a
     // MIC-730, JP6 on an AGX Orin, JP7 on a Jetson Thor, and amd64 on an x86
-    // workstation (x86_64 and x86_64_nvidia both run
-    // aws.edgeml.dda.LocalServer.amd64). arm64_cpu is left out on purpose
-    // (owner decision 2026-09-30: skip plain arm64 for now): it has no build
-    // target or test device yet. An architecture missing from the map FAILS
-    // CLOSED: a workflow that uses the new node types is rejected for it with
+    // workstation (x86_64, which runs aws.edgeml.dda.LocalServer.amd64).
+    // arm64_cpu is left out on purpose (owner decision 2026-09-30: skip plain
+    // arm64 for now): it has no build target or test device yet. x86_64_nvidia
+    // is left out too: its workflows depend on
+    // aws.edgeml.dda.LocalServer.amd64Nvidia, a separate version lineage with
+    // no build verified for the feature (x86_64's 1.0.47 is a .amd64
+    // version). An architecture missing from the map FAILS CLOSED: a workflow
+    // that uses the new node types is rejected for it with
     // STREAM_CAMERAS_UNSUPPORTED_ARCH. The map must cover exactly
     // ARCH_TO_LOCAL_SERVER_COMPONENT minus the architectures that
     // test_stream_camera_feature_floor_coverage.py lists as unverified.
+    // Entering x86_64_nvidia also needs the gate's classification changed
+    // (the x86_64 / x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS
+    // above): until then the gate reads the x86_64 key for a GPU device, so
+    // the two handlers would disagree.
     const streamCameraFeatureFloorEnvironment = {
       WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify({
         arm64_jp5: '1.0.51',
         arm64_jp6: '1.0.74',
         arm64_jp7: '1.0.52',
         x86_64: '1.0.47',
-        x86_64_nvidia: '1.0.47',
       }),
     };
     // The RF-DETR-Seg Seg_Switch (rfdetr-seg-support Requirement 15.1,
@@ -841,24 +859,28 @@ export class ComputeStack extends cdk.Stack {
     // with RFDETR_SEG_UNSUPPORTED_ARCH until the entries exist. Owner-filled
     // from tasks.md (group 20) in ONE change after the six Requirement 14.5
     // builds exist, keyed by workflow_core arch id: arm64_cpu, arm64_jp5,
-    // arm64_jp6, arm64_jp7, x86_64 and x86_64_nvidia (both of the last two
-    // run aws.edgeml.dda.LocalServer.amd64, so both take the .amd64 build's
-    // version; the .amd64Nvidia component is outside the arch map). An arch
-    // whose build or hardware verification is late is listed in
-    // tests/test_rfdetr_seg_feature_floor_coverage.py's unverified set
-    // instead of here. WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above and the
+    // arm64_jp6, arm64_jp7, x86_64 (aws.edgeml.dda.LocalServer.amd64) and
+    // x86_64_nvidia (aws.edgeml.dda.LocalServer.amd64Nvidia, its own version
+    // lineage). An arch whose build or hardware verification is late is
+    // listed in tests/test_rfdetr_seg_feature_floor_coverage.py's unverified
+    // set instead of here. WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above and the
     // stream literal are not raised for Seg.
     // Filled by spec group 20 (task 20.1) from the Requirement 14.5 builds of
     // the Seg-capable LocalServer: arm64_jp5 / arm64_jp6 are the first
-    // arm64JP5 / arm64JP6 builds carrying the Seg contract, x86_64 and
-    // x86_64_nvidia the first .amd64 build (both arch ids run that
-    // component). arm64_jp6 was raised to the rebuilt image verified on a
+    // arm64JP5 / arm64JP6 builds carrying the Seg contract, x86_64 the first
+    // .amd64 build. arm64_jp6 was raised to the rebuilt image verified on a
     // JP6 device (spec group 22; Requirement 14.8 d ii: a failed build stays
     // below the floor). arm64_jp7 has no entry: no JP7 device was available
     // for the Requirement 18 run (14.8 d iii), so its candidate build stays
     // unverified and Seg workflows are refused for that architecture until a
-    // device verifies it. arm64_cpu has no Portal build target. Both are
-    // listed as unverified in tests/test_rfdetr_seg_feature_floor_coverage.py.
+    // device verifies it. arm64_cpu has no Portal build target. x86_64_nvidia
+    // has no entry: its workflows depend on .amd64Nvidia, and no .amd64Nvidia
+    // build has been entered as its Seg floor (group 20 recorded the
+    // .amd64Nvidia build outside the floor). All three are listed as
+    // unverified in tests/test_rfdetr_seg_feature_floor_coverage.py. An
+    // x86_64_nvidia entry, here or in a configured map, is read by the
+    // packager alone until the gate's classification changes (the x86_64 /
+    // x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above).
     // This literal is the committed default: a deployment that sets the
     // rfdetrSegMinLocalServerVersions context key (car-assembly-check design
     // §7, DD9; default env RFDETR_SEG_FLOOR, then SSM
@@ -869,7 +891,6 @@ export class ComputeStack extends cdk.Stack {
         arm64_jp5: '1.0.62',
         arm64_jp6: '1.0.85',
         x86_64: '1.0.56',
-        x86_64_nvidia: '1.0.56',
       }),
     };
     const configuredSegFloor = parseMinVersionsFloor(
@@ -890,7 +911,9 @@ export class ComputeStack extends cdk.Stack {
     // is no literal here. Absent or blank is {}, which FAILS CLOSED: a
     // workflow with a layout_check node is refused for every arch with
     // LAYOUT_CHECK_UNSUPPORTED_ARCH. Carried by the same two Lambdas as the
-    // Seg floor.
+    // Seg floor. An x86_64_nvidia key in the configured map is read by the
+    // packager alone until the gate's classification changes (the x86_64 /
+    // x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above).
     const layoutCheckFeatureFloorEnvironment = {
       WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify(
         parseLayoutCheckFloor(this.node.tryGetContext('layoutCheckMinLocalServerVersions')),

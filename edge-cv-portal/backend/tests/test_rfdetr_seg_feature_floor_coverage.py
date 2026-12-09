@@ -81,7 +81,8 @@ FEATURE_FLOOR_ENV = 'WORKFLOW_RFDETR_SEG_MIN_LOCAL_SERVER_VERSIONS'
 #: a floor once the literal carries any entry. Remove an entry here in the
 #: same change that adds its floor to compute-stack.ts. Spec group 20 filled
 #: the literal and recorded this set together (task 20.1); the JP6 hardware
-#: run (group 22) then removed the arm64_jp7 entry under 14.8 (d) iii.
+#: run (group 22) then removed the arm64_jp7 entry under 14.8 (d) iii, and the
+#: x86 GPU LocalServer fix removed the x86_64_nvidia entry.
 UNVERIFIED_RFDETR_SEG_ARCHES = {
     "arm64_cpu": (
         "spec task 18.6 fallback (Requirement 14.8 d iii): the generic arm64 "
@@ -95,6 +96,13 @@ UNVERIFIED_RFDETR_SEG_ARCHES = {
         "the JP6 build that group 22 verified) is unverified on hardware; the "
         "entry is re-added when a JP7 device runs the Requirement 18 legs on "
         "that build (follow-up tasks 21.1-21.3, 23.1)"),
+    "x86_64_nvidia": (
+        "x86 GPU LocalServer fix: x86_64_nvidia workflows now depend on "
+        "aws.edgeml.dda.LocalServer.amd64Nvidia, a separate version lineage. "
+        "Its entry was the .amd64 build's version (1.0.56), which says "
+        "nothing about .amd64Nvidia; spec task 18.5 recorded the "
+        "Seg-capable .amd64Nvidia build outside the floor, so no "
+        ".amd64Nvidia floor has been decided yet"),
 }
 
 #: Semantic version shape every floor value must carry (plain N.N.N).
@@ -227,17 +235,6 @@ class TestDeployedFeatureFloorCoverage:
             "max()'d against the architecture and stream floors and become "
             "'>=N.N.N' Greengrass VersionRequirements plus manifest.json floors)")
 
-    def test_amd64_pair_takes_one_version(self, deployed_feature_floor):
-        # Validates: Requirements 14.8
-        # x86_64 and x86_64_nvidia both run aws.edgeml.dda.LocalServer.amd64
-        # (ARCH_TO_LOCAL_SERVER_COMPONENT), so once both are filled they
-        # must name the same .amd64 build.
-        if not deployed_feature_floor:
-            pytest.skip(f"{FEATURE_FLOOR_ENV} carries no entries yet")
-        if {"x86_64", "x86_64_nvidia"} <= set(deployed_feature_floor):
-            assert deployed_feature_floor["x86_64"] == \
-                deployed_feature_floor["x86_64_nvidia"]
-
     def test_packager_parses_the_deployed_literal_shape(
             self, deployed_feature_floor, packaging, monkeypatch):
         # Validates: Requirements 14.8
@@ -272,7 +269,7 @@ class TestDeployedFeatureFloorCoverage:
             'WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS', source)
         assert stream == {
             "arm64_jp5": "1.0.51", "arm64_jp6": "1.0.74", "arm64_jp7": "1.0.52",
-            "x86_64": "1.0.47", "x86_64_nvidia": "1.0.47"}
+            "x86_64": "1.0.47"}
         lineage = extract_env_json_map('WORKFLOW_MIN_LOCAL_SERVER_VERSIONS', source)
         assert lineage == {
             "arm64_cpu": "1.1.0", "arm64_jp5": "1.0.0", "arm64_jp6": "1.0.0",

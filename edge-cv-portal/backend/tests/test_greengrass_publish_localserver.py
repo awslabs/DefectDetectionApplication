@@ -3,12 +3,15 @@ Publish-side LocalServer dependency resolution (functions/greengrass_publish.py)
 
 Regression coverage for the localserver-arch-naming feature: the model
 publisher must map every known Compile_Target to its explicit JetPack-tagged
-(or amd64) LocalServer variant and fail closed on an unresolved aarch64
-target. The bare ``aws.edgeml.dda.LocalServer.arm64`` name is the generic
-arm64 CPU (non-Jetson) build: it is produced ONLY for the explicit
-``arm64-cpu`` target, never as a catch-all. JetPack 4 (the bare
-``jetson-xavier`` target and its ``arm64JP4`` LocalServer) is no longer
-supported and fails closed like any other unknown aarch64 target.
+(or amd64) LocalServer variant and fail closed on an unresolved target. The
+bare ``aws.edgeml.dda.LocalServer.arm64`` name is the generic arm64 CPU
+(non-Jetson) build: it is produced ONLY for the explicit ``arm64-cpu``
+target, never as a catch-all. JetPack 4 (the bare ``jetson-xavier`` target
+and its ``arm64JP4`` LocalServer) is no longer supported and fails closed
+like any other unknown aarch64 target. amd64 has two builds, the CPU
+``aws.edgeml.dda.LocalServer.amd64`` (``x86_64-cpu``) and the NVIDIA GPU
+``aws.edgeml.dda.LocalServer.amd64Nvidia`` (``x86_64-cuda``), so an unknown
+amd64 target fails closed too.
 
 These are exercised against the real functions/greengrass_publish.py module.
 The resolver and recipe generators are pure, so no AWS calls are made; the
@@ -27,6 +30,7 @@ JP5 = "aws.edgeml.dda.LocalServer.arm64JP5"
 JP6 = "aws.edgeml.dda.LocalServer.arm64JP6"
 JP7 = "aws.edgeml.dda.LocalServer.arm64JP7"
 AMD64 = "aws.edgeml.dda.LocalServer.amd64"
+AMD64_NVIDIA = "aws.edgeml.dda.LocalServer.amd64Nvidia"
 
 _PUBLISH_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -58,7 +62,7 @@ class TestResolverMatrix:
             "jetson-xavier-jp7": JP7,
             "arm64-cpu": ARM64_CPU,        # the generic arm64 CPU build
             "x86_64-cpu": AMD64,
-            "x86_64-cuda": AMD64,
+            "x86_64-cuda": AMD64_NVIDIA,   # the NVIDIA GPU build
         }
         for target, expected in cases.items():
             assert resolve(target, plat[target]) == expected
@@ -99,11 +103,13 @@ class TestResolverMatrix:
         with pytest.raises(pub.PublishError):
             pub.resolve_local_server_component(None, "aarch64")
 
-    def test_unknown_amd64_target_resolves_to_amd64(self, pub):
-        # x86 has a single variant, so an unknown amd64 target is safe.
-        assert pub.resolve_local_server_component(
-            "future-x86", "amd64") == AMD64
-        assert pub.resolve_local_server_component(None, "amd64") == AMD64
+    def test_unknown_amd64_target_fails_closed(self, pub):
+        # amd64 has a CPU and a GPU build, so an unknown amd64 target (or a
+        # missing one) cannot pick either without risking the wrong one.
+        with pytest.raises(pub.PublishError):
+            pub.resolve_local_server_component("future-x86", "amd64")
+        with pytest.raises(pub.PublishError):
+            pub.resolve_local_server_component(None, "amd64")
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +127,7 @@ class TestRecipeDependencies:
         ("jetson-xavier-jp7", JP7),
         ("arm64-cpu", ARM64_CPU),
         ("x86_64-cpu", AMD64),
-        ("x86_64-cuda", AMD64),
+        ("x86_64-cuda", AMD64_NVIDIA),
     ])
     def test_vision_recipe_carries_explicit_variant(self, pub, target, expected):
         platform = pub.TARGET_TO_PLATFORM[target]
@@ -139,6 +145,10 @@ class TestRecipeDependencies:
         assert RETIRED_JP4 not in deps
         if target != "arm64-cpu":
             assert ARM64_CPU not in deps
+        # Exactly one LocalServer: a GPU model never pulls in the CPU build
+        # (the two bind the same host ports).
+        assert [d for d in deps
+                if d.startswith("aws.edgeml.dda.LocalServer.")] == [expected]
 
     @pytest.mark.parametrize("target,expected", [
         ("jetson-xavier-jp5", JP5),

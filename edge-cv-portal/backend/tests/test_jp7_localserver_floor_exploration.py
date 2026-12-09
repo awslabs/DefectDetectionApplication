@@ -268,14 +268,15 @@ class TestBugConditionExploration:
             f"{incompatible[0]['reason']!r} (the second bite of the "
             "missing-key fallback, defect 1.4)")
 
-    def test_case5_latent_x86_floors_collapse_and_gate(
+    def test_case5_latent_x86_floors_and_gate(
             self, prod_packaging, deployments, stack_env):
         """Case 5 - latent x86 (defect 1.5): both x86 flavors must resolve
-        their own '1.0.0' floors, collapse to ONE .amd64 recipe entry
-        satisfiable by the amd64 lineage (latest 1.0.37), and the gate must
-        pass an amd64 device at 1.0.37. Unfixed: '>=1.0.63' baked, device
-        blocked - undetected only because no x86 workflow deploy has been
-        attempted."""
+        their own '1.0.0' floors, each as ONE recipe entry on its own
+        LocalServer build (x86_64 -> .amd64, whose lineage's latest is
+        1.0.37; x86_64_nvidia -> .amd64Nvidia since the x86 GPU LocalServer
+        fix), and the gate must pass an amd64 device at 1.0.37. Unfixed:
+        '>=1.0.63' baked, device blocked - undetected only because no x86
+        workflow deploy has been attempted."""
         # Validates: Requirements 1.5
         for arch in ("x86_64", "x86_64_nvidia"):
             floor = prod_packaging.min_local_server_version_for(arch)
@@ -283,16 +284,18 @@ class TestBugConditionExploration:
                 f"min_local_server_version_for({arch!r}) resolved {floor!r} "
                 "- the cross-lineage scalar (amd64 lineage latest = 1.0.37)")
 
-        deps = prod_packaging.local_server_component_dependencies(
-            ["x86_64", "x86_64_nvidia"])
-        assert deps == {
-            "aws.edgeml.dda.LocalServer.amd64": {
-                "VersionRequirement": ">=1.0.0",
-                "DependencyType": "HARD",
-            }
-        }, (
-            f"amd64 collapse emitted {deps!r} - expected ONE .amd64 entry "
-            "at the per-lineage '>=1.0.0' floor")
+        for arch, variant in (
+                ("x86_64", "aws.edgeml.dda.LocalServer.amd64"),
+                ("x86_64_nvidia", "aws.edgeml.dda.LocalServer.amd64Nvidia")):
+            deps = prod_packaging.local_server_component_dependencies([arch])
+            assert deps == {
+                variant: {
+                    "VersionRequirement": ">=1.0.0",
+                    "DependencyType": "HARD",
+                }
+            }, (
+                f"{arch} emitted {deps!r} - expected ONE {variant} entry "
+                "at the per-lineage '>=1.0.0' floor")
 
         gg = FakeGreengrass()
         gg.register_device("amd64-dev", local_server_version="1.0.37",

@@ -17,10 +17,12 @@ env vars, so `min_local_server_version_for` resolves to the scalar default
     arm64_jp5     -> {"aws.edgeml.dda.LocalServer.arm64JP5": {same shape}}
     arm64_jp6     -> {"aws.edgeml.dda.LocalServer.arm64JP6": {same shape}}
     x86_64        -> {"aws.edgeml.dda.LocalServer.amd64":    {same shape}}
-    x86_64_nvidia -> {"aws.edgeml.dda.LocalServer.amd64":    {same shape}}
+    x86_64_nvidia -> {"aws.edgeml.dda.LocalServer.amd64Nvidia": {same shape}}
 
-- ``["x86_64", "x86_64_nvidia"]`` collapses to EXACTLY the one amd64 entry
-  above (same shape, either input order).
+  (x86_64_nvidia emitted the ``.amd64`` entry, and ``["x86_64",
+  "x86_64_nvidia"]`` collapsed to it, until the x86 GPU LocalServer fix
+  moved x86_64_nvidia onto the NVIDIA GPU build. The pair is now two
+  variants and emits no LocalServer entry.)
 
 - ``model_component_dependencies`` emits one unpinned HARD entry
   (``{"VersionRequirement": ">=0.0.0", "DependencyType": "HARD"}``) per
@@ -69,7 +71,7 @@ LOCAL_SERVER_VARIANTS = {
     "arm64_jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "x86_64": "aws.edgeml.dda.LocalServer.amd64",
-    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64",
+    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64Nvidia",
 }
 
 ARCHS = sorted(LOCAL_SERVER_VARIANTS)
@@ -125,12 +127,9 @@ def packaging(aws_stack):
 # --------------------------------------------------------------------------
 
 #: Arch sets that collapse to EXACTLY ONE distinct LocalServer variant —
-#: the preservation domain (never isBugCondition_F): any single arch, or
-#: any non-empty subset of the two amd64 flavors.
-single_variant_arch_sets = st.one_of(
-    st.sampled_from(ARCHS).map(lambda a: [a]),
-    st.sets(st.sampled_from(AMD64_FLAVORS), min_size=1).map(sorted),
-)
+#: the preservation domain (never isBugCondition_F): any single arch (every
+#: arch has its own variant).
+single_variant_arch_sets = st.sampled_from(ARCHS).map(lambda a: [a])
 
 #: Any arch set at all (the 3.15 domain: model/plugin entries are untouched
 #: for ANY architecture selection, single- or multi-variant).
@@ -242,30 +241,28 @@ class TestSingleArchLocalServerEntryPreserved:
 
 
 # --------------------------------------------------------------------------
-# (b) x86_64 + x86_64_nvidia collapse to exactly one amd64 entry
-# (Requirement 3.14)
+# (b) x86_64 + x86_64_nvidia are two variants: no LocalServer entry
 # --------------------------------------------------------------------------
 
-class TestAmd64PairCollapsePreserved:
+class TestAmd64PairIsTwoVariants:
 
     @pytest.mark.parametrize("archs", [
         ["x86_64", "x86_64_nvidia"],
         ["x86_64_nvidia", "x86_64"],
     ])
-    def test_both_amd64_flavors_collapse_to_one_entry(self, packaging, archs):
-        """**Feature: edge-deploy-reliability, Property 12: Preservation —
-        Single-variant packaging output unchanged**
-
-        The x86_64 + x86_64_nvidia pair (either order) collapses to EXACTLY
-        one aws.edgeml.dda.LocalServer.amd64 entry, equal to today's.
-
-        Validates: Requirements 3.14
+    def test_both_amd64_flavors_emit_no_local_server_entry(self, packaging,
+                                                           archs):
+        """The x86_64 + x86_64_nvidia pair (either order) names the CPU
+        .amd64 and the GPU .amd64Nvidia builds. A recipe-global dependency
+        on both would install both on any device, so the entry is omitted,
+        as for any multi-variant selection. Before the x86 GPU LocalServer
+        fix the pair collapsed to one .amd64 entry, which pulled the CPU
+        build onto GPU devices.
         """
         out = packaging.local_server_component_dependencies(archs)
-        assert out == golden_local_server_entry("x86_64"), (
-            "PRESERVATION REGRESSION (Property 12/3.14): the amd64-flavor "
-            "collapse changed for {}: {!r}".format(archs, out))
-        assert len(out) == 1
+        assert out == {}, (
+            "the x86 pair must emit no LocalServer entry, got {!r} for {}"
+            .format(out, archs))
 
 
 # --------------------------------------------------------------------------

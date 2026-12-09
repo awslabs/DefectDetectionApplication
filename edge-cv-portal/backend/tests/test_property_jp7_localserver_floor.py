@@ -24,8 +24,9 @@ condition (a KNOWN arch missing from a CONFIGURED, non-empty floor map):
   preservation suites (e.g. test_workflow_packaging_localserver_
   preservation.py) rely on. The hardening only applies to NON-empty maps.
 - **Multi-variant omission, Defect F (3.2)**: >1 distinct LocalServer variant
-  → ``{}`` (dependency omitted entirely); the x86_64 + x86_64_nvidia pair
-  still collapses to ONE ``.amd64`` entry carrying the max of the two floors.
+  → ``{}`` (dependency omitted entirely). Since the x86 GPU LocalServer fix
+  that includes the x86_64 + x86_64_nvidia pair (``.amd64`` and
+  ``.amd64Nvidia``), which used to collapse to ONE ``.amd64`` entry.
 - **Override uniformity (3.5)**: ``check_local_server_compatibility`` called
   with ``by_arch={}`` (the per-version-override calling convention) gates
   EVERY device against the override, regardless of variant.
@@ -86,7 +87,7 @@ LOCAL_SERVER_VARIANTS = {
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "arm64_jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
     "x86_64": "aws.edgeml.dda.LocalServer.amd64",
-    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64",
+    "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64Nvidia",
 }
 
 ARCHS = sorted(LOCAL_SERVER_VARIANTS)
@@ -373,12 +374,13 @@ class TestMultiVariantOmissionPreserved:
 
     @given(x86_floor=version_tuples, nvidia_floor=version_tuples,
            nvidia_first=st.booleans())
-    def test_x86_pair_collapses_to_one_amd64_entry_with_max_floor(
+    def test_x86_pair_omits_the_localserver_dependency(
             self, packaging, x86_floor, nvidia_floor, nvidia_first):
         """**Property 2: Preservation (PBT)** — the x86_64 + x86_64_nvidia
-        pair (either order) still collapses to EXACTLY ONE .amd64 entry
-        carrying the MAX of the two mapped floors (both archs in the map —
-        never the bug condition).
+        pair (either order, any floors) is two variants, .amd64 and
+        .amd64Nvidia, so it omits the LocalServer dependency like any other
+        multi-variant selection. It collapsed to ONE .amd64 entry before the
+        x86 GPU LocalServer fix.
 
         # Validates: Requirements 3.2
         """
@@ -388,13 +390,10 @@ class TestMultiVariantOmissionPreserved:
                  else ["x86_64", "x86_64_nvidia"])
         with floors(packaging, floor_map, PROD_SCALAR):
             out = packaging.local_server_component_dependencies(archs)
-        expected_floor = vstr(max(x86_floor, nvidia_floor))
-        assert out == {"aws.edgeml.dda.LocalServer.amd64": {
-            "VersionRequirement": ">=" + expected_floor,
-            "DependencyType": "HARD",
-        }}, ("PRESERVATION REGRESSION (3.2): x86 pair collapse changed for "
-             "floors {}: {!r}".format(floor_map, out))
-        assert len(out) == 1
+        assert out == {}, (
+            "the x86 pair spans .amd64 and .amd64Nvidia and must omit the "
+            "LocalServer dependency; got {!r} for floors {}".format(
+                out, floor_map))
 
 
 # ==========================================================================

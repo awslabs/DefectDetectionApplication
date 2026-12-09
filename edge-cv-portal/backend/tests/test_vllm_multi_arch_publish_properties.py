@@ -111,9 +111,11 @@ COMPONENT_NAME_INDEX = "component_name-index"
 #: The `(LocalServer variant, manifest platform)` pair every currently
 #: mapped compile target resolves to TODAY, recorded from the unfixed
 #: `greengrass_publish.py` maps (design Preservation test case 6; 3.18).
+#: The x86 GPU LocalServer fix later moved 'x86_64-cuda' onto the NVIDIA GPU
+#: build.
 BASELINE_TARGET_RESOLUTION = {
     "x86_64-cpu": ("aws.edgeml.dda.LocalServer.amd64", "amd64"),
-    "x86_64-cuda": ("aws.edgeml.dda.LocalServer.amd64", "amd64"),
+    "x86_64-cuda": ("aws.edgeml.dda.LocalServer.amd64Nvidia", "amd64"),
     "jetson-xavier-jp5": ("aws.edgeml.dda.LocalServer.arm64JP5", "aarch64"),
     "jetson-xavier-jp6": ("aws.edgeml.dda.LocalServer.arm64JP6", "aarch64"),
     # The generic arm64 CPU build (JetPack 4 and its 'jetson-xavier'
@@ -637,8 +639,8 @@ def test_preservation_vision_publish_naming_version_writeback_and_fail_closed(
 
     The unresolvable target is constructed the only way it is reachable:
     an aarch64-platform target absent from `TARGET_TO_LOCAL_SERVER`
-    (an unmapped target alone defaults to platform `amd64`, which the
-    resolver satisfies with the single amd64 variant).
+    (an unmapped target alone already fails closed in
+    `resolve_target_platform`).
 
     # Validates: Requirements 3.1, 3.2
     """

@@ -483,9 +483,10 @@ class TestDependencyEmissionPreserved:
         vLLM resolution and other gates unchanged**
 
         Light golden checks (3.19): local_server_component_dependencies for
-        sample inputs — a single arch and the amd64-flavor collapse — emits
-        today's exact entries. (The function's deep contract, including the
-        Defect F multi-variant omission, is pinned by
+        sample inputs — a single arch, and the x86 pair, which spans the
+        .amd64 and .amd64Nvidia builds since the x86 GPU LocalServer fix —
+        emits today's exact entries. (The function's deep contract,
+        including the Defect F multi-variant omission, is pinned by
         test_workflow_packaging_localserver_preservation.py.)
 
         Validates: Requirements 3.19
@@ -497,9 +498,5 @@ class TestDependencyEmissionPreserved:
                 "DependencyType": "HARD",
             },
         }, "PRESERVATION REGRESSION (Property 14/3.19): arm64_jp6 sample"
-        assert function(["x86_64", "x86_64_nvidia"]) == {
-            "aws.edgeml.dda.LocalServer.amd64": {
-                "VersionRequirement": ">=" + DEFAULT_FLOOR,
-                "DependencyType": "HARD",
-            },
-        }, "PRESERVATION REGRESSION (Property 14/3.19): amd64 collapse sample"
+        assert function(["x86_64", "x86_64_nvidia"]) == {}, (
+            "PRESERVATION REGRESSION (Property 14/3.19): x86 pair sample")

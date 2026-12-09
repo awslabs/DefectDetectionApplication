@@ -52,10 +52,10 @@ class PublishError(Exception):
     """A model component cannot be published as requested.
 
     Raised (among other places) by resolve_local_server_component when a
-    model's compile target does not resolve to a known JetPack-tagged
-    LocalServer variant. publish_component turns this into a failed-publish
-    response for the offending target rather than creating a component
-    version with a wrong/ambiguous LocalServer dependency.
+    model's compile target does not resolve to a known LocalServer variant.
+    publish_component turns this into a failed-publish response for the
+    offending target rather than creating a component version with a
+    wrong/ambiguous LocalServer dependency.
     """
     pass
 
@@ -70,20 +70,24 @@ class PublishError(Exception):
 # failed publish instead of a dependency on a LocalServer nobody ships.
 ARM64_CPU_LOCAL_SERVER = 'aws.edgeml.dda.LocalServer.arm64'
 _AMD64_LOCAL_SERVER = 'aws.edgeml.dda.LocalServer.amd64'
+# The x86_64 NVIDIA GPU build (the Build Fleet's AMD64_NVIDIA target, run by
+# devices recorded as x86_64_nvidia).
+_AMD64_NVIDIA_LOCAL_SERVER = 'aws.edgeml.dda.LocalServer.amd64Nvidia'
 
 # Compilation target -> DDA LocalServer component name.
 # aarch64 has three JetPack-tagged variants (arm64JP5/JP6/JP7) plus the
-# generic arm64 CPU build. A model compiled for a given JetPack device MUST
-# depend on that JetPack's variant, otherwise the deployment pulls in the
-# wrong LocalServer, which collides on port 3443 with the correct variant and
-# crash-loops the device to BROKEN.
+# generic arm64 CPU build, and amd64 has the CPU build (.amd64) and the
+# NVIDIA GPU build (.amd64Nvidia). A model compiled for a given device MUST
+# depend on that device's variant, otherwise the deployment pulls in the
+# wrong LocalServer, which collides on the host ports with the correct
+# variant and crash-loops the device to BROKEN.
 TARGET_TO_LOCAL_SERVER = {
     'jetson-xavier-jp5': 'aws.edgeml.dda.LocalServer.arm64JP5',  # JetPack 5
     'jetson-xavier-jp6': 'aws.edgeml.dda.LocalServer.arm64JP6',  # JetPack 6
     'jetson-xavier-jp7': 'aws.edgeml.dda.LocalServer.arm64JP7',  # JetPack 7
     'arm64-cpu': ARM64_CPU_LOCAL_SERVER,                         # generic arm64 CPU
-    'x86_64-cpu': _AMD64_LOCAL_SERVER,
-    'x86_64-cuda': _AMD64_LOCAL_SERVER,
+    'x86_64-cpu': _AMD64_LOCAL_SERVER,                           # x86_64 CPU
+    'x86_64-cuda': _AMD64_NVIDIA_LOCAL_SERVER,                   # x86_64 NVIDIA GPU
     # Compiled-ONNX per-JetPack targets (one Greengrass component per
     # JetPack so each carries its own HARD LocalServer dep). KEEP IN SYNC
     # with packaging.ONNX_ARCH_TO_TARGET.
@@ -168,22 +172,20 @@ def resolve_local_server_component(target: str, platform: str) -> str:
     """
     Resolve the correct DDA LocalServer dependency for a model component.
 
-    Known compile targets map to their explicit JetPack-tagged (or amd64)
-    variant. x86_64 has a single LocalServer variant, so an unknown target on
-    the amd64 platform safely resolves to it. Any other unresolved target
-    (aarch64 or otherwise) FAILS CLOSED: it raises PublishError rather than
-    silently defaulting to a bare/untagged aarch64 name. This is the root-cause
-    fix for the wrong-LocalServer incident — a missing/unknown target must
-    never quietly pick a JetPack variant.
+    Known compile targets map to their explicit variant (JetPack-tagged, the
+    generic arm64 CPU build, or one of the two amd64 builds). Any unresolved
+    target FAILS CLOSED, on every platform: it raises PublishError rather
+    than guessing a variant. amd64 is no exception: it has a CPU and an
+    NVIDIA GPU build, so an unknown amd64 target cannot be told apart either.
+    This is the root-cause fix for the wrong-LocalServer incident — a
+    missing/unknown target must never quietly pick a variant.
     """
     name = TARGET_TO_LOCAL_SERVER.get(target)
     if name:
         return name
-    if platform == 'amd64':
-        return _AMD64_LOCAL_SERVER
     raise PublishError(
         f"Cannot resolve a LocalServer dependency for target '{target}' "
-        f"(platform '{platform}'): no known JetPack-tagged LocalServer "
+        f"(platform '{platform}'): no known LocalServer "
         f"variant. The model must declare a supported compile target "
         f"(jetson-xavier-jp5, jetson-xavier-jp6, "
         f"jetson-xavier-jp7, x86_64-cpu, x86_64-cuda, arm64-cpu, "

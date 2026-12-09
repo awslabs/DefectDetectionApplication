@@ -85,6 +85,14 @@ DDA_LOCAL_SERVER_COMPONENTS = {
         'name': 'aws.edgeml.dda.LocalServer.amd64', 
         'description': 'DDA LocalServer for AMD64 devices (x86_64)',
         'platforms': ['linux/amd64', 'linux/x86_64']
+    },
+    # The GPU build that Portal-published x86_64-cuda models and
+    # x86_64_nvidia workflows depend on; without a copy, their deployments
+    # in a usecase account cannot resolve that dependency.
+    'amd64Nvidia': {
+        'name': 'aws.edgeml.dda.LocalServer.amd64Nvidia',
+        'description': 'DDA LocalServer for AMD64 devices with an NVIDIA GPU (x86_64_nvidia)',
+        'platforms': ['linux/amd64', 'linux/x86_64']
     }
 }
 
@@ -312,7 +320,8 @@ def share_component_to_usecase(
     """
     try:
         # Determine platform from component name (most specific first, since
-        # 'arm64JP5'/'arm64JP6' also contain the substring 'arm64')
+        # 'arm64JP5'/'arm64JP6' also contain the substring 'arm64' and
+        # 'amd64Nvidia' contains 'amd64')
         name_lower = component_name.lower()
         if 'arm64jp5' in name_lower:
             platform = 'arm64JP5'
@@ -320,6 +329,8 @@ def share_component_to_usecase(
             platform = 'arm64JP6'
         elif 'arm64' in name_lower:
             platform = 'arm64'
+        elif 'amd64nvidia' in name_lower:
+            platform = 'amd64Nvidia'
         elif 'amd64' in name_lower:
             platform = 'amd64'
         elif 'inferenceuploader' in name_lower:
