@@ -3465,7 +3465,9 @@ def local_server_component_arch(component_name):
     ``arm64``/``aarch64`` -> ``arm64_cpu`` (the generic arm64 CPU build),
     ``amd64``/``x86_64`` -> ``x86_64``. The retired JetPack 4 ``arm64JP4``
     resolves to None (an arch-undetermined device). Used to pick the per-arch
-    minimum so a device is gated against its own variant lineage.
+    minimum so a device is gated against its own variant lineage. The x86
+    GPU build ``amd64Nvidia`` is the exception: it resolves to ``x86_64``
+    too (see the comment at that branch).
     """
     if not component_name or not component_name.startswith(
             LOCAL_SERVER_COMPONENT_PREFIX):
@@ -3483,6 +3485,18 @@ def local_server_component_arch(component_name):
         return 'arm64_jp5'
     if 'jp4' in suffix:
         return None
+    # "amd64nvidia" contains "amd64", so the x86 GPU build
+    # (aws.edgeml.dda.LocalServer.amd64Nvidia, its own version lineage)
+    # resolves to x86_64 as well. The pre-submit gate therefore reads the
+    # x86_64 key of every floor map for a GPU device and never an
+    # x86_64_nvidia key, while the packager reads x86_64_nvidia as a
+    # .amd64Nvidia version (workflow_packaging.ARCH_TO_LOCAL_SERVER_COMPONENT).
+    # The two agree only while x86_64 and x86_64_nvidia carry the same base
+    # floor and x86_64_nvidia has no stream, Seg or Layout floor entry,
+    # committed or per-deployment. Whoever makes the base floors differ or
+    # enters an x86_64_nvidia feature floor must resolve the GPU build to
+    # x86_64_nvidia here in the same change, and add that id to
+    # LOCAL_SERVER_ARCH_IDS.
     if 'amd64' in suffix or 'x86' in suffix:
         return 'x86_64'
     # The bare name is the generic arm64 CPU (non-Jetson) build.

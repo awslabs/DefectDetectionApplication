@@ -770,7 +770,18 @@ export class ComputeStack extends cdk.Stack {
       // that name still installed in the field is a JetPack 4-era build that
       // identifies as arm64_jp4 on device, so a workflow's dependency must
       // pull such a device up to an arm64_cpu-aware build. x86_64 floors the
-      // .amd64 lineage and x86_64_nvidia the .amd64Nvidia one.
+      // .amd64 lineage and x86_64_nvidia the .amd64Nvidia one. That split is
+      // the packager's. The pre-submit deployment gate does not follow it:
+      // deployments.local_server_component_arch classifies an installed
+      // .amd64Nvidia as x86_64, so for a GPU device the gate reads the x86_64
+      // key of this map and of the stream, Seg and Layout floor maps below,
+      // and never an x86_64_nvidia key. Packager and gate agree only while
+      // x86_64 and x86_64_nvidia carry the same value here and x86_64_nvidia
+      // has no entry in a feature floor map. Whoever makes the two values
+      // differ, or enters an x86_64_nvidia feature floor (a literal below, or
+      // a key in a configured rfdetrSegMinLocalServerVersions or
+      // layoutCheckMinLocalServerVersions map), has to change that
+      // classification in the same change.
       WORKFLOW_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify({
         arm64_cpu: '1.1.0',
         arm64_jp5: '1.0.0',
@@ -802,6 +813,10 @@ export class ComputeStack extends cdk.Stack {
     // STREAM_CAMERAS_UNSUPPORTED_ARCH. The map must cover exactly
     // ARCH_TO_LOCAL_SERVER_COMPONENT minus the architectures that
     // test_stream_camera_feature_floor_coverage.py lists as unverified.
+    // Entering x86_64_nvidia also needs the gate's classification changed
+    // (the x86_64 / x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS
+    // above): until then the gate reads the x86_64 key for a GPU device, so
+    // the two handlers would disagree.
     const streamCameraFeatureFloorEnvironment = {
       WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify({
         arm64_jp5: '1.0.51',
@@ -862,7 +877,10 @@ export class ComputeStack extends cdk.Stack {
     // has no entry: its workflows depend on .amd64Nvidia, and no .amd64Nvidia
     // build has been entered as its Seg floor (group 20 recorded the
     // .amd64Nvidia build outside the floor). All three are listed as
-    // unverified in tests/test_rfdetr_seg_feature_floor_coverage.py.
+    // unverified in tests/test_rfdetr_seg_feature_floor_coverage.py. An
+    // x86_64_nvidia entry, here or in a configured map, is read by the
+    // packager alone until the gate's classification changes (the x86_64 /
+    // x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above).
     // This literal is the committed default: a deployment that sets the
     // rfdetrSegMinLocalServerVersions context key (car-assembly-check design
     // §7, DD9; default env RFDETR_SEG_FLOOR, then SSM
@@ -893,7 +911,9 @@ export class ComputeStack extends cdk.Stack {
     // is no literal here. Absent or blank is {}, which FAILS CLOSED: a
     // workflow with a layout_check node is refused for every arch with
     // LAYOUT_CHECK_UNSUPPORTED_ARCH. Carried by the same two Lambdas as the
-    // Seg floor.
+    // Seg floor. An x86_64_nvidia key in the configured map is read by the
+    // packager alone until the gate's classification changes (the x86_64 /
+    // x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above).
     const layoutCheckFeatureFloorEnvironment = {
       WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify(
         parseLayoutCheckFloor(this.node.tryGetContext('layoutCheckMinLocalServerVersions')),

@@ -453,7 +453,10 @@ def test_stale_gpu_model_component_blocks_the_gpu_workflow_until_republished(
     assert status == 502, payload
     assert payload["error"]["code"] == "PACKAGING_FAILED"
     message = payload["error"]["message"]
-    assert stale_name in message and CPU_LOCAL_SERVER in message
+    # The brackets pin the list of contradicting variants. The bare CPU name
+    # is a prefix of the GPU name, which the message always prints as the
+    # expected variant.
+    assert stale_name in message and f"[{CPU_LOCAL_SERVER}]" in message
     assert "x86_64_nvidia" in message
     assert len(gg.created) == registered, "a component version was registered"
 
