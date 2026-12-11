@@ -219,17 +219,28 @@ services:
     # aws.edgeml.dda.LocalServer.amd64Nvidia). Runtime-only service: the
     # flask-app image is built by build-custom.sh through the generic
     # profile's build definition with BACKEND_DOCKERFILE=Dockerfile.x86_64_nvidia
-    # (CUDA x86 base + GPU onnxruntime); the recipe runs `up --no-build`
-    # against the loaded image with `--profile generic_nvidia`.
+    # (CUDA x86 base + GPU onnxruntime); the recipe's health-gated Startup runs
+    # `up -d --no-build --force-recreate --wait` against the loaded image with
+    # `--profile generic_nvidia`.
     network_mode: "host"
-    # Auto-recover from crashes (see backend_tegra_gpu_enabled above).
-    restart: unless-stopped
+    # Auto-recover from crashes and daemon restarts; see the restart-policy
+    # rationale on backend_tegra_gpu_enabled above.
+    restart: always
+    # See the stop_grace_period rationale on backend_tegra_gpu_enabled above.
+    stop_grace_period: 120s
     # See the logging rationale on backend_tegra_gpu_enabled above.
     logging:
       driver: json-file
       options:
         max-size: "50m"
         max-file: "3"
+    # See the healthcheck rationale on backend_tegra_gpu_enabled above.
+    healthcheck:
+      test: ["CMD", "python3", "/healthcheck.py"]
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 300s
     image: flask-app
     privileged: true
     expose:
