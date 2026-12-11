@@ -25,16 +25,20 @@ Convention checks, read as text, over the three artifacts of the layer:
   ``ffprobe`` ``RUN`` that follows the ``ffmpeg`` install, on a CUDA 12 base;
   the four other backend Dockerfiles name neither the script nor the argument;
 * ``src/backend/edge_ml1_p_camera_management/install_llamacpp_gpu.sh``: the
-  five gates of its step 6, both UI options off on the configure line, no
+  six gates of its step 6, both UI options off on the configure line, no
   ``pip``, executable, and parsed by ``bash -n``.
 
 And the script's behaviour: a byte-identical copy runs through bash beside a
-manifest, with stub ``git``, ``cmake``, ``ldd``, ``c++``, ``apt-get`` and
-``nvcc`` programs first on ``PATH`` and ``LLAMACPP_PREFIX`` in a temporary
-directory. The stub ``llama-server`` and ``ldd`` find the installed libraries
-only through ``LD_LIBRARY_PATH``, as the real binaries do once the build tree
-their RUNPATH names is deleted. Covered: the manifest reader (nothing runs on
-a bad row), the commit check, each build-cache gate, and a run that passes
+manifest, with stub ``git``, ``cmake``, ``readelf``, ``ldd``, ``c++``,
+``apt-get`` and ``nvcc`` programs first on ``PATH``, ``LLAMACPP_PREFIX`` in a
+temporary directory and no ``LD_LIBRARY_PATH``. The stub ``cmake`` writes into
+each file it builds the search paths CMake would link: the
+``-DCMAKE_INSTALL_RPATH`` value with ``-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON``,
+and otherwise the build tree followed by an empty entry. The stub ``readelf``
+prints them, and the stub ``llama-server`` and ``ldd`` find the installed
+libraries through an ``$ORIGIN`` entry, or through ``LD_LIBRARY_PATH``, as the
+loader does. Covered: the manifest reader (nothing runs on a bad row), the
+commit check, the runpath gate, each build-cache gate, and a run that passes
 every gate.
 
 Runs under ``--noconftest`` and needs only pytest and bash.
@@ -71,7 +75,9 @@ TARGET = "x86_64_nvidia"
 RELEASE_TAG = re.compile(r"v\d+\.\d+\.\d+", re.ASCII)
 COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 # The gates of the script's step 6, in the order it runs them.
-GATES = ("version", "cuda-backend", "cuda-architectures", "video", "shared-libraries")
+GATES = ("runpath", "version", "cuda-backend", "cuda-architectures", "video", "shared-libraries")
+# The one search path every installed file may carry.
+ENGINE_RUNPATH = "$ORIGIN"
 ENABLE_CONDITION = '"$LLAMACPP_ENABLE" = "1"'
 
 
@@ -262,7 +268,7 @@ class TestScriptText:
 
 # ── install_llamacpp_gpu.sh, run with stub programs ─────────────────────────
 
-# Every stub appends "<name> <args>" to $STUB_LOG.
+# Every stub but the stub-resolves helper appends "<name> <args>" to $STUB_LOG.
 STUBS = {
     # rev-parse prints $STUB_GIT_HEAD; every other command succeeds.
     "git": r'''#!/bin/bash
@@ -272,22 +278,33 @@ if [ "$1" = "rev-parse" ]; then
 fi
 exit 0
 ''',
-    # Configure writes the cache, build writes llama-server and the libraries.
-    # llama-server prints its version line to stderr, as the real one does,
-    # with the commit baked in when the stub is written. Like the real build,
-    # whose RUNPATH names the deleted build tree, it loads only when its own
-    # directory is on LD_LIBRARY_PATH.
+    # Configure writes the cache and the search paths CMake would link, one
+    # "<RPATH|RUNPATH> <value>" line per entry: with BUILD_WITH_INSTALL_RPATH
+    # the install RUNPATH, otherwise the build tree followed by an empty entry.
+    # $STUB_SEARCH_PATHS replaces them for every file, $STUB_CUDA_SEARCH_PATHS
+    # for libggml-cuda.so alone; an empty value means none. Build writes
+    # llama-server and the libraries, each holding its lines as
+    # "# stub-dynamic: <line>". llama-server prints its version line to
+    # stderr, as the real one does, with the commit baked in when the stub is
+    # written, and loads only when stub-resolves finds its libraries.
     "cmake": r'''#!/bin/bash
 echo "cmake $*" >> "$STUB_LOG"
+mark() {
+    printf '%s\n' "$1" | sed -e '/^$/d' -e 's/^/# stub-dynamic: /'
+}
 case "$1" in
     --version)
         echo "cmake version 3.22.1"
         ;;
     -S)
         archs=""
+        with_install_rpath=OFF
+        install_rpath=""
         for arg in "$@"; do
             case "$arg" in
                 -DCMAKE_CUDA_ARCHITECTURES=*) archs="${arg#-DCMAKE_CUDA_ARCHITECTURES=}" ;;
+                -DCMAKE_BUILD_WITH_INSTALL_RPATH=*) with_install_rpath="${arg#-DCMAKE_BUILD_WITH_INSTALL_RPATH=}" ;;
+                -DCMAKE_INSTALL_RPATH=*) install_rpath="${arg#-DCMAKE_INSTALL_RPATH=}" ;;
             esac
         done
         mkdir -p build
@@ -295,40 +312,80 @@ case "$1" in
             echo "CMAKE_CUDA_ARCHITECTURES:STRING=${STUB_CACHE_ARCHS:-$archs}"
             echo "MTMD_VIDEO:BOOL=${STUB_MTMD_VIDEO:-ON}"
         } > build/CMakeCache.txt
+        if [ "$with_install_rpath" = "ON" ]; then
+            search_paths="${install_rpath:+RUNPATH ${install_rpath}}"
+        else
+            search_paths="RUNPATH ${PWD}/build/bin:"
+        fi
+        printf '%s\n' "${STUB_SEARCH_PATHS-$search_paths}" > build/search-paths
         ;;
     --build)
         mkdir -p build/bin
+        search_paths=$(cat build/search-paths)
         cat > build/bin/llama-server <<EOF
 #!/bin/bash
-here=\$(dirname "\$0")
-case ":\${LD_LIBRARY_PATH}:" in
-    *":\${here}:"*) ;;
-    *) echo "\$0: error while loading shared libraries: libllama.so.1: cannot open shared object file" >&2; exit 127 ;;
-esac
+if ! stub-resolves "\$0"; then
+    echo "\$0: error while loading shared libraries: libllama.so.1: cannot open shared object file" >&2
+    exit 127
+fi
 echo "version: 1.1.1-dev (build 1, commit ${STUB_VERSION_COMMIT})" >&2
 echo "built with stub for x86_64-linux-gnu" >&2
+exit 0
 EOF
+        mark "$search_paths" >> build/bin/llama-server
         chmod 755 build/bin/llama-server
         if [ "${STUB_NO_CUDA_LIB:-0}" != "1" ]; then
-            : > build/bin/libggml-cuda.so
+            mark "${STUB_CUDA_SEARCH_PATHS-$search_paths}" > build/bin/libggml-cuda.so
         fi
-        : > build/bin/libllama.so.1.1.1
+        mark "$search_paths" > build/bin/libllama.so.1.1.1
         ln -s libllama.so.1.1.1 build/bin/libllama.so.1
         ln -s libllama.so.1 build/bin/libllama.so
         ;;
 esac
 exit 0
 ''',
-    # The installed libraries resolve only with their directory on
-    # LD_LIBRARY_PATH. The CUDA backend misses the driver libraries the NVIDIA
-    # Container Toolkit injects at run time; $STUB_LDD_MISSING is missing
-    # everywhere.
+    # readelf -d <file>: a dynamic section with the file's stub-dynamic lines.
+    "readelf": r'''#!/bin/bash
+echo "readelf $*" >> "$STUB_LOG"
+file="${!#}"
+if [ ! -e "$file" ]; then
+    echo "readelf: Error: '$file': No such file" >&2
+    exit 1
+fi
+echo
+echo "Dynamic section at offset 0x2d3e8 contains 3 entries:"
+echo "  Tag        Type                         Name/Value"
+echo " 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]"
+sed -n 's/^# stub-dynamic: //p' "$file" | while read -r tag value; do
+    case "$tag" in
+        RUNPATH) echo " 0x000000000000001d (RUNPATH)            Library runpath: [$value]" ;;
+        RPATH) echo " 0x000000000000000f (RPATH)              Library rpath: [$value]" ;;
+    esac
+done
+exit 0
+''',
+    # stub-resolves <file>: exit 0 when the libraries beside <file> load, that
+    # is when its RPATH or RUNPATH has an entry $ORIGIN or its directory is on
+    # LD_LIBRARY_PATH. Not a real program: the stub llama-server and ldd call it.
+    "stub-resolves": r'''#!/bin/bash
+case ":${LD_LIBRARY_PATH}:" in
+    *":$(dirname "$1"):"*) exit 0 ;;
+esac
+for entries in $(sed -n 's/^# stub-dynamic: [A-Z]* //p' "$1"); do
+    case ":${entries}:" in
+        *':$ORIGIN:'*) exit 0 ;;
+    esac
+done
+exit 1
+''',
+    # The installed libraries resolve as stub-resolves says. The CUDA backend
+    # misses the driver libraries the NVIDIA Container Toolkit injects at run
+    # time; $STUB_LDD_MISSING is missing everywhere.
     "ldd": r'''#!/bin/bash
 echo "ldd $*" >> "$STUB_LOG"
-case ":${LD_LIBRARY_PATH}:" in
-    *":$(dirname "$1"):"*) ;;
-    *) printf '\tlibllama.so.1 => not found\n' ;;
-esac
+if ! stub-resolves "$1"; then
+    printf '\tlibllama.so.1 => not found\n'
+fi
 case "$1" in
     *ggml-cuda*)
         printf '\tlibcuda.so.1 => not found\n'
@@ -369,8 +426,9 @@ def _write_executable(path, text):
 def run_script(tmp_path, manifest_text=None, **scenario):
     """Run a byte-identical copy of the script for x86_64_nvidia beside
     ``manifest_text`` (default: the real manifest), with the stubs first on
-    PATH. Unless ``scenario`` overrides them, the stubs check out the
-    manifest commit and report its short commit, so every gate passes."""
+    PATH and no LD_LIBRARY_PATH. Unless ``scenario`` overrides them, the stubs
+    check out the manifest commit, report its short commit and link what the
+    configure line asks for, so every gate passes."""
     mgmt = tmp_path / "mgmt"
     mgmt.mkdir()
     script = mgmt / "install_llamacpp_gpu.sh"
@@ -391,7 +449,7 @@ def run_script(tmp_path, manifest_text=None, **scenario):
 
     commit = manifest_row()[2]
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("LLAMACPP_", "STUB_")) and key != "CXX"}
+           if not key.startswith(("LLAMACPP_", "STUB_")) and key not in ("CXX", "LD_LIBRARY_PATH")}
     env.update(
         PATH=f"{stubbin}{os.pathsep}{os.environ.get('PATH', '')}",
         CUDA_HOME=str(tmp_path / "cuda"),
@@ -454,6 +512,50 @@ class TestCommitCheck:
         assert (f"git fetch --depth 1 origin refs/tags/{tag}:refs/tags/{tag}"
                 in run.log.splitlines()), run.log
         assert "cmake -S" not in run.log, run.log
+
+
+class TestRunpathGate:
+    """The first gate: one search path, RUNPATH $ORIGIN, in the executable and
+    in every installed library. Anything else fails it before llama-server
+    runs."""
+
+    @staticmethod
+    def _assert_runpath_failed(run):
+        assert run.returncode != 0, run
+        assert (f"ERROR: llama.cpp gate runpath failed: expected RUNPATH [{ENGINE_RUNPATH}] "
+                "and nothing else, got:" in run.stderr), run.stderr
+        gates_passed = [line for line in run.stdout.splitlines() if line.startswith("llama.cpp gate ")]
+        assert gates_passed == [], run.stdout
+        assert "llama.cpp gate version" not in run.stderr, run.stderr
+
+    @pytest.mark.parametrize("search_paths", [
+        # The 1.0.6 build's: the deleted build tree, then an empty entry.
+        "RUNPATH /tmp/llamacpp-src.MxF7lv/build/bin:",
+        "RUNPATH $ORIGIN:",
+        "RUNPATH $ORIGIN:/usr/local/cuda/lib64",
+        "RPATH $ORIGIN",
+        "RUNPATH $ORIGIN\nRPATH /opt/dda/llama.cpp/bin",
+        "RUNPATH $ORIGIN\nRUNPATH $ORIGIN",
+        "",
+    ], ids=["build-tree", "empty-entry", "other-directory", "rpath", "runpath-and-rpath",
+            "two-runpaths", "none"])
+    def test_other_search_paths(self, tmp_path, search_paths):
+        run = run_script(tmp_path, STUB_SEARCH_PATHS=search_paths)
+        self._assert_runpath_failed(run)
+        bin_dir = tmp_path / "prefix" / "bin"
+        found = ", ".join(f"{tag} [{value}]" for tag, value in
+                          (line.split(" ", 1) for line in search_paths.splitlines()))
+        for name in ("llama-server", "libggml-cuda.so", "libllama.so.1.1.1"):
+            assert f" {bin_dir / name}: {found or 'no RUNPATH'};" in run.stderr, (name, run.stderr)
+
+    def test_one_library_with_another_entry(self, tmp_path):
+        run = run_script(tmp_path, STUB_CUDA_SEARCH_PATHS="RUNPATH $ORIGIN:/usr/local/cuda/lib64")
+        self._assert_runpath_failed(run)
+        bin_dir = tmp_path / "prefix" / "bin"
+        assert (f" {bin_dir / 'libggml-cuda.so'}: RUNPATH [$ORIGIN:/usr/local/cuda/lib64];"
+                in run.stderr), run.stderr
+        assert str(bin_dir / "llama-server") not in run.stderr, run.stderr
+        assert str(bin_dir / "libllama.so") not in run.stderr, run.stderr
 
 
 class TestBuildCacheGates:
@@ -526,8 +628,13 @@ class TestSuccess:
         log = run.log.splitlines()
         configure = [line for line in log if line.startswith("cmake -S . -B build")]
         assert len(configure) == 1, log
-        for option in ("-DLLAMA_BUILD_UI=OFF", "-DLLAMA_USE_PREBUILT_UI=OFF"):
-            assert option in configure[0], configure[0]
+        for option in ("-DLLAMA_BUILD_UI=OFF", "-DLLAMA_USE_PREBUILT_UI=OFF",
+                       "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+                       f"-DCMAKE_INSTALL_RPATH={ENGINE_RUNPATH}"):
+            assert option in configure[0].split(), (option, configure[0])
+        installed = sorted(str(path) for path in [bin_dir / "llama-server", *bin_dir.glob("*.so*")])
+        read = sorted(line[len("readelf -d "):] for line in log if line.startswith("readelf -d "))
+        assert read == installed, (read, installed)
         build = [line for line in log if line.startswith("cmake --build build")]
         assert len(build) == 1, log
         assert "--target llama-server" in build[0] and "-j 2" in build[0], build[0]

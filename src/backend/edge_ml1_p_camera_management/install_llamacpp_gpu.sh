@@ -32,8 +32,9 @@
 #   5. installs llama-server and every shared library the build produced into
 #      bin/ under the prefix, writes BUILD_INFO there, and deletes the source
 #      and build trees;
-#   6. runs five gates: version, cuda-backend, cuda-architectures, video and
-#      shared-libraries. A failed gate stops the image build and names itself.
+#   6. runs six gates: runpath, version, cuda-backend, cuda-architectures,
+#      video and shared-libraries. A failed gate stops the image build and
+#      names itself.
 #
 # The source is built as released, with no patches. The prebuilt UI download
 # is off, and the layer installs no Python distribution.
@@ -151,11 +152,20 @@ echo "llama.cpp source: tag ${TAG} is commit ${HEAD_COMMIT}, as llamacpp.manifes
 # build host without an NVIDIA driver and the version gate can run. With both
 # UI options off the server is built without an embedded UI and nothing is
 # downloaded.
+#
+# The binaries are copied out of the build tree, not installed by CMake, so
+# CMAKE_BUILD_WITH_INSTALL_RPATH links them with the install RUNPATH from the
+# start: $ORIGIN, the directory of each file. llama-server and its libraries
+# then find each other in that directory and nowhere else. CMake's default
+# would name the build tree under /tmp, followed by an empty entry that the
+# loader reads as the current directory.
+ENGINE_RUNPATH="\$ORIGIN"
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
     -DGGML_NATIVE=OFF -DGGML_CUDA=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
     -DCMAKE_CUDA_ARCHITECTURES="${ARCHS}" \
     -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
     -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
+    -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH="${ENGINE_RUNPATH}" \
     -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined
 cmake --build build --config Release -j "${LLAMACPP_BUILD_JOBS}" --target llama-server
 
@@ -190,14 +200,36 @@ rm -rf "${SRC_DIR}"
 # Each gate prints "llama.cpp gate <name> passed" or stops the image build
 # with "ERROR: llama.cpp gate <name> failed: <detail>".
 #
-# llama-server and ldd run with the install directory first on
-# LD_LIBRARY_PATH, as the engine has to be started: the RUNPATH that CMake
-# writes into the binaries names the build tree, which is gone by now.
-ENGINE_LIBRARY_PATH="${LLAMACPP_PREFIX}/bin${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+# llama-server and ldd run with the build's own environment. Nothing is added
+# to LD_LIBRARY_PATH: the RUNPATH that the runpath gate checks is how the
+# binaries find the libraries beside them.
+
+# runpath: the dynamic section of llama-server and of each installed library
+# has one search path, RUNPATH $ORIGIN. Any other entry fails the gate: a
+# build-tree path, an empty entry (the current directory to the loader),
+# another directory, a second RUNPATH or an RPATH. readelf comes with
+# binutils, whose linker the build has just used.
+BAD_SEARCH_PATHS=""
+for LIB_FILE in "${LLAMACPP_PREFIX}/bin/llama-server" "${LLAMACPP_PREFIX}"/bin/*.so*; do
+    if ! DYNAMIC_SECTION=$(readelf -d "${LIB_FILE}" 2>&1); then
+        BAD_SEARCH_PATHS="${BAD_SEARCH_PATHS} ${LIB_FILE}: readelf failed: ${DYNAMIC_SECTION//$'\n'/ };"
+        continue
+    fi
+    SEARCH_PATHS=$(printf '%s\n' "${DYNAMIC_SECTION}" \
+        | sed -n -E 's/^.*\((RPATH|RUNPATH)\) +Library r[a-z]*path: \[(.*)\]$/\1 [\2]/p')
+    if [ "${SEARCH_PATHS}" != "RUNPATH [${ENGINE_RUNPATH}]" ]; then
+        BAD_SEARCH_PATHS="${BAD_SEARCH_PATHS} ${LIB_FILE}: ${SEARCH_PATHS:-no RUNPATH};"
+    fi
+done
+if [ -n "${BAD_SEARCH_PATHS}" ]; then
+    echo "ERROR: llama.cpp gate runpath failed: expected RUNPATH [${ENGINE_RUNPATH}] and nothing else, got:${BAD_SEARCH_PATHS//$'\n'/, }" >&2
+    exit 1
+fi
+echo "llama.cpp gate runpath passed"
 
 # version: the installed llama-server reports the manifest's short commit.
 SHORT_COMMIT="${COMMIT:0:7}"
-if ! VERSION_OUTPUT=$(LD_LIBRARY_PATH="${ENGINE_LIBRARY_PATH}" "${LLAMACPP_PREFIX}/bin/llama-server" --version 2>&1); then
+if ! VERSION_OUTPUT=$("${LLAMACPP_PREFIX}/bin/llama-server" --version 2>&1); then
     echo "ERROR: llama.cpp gate version failed: 'llama-server --version' exited non-zero; expected commit ${SHORT_COMMIT}, output: ${VERSION_OUTPUT}" >&2
     exit 1
 fi
@@ -233,7 +265,7 @@ echo "llama.cpp gate video passed"
 # Container Toolkit injects at run time.
 UNRESOLVED=""
 for LIB_FILE in "${LLAMACPP_PREFIX}/bin/llama-server" "${LLAMACPP_PREFIX}"/bin/*.so*; do
-    for LIB in $(LD_LIBRARY_PATH="${ENGINE_LIBRARY_PATH}" ldd "${LIB_FILE}" 2>&1 \
+    for LIB in $(ldd "${LIB_FILE}" 2>&1 \
             | grep '=> not found' \
             | grep -Ev '^[[:space:]]*(libcuda\.so\.1|libnvidia-[^[:space:]]*) => not found' \
             | awk '{print $1}'); do
