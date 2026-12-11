@@ -25,7 +25,7 @@ name: Build gate suites
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci-engine-layer-conventions]
   pull_request:
 
 permissions:
