@@ -16,7 +16,7 @@ name: Build gate suites
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/build-gate-suites]
   pull_request:
 
 permissions:
