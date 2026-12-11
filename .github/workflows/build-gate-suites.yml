@@ -8,10 +8,10 @@
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
 # interpreter on every target but JP6), then the station setup suites.
 #
-# Left to the build because they need the image's packages: the backend unit
-# tests, the stream camera components gate, test_bug_condition_exploration.py
-# and the two preservation files ignored below. To run a step locally, run its
-# command from the repository root.
+# Left to the build because they need the image's packages: eight of the ten
+# backend unit-test files, the stream camera components gate,
+# test_bug_condition_exploration.py and the two preservation files ignored
+# below. To run a step locally, run its command from the repository root.
 name: Build gate suites
 
 on:
@@ -49,6 +49,18 @@ jobs:
       - name: Interpreter-version audit
         run: python test/python_version_audit.py
 
+      # The two backend unit-test files of the gate that need no image, with
+      # the PYTHONPATH the gate exports. test/backend-test/conftest.py needs
+      # the backend's packages, hence --noconftest here and below; these files
+      # use none of its fixtures.
+      - name: Backend unit tests that need no image
+        env:
+          PYTHONPATH: src/backend
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -v \
+            test/backend-test/host_scripts/test_docker_profile_selection.py \
+            test/backend-test/mcp_edge/test_shared_ipc_reader.py
+
       - name: Security pattern audits
         run: |
           python test/backend-test/security/repo_audit.py
@@ -58,9 +70,7 @@ jobs:
           python test/backend-test/security/docker_base_image_audit.py
           python test/backend-test/security/dependency_audit.py
 
-      # --noconftest: test/backend-test/conftest.py needs the backend's
-      # packages, and these files use none of its fixtures. The tests that
-      # need PyJWT skip, as they do in a JP5 build.
+      # The tests that need PyJWT skip, as they do in a JP5 build.
       - name: Security fix-checking suites
         run: |
           python -m pytest --noconftest -p no:cacheprovider -v \
