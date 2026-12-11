@@ -1,0 +1,22 @@
+# llama.cpp for the LocalServer images: the one place that names, per image
+# target, the llama.cpp release the image carries, the release commit its
+# build checks out, and the CUDA architectures it compiles device code for.
+#
+# install_llamacpp_gpu.sh <target> reads the row of its target. It fetches the
+# release tag (vX.Y.Z, never a prerelease build name) from the official
+# repository and stops unless the tag resolves to the commit recorded here, so
+# the commit id is what the build checks out, whatever a tag later points to.
+# It stops as well unless the build cache reports the architecture list
+# recorded here. Nothing unlisted is built: a target without a row fails the
+# image build.
+#
+# The architecture list is the one llama.cpp's own CMake selects for a CUDA
+# 12.6 toolkit, with 70-virtual changed to 70-real, so a Volta GPU (compute
+# capability 7.0) runs compiled device code with no first-use compilation.
+#
+# A new engine version is a change of this one row, followed by the
+# on-hardware validation of the new build before it is rolled out. See
+# README.md "llama.cpp engine in the amd64Nvidia image".
+#
+# Columns: <target> <release tag> <commit> <CMAKE_CUDA_ARCHITECTURES>
+x86_64_nvidia v1.1.1 1579b02545274244eb159d204218d8dfab37baf0 50-virtual;61-virtual;70-real;75-virtual;80-virtual;86-real;89-real;90-virtual

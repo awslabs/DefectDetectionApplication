@@ -656,6 +656,35 @@ The JP5, JP6 and JP7 images carry a GPU `onnxruntime` built from source (a 1-2 h
 
 To stage a wheel, take it from a published image of that JetPack line (`install_onnxruntime_gpu.sh` keeps a copy of every wheel it installs under `/opt/onnxruntime-wheels/` in the image), check that its sha256 equals the manifest row, and upload it with `aws s3api put-object --expected-bucket-owner <account>` to `onnxruntime-wheels/<file>` in the component bucket of every account that builds. A new ONNX Runtime version needs a new manifest row: the version, the wheel name a source build of it produces, that wheel's sha256, and the 40-character release commit. The commit recorded for each wheel is the one the wheel's own build info reports (`python3 -c 'import onnxruntime as o; print(o.get_build_info())'`); compare it against the upstream release tag when you update a row. `ORT_STAGED_WHEEL=0` skips the staging step for one build.
 
+#### 4.7 llama.cpp engine in the amd64Nvidia image
+
+The AMD64_NVIDIA image (`aws.edgeml.dda.LocalServer.amd64Nvidia`) carries `llama-server`, the HTTP server of [llama.cpp](https://github.com/ggml-org/llama.cpp), as an LLM engine for x86_64 hosts with NVIDIA GPUs. No other LocalServer image carries it, and nothing in the LocalServer starts it yet. During the image build, `src/backend/edge_ml1_p_camera_management/install_llamacpp_gpu.sh` builds it from the official repository with no source changes: the CUDA backend for the image's CUDA 12.6 toolkit, compiled device code for compute capability 7.0 (Volta GPUs), and video input. The download of llama.cpp's prebuilt web UI is off. The script installs `llama-server` and its libraries in `/opt/dda/llama.cpp/bin`. Each of those files has the RUNPATH `$ORIGIN`, its own directory, so `llama-server` finds its libraries there without `LD_LIBRARY_PATH`. llama.cpp is MIT licensed.
+
+The file `llamacpp.manifest` beside the script pins the build, with one row per image target:
+
+```
+x86_64_nvidia v1.1.1 1579b02545274244eb159d204218d8dfab37baf0 50-virtual;61-virtual;70-real;75-virtual;80-virtual;86-real;89-real;90-virtual
+```
+
+The columns are the image target, the llama.cpp release tag, the 40-character commit of that release, and the `CMAKE_CUDA_ARCHITECTURES` list. The list is the one llama.cpp's own CMake picks for a CUDA 12.6 toolkit, with `70-virtual` changed to `70-real`. The build fetches the tag and stops unless it resolves to the manifest commit. After the build, six gates check the result, and a gate that fails stops the image build with its name:
+
+- `runpath`: `readelf` shows one library search path in `llama-server` and in each installed library, the RUNPATH `$ORIGIN`. A build directory, an empty entry (which the loader reads as the current directory), any other directory or an RPATH fails it.
+- `version`: `llama-server --version` reports the manifest commit.
+- `cuda-backend`: the CUDA backend library, `libggml-cuda.so`, is installed.
+- `cuda-architectures`: the architecture list in the build cache equals the manifest list.
+- `video`: video input is compiled in (`MTMD_VIDEO` is `ON`).
+- `shared-libraries`: `ldd` finds every library of the engine except `libcuda.so.1` and `libnvidia-*`, which the NVIDIA Container Toolkit provides at run time.
+
+A later layer stops the build unless `ffmpeg` and `ffprobe` are on `PATH`, because the engine's video input runs them.
+
+`/opt/dda/llama.cpp/BUILD_INFO` records the tag, the commit, the architecture list and the `MTMD_VIDEO` value read from the build cache, the CUDA toolkit version, and the compiler version. To read it from a built image:
+
+```bash
+docker run --rm --entrypoint cat <image> /opt/dda/llama.cpp/BUILD_INFO
+```
+
+To change the engine version, change that one manifest row, then run the on-hardware validation on a build of it before you roll it out. Portal builds always include the engine. For a manual image build without it, pass `--build-arg LLAMACPP_ENABLE=0`.
+
 ### Step 5: Set Up Accounts
 
 #### 5.1 UseCase Account (Required)

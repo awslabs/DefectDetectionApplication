@@ -3,7 +3,7 @@
 # runtime. Selected by build-custom.sh via BACKEND_DOCKERFILE=Dockerfile.x86_64_nvidia
 # when the component name contains "Nvidia".
 #
-# Structure follows src/backend/Dockerfile (the CPU x86/arm64 image) with two
+# Structure follows src/backend/Dockerfile (the CPU x86/arm64 image) with three
 # differences:
 #   * Base: nvidia/cuda cudnn-devel (Ubuntu 22.04) instead of
 #     public.ecr.aws/ubuntu/ubuntu:${OS} — full CUDA 12.6 toolkit + cuDNN 9,
@@ -17,6 +17,8 @@
 #     PyPI ships GPU wheels for x86_64 (unlike Jetson, where JP5/JP6 must
 #     build from source) — giving the OnnxRunner the CUDA/TensorRT execution
 #     providers against the base image's CUDA 12.6.
+#   * llama.cpp: the image carries llama-server, built from source against
+#     the same CUDA 12.6 (LLAMACPP_ENABLE, default 1). No other image has it.
 ARG OS
 FROM nvidia/cuda:12.6.3-cudnn-devel-ubuntu22.04
 ENV DEBIAN_FRONTEND=noninteractive
@@ -89,6 +91,18 @@ RUN if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
     else \
         python3.11 -m pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
     fi
+# ── llama.cpp engine ───────────────────────────────────────────────────────
+# install_llamacpp_gpu.sh builds llama-server from the official llama.cpp
+# repository with CUDA and installs it under /opt/dda/llama.cpp. The release
+# and commit it builds are pinned in llamacpp.manifest beside it; its gates
+# fail the build on any mismatch. LLAMACPP_ENABLE=0 skips the layer in a
+# manual build (--build-arg); build-custom.sh keeps the default 1.
+ARG LLAMACPP_ENABLE=1
+RUN if [ "$LLAMACPP_ENABLE" = "1" ]; then \
+        ./edge_ml1_p_camera_management/install_llamacpp_gpu.sh x86_64_nvidia; \
+    else \
+        echo "llama.cpp engine layer skipped (LLAMACPP_ENABLE=${LLAMACPP_ENABLE})"; \
+    fi
 RUN ./edge_ml1_p_camera_management/install_aravis.sh
 RUN python3.11 -m grpc_tools.protoc --proto_path=./edgeagent --python_out=. --grpc_python_out=. edgeagent/edge-agent.proto
 RUN apt update -y
@@ -103,6 +117,13 @@ RUN apt update -y
 # a libcrypto.so.1.1 soname; nothing in this image depends on 1.1 anymore.)
 RUN apt update -y
 RUN apt install libexif12 libcurl4 libarchive13 gstreamer1.0-tools gstreamer1.0-libav ffmpeg -y
+# llama.cpp video input runs ffmpeg and ffprobe: stop the build if either is
+# missing.
+RUN if [ "$LLAMACPP_ENABLE" = "1" ]; then \
+        command -v ffmpeg >/dev/null || { echo "ERROR: ffmpeg is not on PATH; llama.cpp video input runs it" >&2; exit 1; }; \
+        command -v ffprobe >/dev/null || { echo "ERROR: ffprobe is not on PATH; llama.cpp video input runs it" >&2; exit 1; }; \
+        echo "llama.cpp video input: ffmpeg and ffprobe found"; \
+    fi
 
 RUN find / -name "libpython3.11.so.1.0" -print
 
