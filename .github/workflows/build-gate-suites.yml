@@ -1,0 +1,100 @@
+# Run the LocalServer build gate's test suites that need no built image, and
+# the station setup suites.
+#
+# build-custom.sh runs its backend tests and security audit gate inside the
+# flask-app image it has just built, so a change that breaks the gate shows up
+# only in the next LocalServer build. PR #191 did that: it changed a Portal file
+# whose sha256 the IAM preservation baseline pins, and every check passed. This
+# job runs the gate steps that need only Python, under Python 3.11 (the gate's
+# interpreter on every target but JP6), then the station setup suites.
+#
+# Left to the build because they need the image's packages: the backend unit
+# tests, the stream camera components gate, test_bug_condition_exploration.py
+# and the two preservation files ignored below. To run a step locally, run its
+# command from the repository root.
+name: Build gate suites
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Run the suites that need no image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      # pytest and Hypothesis are unpinned, as the gate installs them. The CSI
+      # suite reads the recipes with PyYAML, which the image ships.
+      - name: Install pytest, Hypothesis, PyYAML and bats
+        run: |
+          python -m pip install --quiet pytest hypothesis pyyaml
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends bats
+
+      - name: Interpreter-version audit
+        run: python test/python_version_audit.py
+
+      - name: Security pattern audits
+        run: |
+          python test/backend-test/security/repo_audit.py
+          python test/backend-test/security/secrets_audit.py
+          python test/backend-test/security/iam_audit.py
+          python test/backend-test/security/s3_squat_audit.py
+          python test/backend-test/security/docker_base_image_audit.py
+          python test/backend-test/security/dependency_audit.py
+
+      # --noconftest: test/backend-test/conftest.py needs the backend's
+      # packages, and these files use none of its fixtures. The tests that
+      # need PyJWT skip, as they do in a JP5 build.
+      - name: Security fix-checking suites
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -v \
+            test/backend-test/security/test_secrets_bug_condition_exploration.py \
+            test/backend-test/security/test_iam_bug_condition_exploration.py \
+            test/backend-test/security/test_s3_squat_bug_condition_exploration.py \
+            test/backend-test/security/test_s3_squat_gate_negative_fixture.py \
+            test/backend-test/security/test_docker_base_image_bug_condition_exploration.py \
+            test/backend-test/security/test_docker_audit_gate_negative_fixture.py \
+            test/backend-test/security/test_dependency_bug_condition_exploration.py \
+            test/backend-test/security/test_dependency_audit_gate_negative_fixture.py
+
+      # Holds the pre-build guard suite of .kiro/steering/builds.md and the IAM
+      # out-of-scope guard. The ignored files import numpy, dill and fastapi.
+      # test_preservation_model_converter.py and test_preservation_secrets_jwt.py
+      # skip themselves without torch and PyJWT.
+      - name: Security preservation suite
+        run: |
+          python -m pytest test/backend-test/security/preservation \
+            -p no:cacheprovider --noconftest -v \
+            --ignore=test/backend-test/security/preservation/test_preservation_deserialization_roundtrip.py \
+            --ignore=test/backend-test/security/preservation/test_preservation_snapshotter.py
+
+      # setup_station.sh's CSI camera opt-in (with the host scripts it gates)
+      # and camera shadow sync suites.
+      - name: Station setup suites (pytest)
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -v \
+            test/backend-test/csi_nvargus_optional \
+            test/backend-test/camera_shadow_sync
+
+      # The Quick Setup scripts' suites, by directory, and the bundle that
+      # ships them.
+      - name: Station setup suites (bats)
+        run: |
+          bats station_install/quick_setup/tests \
+            edge-cv-portal/infrastructure/scripts/tests/build-quick-setup-bundle.bats
