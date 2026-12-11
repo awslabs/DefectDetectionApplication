@@ -1,12 +1,13 @@
-# Run the LocalServer build gate's test suites that need no built image, and
-# the station setup suites.
+# Run the LocalServer build gate's test suites that need no built image, the
+# station setup suites and the llama.cpp runtime suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
 # only in the next LocalServer build. PR #191 did that: it changed a Portal file
 # whose sha256 the IAM preservation baseline pins, and every check passed. This
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
-# interpreter on every target but JP6), then the station setup suites.
+# interpreter on every target but JP6), then the station setup suites and the
+# llama.cpp runtime suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -134,3 +135,16 @@ jobs:
         run: |
           bats station_install/quick_setup/tests \
             edge-cv-portal/infrastructure/scripts/tests/build-quick-setup-bundle.bats
+
+      # The tests in test/backend-test/llamacpp_runtime, by directory: so far
+      # the convention and script tests of the llama.cpp engine layer in the
+      # amd64Nvidia image, which no build runs. PYTHONPATH is the gate's
+      # src/backend plus test/backend-test, so that a test can import the
+      # helper modules in test/backend-test without the conftest.
+      - name: llama.cpp runtime suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend:test/backend-test
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -v \
+            test/backend-test/llamacpp_runtime
