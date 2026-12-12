@@ -121,6 +121,17 @@
         "8001",
         "8002"
       ],
+      "healthcheck": {
+        "interval": "15s",
+        "retries": 4,
+        "start_period": "300s",
+        "test": [
+          "CMD",
+          "python3",
+          "/healthcheck.py"
+        ],
+        "timeout": "10s"
+      },
       "image": "flask-app",
       "logging": {
         "driver": "json-file",
@@ -134,7 +145,8 @@
       "profiles": [
         "generic_nvidia"
       ],
-      "restart": "unless-stopped",
+      "restart": "always",
+      "stop_grace_period": "120s",
       "volumes": [
         "/aws_dda:/aws_dda",
         "/tmp:/tmp",

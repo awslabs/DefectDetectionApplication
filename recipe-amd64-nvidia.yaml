@@ -97,24 +97,48 @@ Manifests:
         RequiresPrivilege: true
         Script: |
           docker images --quiet --filter=dangling=true | xargs --no-run-if-empty docker rmi -f || true; docker load -i {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/flask-app.tar && docker load -i {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/react-webapp.tar
-      Run:
+      # Health-gated lifecycle, as in recipe-amd64.yaml (edge-deploy-reliability,
+      # Defects B and E): Startup replaces the attached Run. `up -d --wait` exits
+      # 0 only when every started service passes its compose healthcheck. Unlike
+      # recipe-amd64.yaml, a failed up ends Startup (`|| exit 1`): verify-fresh
+      # passes fresh containers whatever their health, so without it a backend
+      # that never became healthy would still be reported RUNNING. STARTUP_EPOCH
+      # is recorded first; --force-recreate never adopts a previous incarnation's
+      # container; verify-fresh (NOT best-effort) fails Startup if a project
+      # container's StartedAt predates this Startup. Timeout 900s: Greengrass's
+      # 120s Startup default is far below a cold device boot. The profile is the
+      # literal generic_nvidia: get_nvidia_libs_versions.sh writes
+      # DOCKER_PROFILE=generic on every x86 host.
+      Startup:
         RequiresPrivilege: true
+        Timeout: 900
         SetEnv:
           COMPONENT_WORK_PATH: "{work:path}"
           KERNEL_ROOT_PATH: "{kernel:rootPath}"
           INFERENCE_COMPONENT_DECOMPRESED_PATH: "{aws.edgeml.dda.InferenceApp:artifacts:decompressedPath}"
           LOCAL_SERVER_COMPONENT_DECOMPRESSED_PATH: "{artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64"
         Script: |
+          STARTUP_EPOCH=$(date +%s)
           bash {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/host_scripts/setup_dda_users.sh ;
           bash {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/host_scripts/get_nvidia_libs_versions.sh;
           bash {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/host_scripts/setup_paths.sh;
           bash {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/host_scripts/configure_usb.sh;
           export $(grep -v '^#' /tmp/.dda.env | xargs) ;
-          docker compose --profile generic_nvidia -f {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/docker-compose.yaml up --no-build ;
+          docker compose --profile generic_nvidia -f {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/docker-compose.yaml up -d --no-build --force-recreate --wait --wait-timeout 600 || exit 1
+          bash {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/host_scripts/compose_lifecycle.sh verify-fresh $STARTUP_EPOCH -- --profile generic_nvidia -f {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/docker-compose.yaml
+      # Shutdown exports /tmp/.dda.env as Startup does (Greengrass gives Shutdown
+      # a fresh environment). Synchronous teardown (Defect E): after the down,
+      # wait-empty blocks (bounded, best-effort) until the project reports zero
+      # containers, so Shutdown does not return while a slow-dying backend still
+      # exists. Timeout 300s: the 15s default would truncate the wait; 300 covers
+      # the 120s stop grace plus the dying window and sits above the 240s bound.
       Shutdown:
         RequiresPrivilege: true
+        Timeout: 300
         Script: |
+          export $(grep -v '^#' /tmp/.dda.env | xargs) || true
           docker compose --profile generic_nvidia -f {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/docker-compose.yaml down
+          bash {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/host_scripts/compose_lifecycle.sh wait-empty 240 -- --profile generic_nvidia -f {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64/custom-build/aws.edgeml.dda.LocalServer.amd64Nvidia/docker-compose.yaml || true
     Artifacts:
       - URI: s3://BUCKET_NAME/COMPONENT_NAME/COMPONENT_VERSION/aws.edgeml.dda.LocalServer.amd64Nvidia-x86_64.zip
         Unarchive: ZIP
