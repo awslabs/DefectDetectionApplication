@@ -52,7 +52,7 @@ Three places were possible.
 - *An upload route.* The producer would need no access to the file system. It adds request bodies of 30 MB to the API, a machine credential for the producer, size limits and a second place where footage enters the device.
 - *LocalServer copies from the producer's folder.* See 1.1.
 
-**Chosen: the file drop.** `src/host_scripts/setup_dda_users.sh:160-165` sets every directory directly under `/aws_dda` to `dda_admin_user:dda_admin_group` with mode 770 at each component start, recursively, so the group is the access rule for the Clip_Root whether this design wants it or not. The device's default user is in that group. A producer in a container is started with the group's id as a supplementary group. LocalServer, which is root, creates the Clip_Root, because `/aws_dda` itself is writable only by root and `dda_system_group`.
+**Chosen: the file drop.** `src/host_scripts/setup_dda_users.sh:160-165` sets every directory directly under `/aws_dda` to `dda_admin_user:dda_admin_group` with mode 770 at each component start, recursively, so the group is the access rule for the Clip_Root whether this design wants it or not. The device's default user is in that group. A producer in a container is started with the group's id as a supplementary group. LocalServer, which is root, creates the Clip_Root, because `/aws_dda` itself is writable only by root, `dda_system_user` and `dda_system_group`.
 
 What a writer can do is therefore part of the threat model: a process with that group can put any file, link or directory into the folder. Sections 4.1 and 4.2 treat everything in the folder as untrusted input to a process that runs as root.
 
