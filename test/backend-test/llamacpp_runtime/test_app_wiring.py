@@ -20,15 +20,18 @@ Greengrass. So every test takes what it tests out of the file's source.
   that decides something is run or evaluated, as it stands in the file,
   with every combination of its inputs: the probe call and the error line
   of an image that has both engines, the two conditions of the
-  text-generation router, the start of the runtime and the health gate in
-  ``__main__``, the feature the MCP supervisor gets, and the exit path.
+  text-generation router, the router of the device reasoning setting, the
+  start of the runtime and the health gate in ``__main__``, the feature
+  the MCP supervisor gets, and the exit path.
 * ``start_llamacpp_runtime`` is the real function, compiled out of the file
   and bound to a namespace in which a test sets ``LLAMACPP_AVAILABLE``, as
   ``test/backend-test/vllm_model_reload/
   test_preservation_vllm_model_reload.py`` does for the vLLM function. The
-  manager and the Control_Server are the real classes, the server without
-  its listener. The two modules that do not import on a host without the
-  backend's packages, ``endpoints.text_generation`` and
+  reasoning setting, the manager and the Control_Server are the real
+  classes, the setting without its database and the server without its
+  listener. The modules that do not import on a host without the backend's
+  packages, ``endpoints.text_generation``,
+  ``endpoints.text_generation_settings`` and
   ``utils.feature_configs_utils``, are stand-ins.
 
 No test depends on whether this host has the ``vllm`` wheel or the engine
@@ -37,7 +40,7 @@ binary.
 Runs under ``--noconftest`` and needs pytest, FastAPI, uvicorn, Requests
 and httpx.
 
-**Validates: Requirements 3.1, 3.2, 3.8, 3.9, 3.10, 15.2**
+**Validates: Requirements 3.1, 3.2, 3.8, 3.9, 3.10, 4.16, 4.18, 15.2**
 
 Run (finite, non-watch):
     PYTHONPATH=src/backend:test/backend-test python3 -m pytest \
@@ -60,6 +63,7 @@ import utils
 from llamacpp_runtime import constants
 from llamacpp_runtime import control_server as control_server_module
 from llamacpp_runtime import manager as manager_module
+from llamacpp_runtime import reasoning_setting as reasoning_setting_module
 from utils import text_generation_engines
 
 APP_PATH = (Path(text_generation_engines.__file__).resolve().parent.parent
@@ -76,6 +80,8 @@ FAILED_LINE = "[LLAMACPP RUNTIME STARTUP FAILED]"
 
 ROUTER_IMPORT = "from endpoints import text_generation"
 ROUTER_REGISTRATION = "app.include_router(text_generation.router)"
+SETTINGS_IMPORT = "from endpoints import text_generation_settings"
+SETTINGS_REGISTRATION = "app.include_router(text_generation_settings.router)"
 
 #: Every pair of answers a condition on the two flags can be given.
 FLAG_PAIRS = [(vllm, llamacpp)
@@ -263,6 +269,50 @@ def test_no_other_statement_imports_the_router_module():
 
 
 # ---------------------------------------------------------------------------
+# The router of the device reasoning setting
+# ---------------------------------------------------------------------------
+
+
+def test_the_settings_router_stands_under_the_llamacpp_flag_alone():
+    [condition] = conditions_of(SETTINGS_IMPORT)
+
+    assert [ast.unparse(node) for node in condition.body] == [
+        SETTINGS_IMPORT, SETTINGS_REGISTRATION]
+    assert condition.orelse == []
+    for vllm, llamacpp in FLAG_PAIRS:
+        assert value_of(condition.test, VLLM_AVAILABLE=vllm,
+                        LLAMACPP_AVAILABLE=llamacpp) is llamacpp
+    assert occurrences(SETTINGS_IMPORT) == 1
+    assert occurrences(SETTINGS_REGISTRATION) == 1
+    # Beside the text-generation router.
+    [text_generation_router] = conditions_of(ROUTER_REGISTRATION)
+    assert (TREE.body.index(condition)
+            == TREE.body.index(text_generation_router) + 1)
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_the_settings_router_is_registered_exactly_with_the_engine(available):
+    [condition] = conditions_of(SETTINGS_IMPORT)
+    settings_module = types.SimpleNamespace(router=object())
+    imports, registered = [], []
+
+    def import_module(name, globals=None, locals=None, fromlist=(), level=0):
+        imports.append((name, tuple(fromlist)))
+        return types.SimpleNamespace(text_generation_settings=settings_module)
+
+    run([condition], {
+        "__builtins__": dict(vars(builtins), __import__=import_module),
+        "LLAMACPP_AVAILABLE": available,
+        "app": types.SimpleNamespace(include_router=registered.append),
+    })
+
+    # Without the engine the module is not even imported.
+    assert imports == (
+        [("endpoints", ("text_generation_settings",))] if available else [])
+    assert registered == ([settings_module.router] if available else [])
+
+
+# ---------------------------------------------------------------------------
 # __main__: the start, the health gate and the MCP feature
 # ---------------------------------------------------------------------------
 
@@ -402,19 +452,37 @@ class Wiring:
     """What ``start_llamacpp_runtime`` reaches, with every step recorded in
     ``events`` in order, and the function itself.
 
-    The manager and the Control_Server are the real classes, each with
-    its construction recorded; the server's ``start`` binds no port and
-    raises ``start_error`` when a test sets one. ``imports`` holds the name
-    of every module an ``import`` statement of the function asked for.
+    The setting, the manager and the Control_Server are the real classes,
+    each with its construction recorded. The setting reads no database:
+    its ``ensure_loaded`` returns ``setting_read``. The server's ``start``
+    binds no port and raises ``start_error`` when a test sets one.
+    ``imports`` holds the name of every module an ``import`` statement of
+    the function asked for.
     """
 
     def __init__(self, monkeypatch):
         self.events = []
         self.imports = []
+        self.settings = []
         self.managers = []
         self.servers = []
+        self.setting_read = True
         self.start_error = None
         wiring = self
+
+        class Setting(reasoning_setting_module.ReasoningEffortSetting):
+            def __init__(self, *args, **kwargs):
+                wiring.events.append("setting created")
+                self.arguments = (args, kwargs)
+                super().__init__(*args, **kwargs)
+                wiring.settings.append(self)
+
+            def ensure_loaded(self):
+                wiring.events.append("setting read")
+                return wiring.setting_read
+
+        monkeypatch.setattr(
+            reasoning_setting_module, "ReasoningEffortSetting", Setting)
 
         class Manager(manager_module.LlamaCppRuntimeManager):
             def __init__(self, *args, **kwargs):
@@ -437,12 +505,15 @@ class Wiring:
         monkeypatch.setattr(manager_module, "LlamaCppRuntimeManager", Manager)
         monkeypatch.setattr(control_server_module, "ControlServer", Server)
 
-        # The two hooks. The modules that hold them need the backend's
-        # packages, so each is a stand-in: one reached as a name of app.py,
+        # The hooks. The modules that hold them need the backend's
+        # packages, so each is a stand-in: two reached as names of app.py,
         # one imported by the function.
         self.text_generation = types.SimpleNamespace(
             set_runtime=lambda runtime: self.events.append(
                 ("text_generation.set_runtime", runtime)))
+        self.text_generation_settings = types.SimpleNamespace(
+            set_reasoning_setting=lambda setting: self.events.append(
+                ("text_generation_settings.set_reasoning_setting", setting)))
         feature_configs_utils = types.ModuleType("utils.feature_configs_utils")
         feature_configs_utils.set_vllm_manager = (
             lambda manager: self.events.append(
@@ -469,6 +540,7 @@ class Wiring:
             "logger": self.logger,
             "traceback": traceback,
             "text_generation": self.text_generation,
+            "text_generation_settings": self.text_generation_settings,
         }
         run([module_function("start_llamacpp_runtime")], namespace)
         return namespace["start_llamacpp_runtime"]
@@ -527,23 +599,31 @@ def test_with_the_engine_it_installs_the_manager_and_returns_the_server(
 
     server = start()
 
+    [setting] = wiring.settings
     [manager] = wiring.managers
     assert wiring.servers == [server]
     assert server.manager is manager
+    # The setting is read once, before anything is served, and installed
+    # in its router once the manager is installed.
     assert wiring.events == [
+        "setting created",
+        "setting read",
         "manager created",
         "server started",
         ("text_generation.set_runtime", manager),
         ("feature_configs_utils.set_vllm_manager", manager),
+        ("text_generation_settings.set_reasoning_setting", setting),
         ("log", "INFO", STARTED_LINE),
     ]
     # The package is imported inside the function.
     assert sorted(wiring.imports) == [
         "llamacpp_runtime.control_server", "llamacpp_runtime.manager",
-        "utils"]
-    # The manager has its production defaults, and the server the port and
-    # the address the health gate probes.
-    assert manager.arguments == ((), {})
+        "llamacpp_runtime.reasoning_setting", "utils"]
+    # The setting and the manager have their production defaults, the
+    # manager has the setting, and the server has the port and the address
+    # the health gate probes.
+    assert setting.arguments == ((), {})
+    assert manager.arguments == ((), {"reasoning_setting": setting})
     assert server.arguments == ((manager,), {})
     assert (server.host, server.port) == (
         "127.0.0.1", constants.LLAMACPP_RUNTIME_PORT)
@@ -551,9 +631,26 @@ def test_with_the_engine_it_installs_the_manager_and_returns_the_server(
     assert set(threading.enumerate()) == threads
 
 
+def test_a_setting_that_cannot_be_read_does_not_stop_the_start(wiring):
+    wiring.setting_read = False
+    start = wiring.function(available=True)
+
+    server = start()
+
+    # The level stays the default until the load worker or a settings route
+    # reads the row. The setting is installed all the same.
+    [setting] = wiring.settings
+    assert wiring.servers == [server]
+    assert wiring.events.count("setting read") == 1
+    assert wiring.events[-2:] == [
+        ("text_generation_settings.set_reasoning_setting", setting),
+        ("log", "INFO", STARTED_LINE)]
+
+
 @pytest.mark.parametrize("module", [
     "llamacpp_runtime.control_server",
     "llamacpp_runtime.manager",
+    "llamacpp_runtime.reasoning_setting",
     "utils.feature_configs_utils",
 ])
 def test_an_import_that_raises_is_contained(wiring, monkeypatch, module):
@@ -575,9 +672,12 @@ def test_a_control_server_that_cannot_start_is_contained(wiring):
 
     assert start() is None
 
-    # No runtime is installed, so the text-generation routes answer 503.
+    # No runtime and no setting are installed, so the text-generation
+    # routes and the settings routes answer 503.
     assert_contained(wiring, str(wiring.start_error))
-    assert wiring.steps() == ["manager created", "server started"]
+    assert wiring.steps() == [
+        "setting created", "setting read", "manager created",
+        "server started"]
 
 
 def test_a_manager_that_cannot_be_created_is_contained(wiring, monkeypatch):
@@ -590,4 +690,18 @@ def test_a_manager_that_cannot_be_created_is_contained(wiring, monkeypatch):
     assert start() is None
 
     assert_contained(wiring, "OSError: no such directory")
+    assert wiring.steps() == ["setting created", "setting read"]
+
+
+def test_a_setting_that_raises_is_contained(wiring, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise RuntimeError("no configuration database")
+
+    monkeypatch.setattr(
+        reasoning_setting_module, "ReasoningEffortSetting", refuse)
+    start = wiring.function(available=True)
+
+    assert start() is None
+
+    assert_contained(wiring, "RuntimeError: no configuration database")
     assert wiring.steps() == []

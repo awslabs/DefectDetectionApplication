@@ -755,6 +755,91 @@ def test_a_failed_load_leaves_every_other_model_as_it_is(runtime):
 
 
 # ---------------------------------------------------------------------------
+# The device reasoning setting before a load
+# ---------------------------------------------------------------------------
+
+
+class SettingDouble:
+    """Stands in for the device's reasoning setting. ``ensure_loaded``
+    reads the stored level ``low``, unless ``readable`` is false or the
+    level has been read, or raises ``error``. Each call is recorded with
+    the thread that made it and what ``observe`` returned then."""
+
+    def __init__(self, readable=True, error=None, observe=lambda: None):
+        self.readable, self.error, self.observe = readable, error, observe
+        self.loaded = False
+        self.calls = []
+
+    def ensure_loaded(self):
+        self.calls.append((threading.current_thread().name, self.observe()))
+        if self.error is not None:
+            raise self.error
+        self.loaded = self.loaded or self.readable
+        return self.loaded
+
+    def current(self):
+        return "low" if self.loaded else "high"
+
+
+def template_arguments_of_a_request(runtime, model_name):
+    asyncio.run(runtime.manager.generate(model_name, "What is 2 plus 2?"))
+    [request] = runtime.engine(model_name).requests_to("/v1/chat/completions")
+    return request.json()["chat_template_kwargs"]
+
+
+def test_the_load_worker_reads_the_reasoning_setting_before_each_load(
+        tmp_path):
+    # The stored level could not be read when the backend started.
+    setting = SettingDouble(readable=False)
+    runtime = RuntimeHarness(tmp_path, reasoning_setting=setting)
+    setting.observe = lambda: runtime.manager.list_models()
+    try:
+        for name in (MODEL, OTHER):
+            runtime.stage(name)
+        runtime.manager.request_load(MODEL)
+        assert runtime.wait_for_state(MODEL, "READY")
+        assert template_arguments_of_a_request(runtime, MODEL) == {
+            "enable_thinking": True, "reasoning_effort": "high"}
+
+        setting.readable = True
+        runtime.manager.request_load(OTHER)
+        assert runtime.wait_for_state(OTHER, "READY")
+        assert template_arguments_of_a_request(runtime, OTHER) == {
+            "enable_thinking": True, "reasoning_effort": "low"}
+    finally:
+        runtime.close()
+
+    # Once for each load, on the worker's thread and never on the thread
+    # that asked for the load, and before the load's first step.
+    queued = ModelStatus(ModelState.LOADING, PROGRESS_QUEUED)
+    assert setting.calls == [
+        ("llamacpp-load", {MODEL: queued, OTHER: ModelStatus(
+            ModelState.STAGED)}),
+        ("llamacpp-load", {MODEL: ModelStatus(ModelState.READY),
+                           OTHER: queued}),
+    ]
+
+
+def test_a_reasoning_setting_that_cannot_be_read_never_fails_a_load(
+        tmp_path, caplog):
+    setting = SettingDouble(error=OSError("unable to open database file"))
+    runtime = RuntimeHarness(tmp_path, reasoning_setting=setting)
+    try:
+        runtime.stage(MODEL)
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            assert runtime.load(MODEL) == ModelStatus(ModelState.READY)
+        assert template_arguments_of_a_request(runtime, MODEL) == {
+            "enable_thinking": True, "reasoning_effort": "high"}
+    finally:
+        runtime.close()
+
+    assert len(setting.calls) == 1
+    assert messages(caplog, logging.WARNING) == [
+        "llama.cpp runtime: the device reasoning setting could not be read "
+        "before a load"]
+
+
+# ---------------------------------------------------------------------------
 # An engine that exits
 # ---------------------------------------------------------------------------
 

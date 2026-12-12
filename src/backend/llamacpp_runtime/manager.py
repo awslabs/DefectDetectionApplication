@@ -279,7 +279,11 @@ class LlamaCppRuntimeManager:
 
     ``reasoning_setting`` is any object with ``current()``, which returns
     the reasoning effort level of a request that names none. Without one
-    such a request uses ``DEFAULT_REASONING_EFFORT``.
+    such a request uses ``DEFAULT_REASONING_EFFORT``. When the object has
+    ``ensure_loaded()``, as the device's
+    :class:`~llamacpp_runtime.reasoning_setting.ReasoningEffortSetting`
+    has, the load worker calls it before each load, so a stored level that
+    could not be read when the backend started is read then.
 
     Injectable for tests, each with its default in production:
     ``model_dir`` and ``weights_dir`` (the directories of
@@ -640,6 +644,7 @@ class LlamaCppRuntimeManager:
     def _load(self, entry: _Model) -> None:
         """The steps of one load. A failed step sets the model ``FAILED``
         with the step's category; a cancelled load changes nothing."""
+        self._read_reasoning_setting()
         category = WEIGHTS_UNAVAILABLE
         try:
             self._begin_step(entry, PROGRESS_WEIGHTS)
@@ -688,6 +693,24 @@ class LlamaCppRuntimeManager:
             # It exited before the model was READY, when its exit report
             # found nothing to change.
             self._engine_exited(process)
+
+    def _read_reasoning_setting(self) -> None:
+        """Before a load, here on the worker thread: let the device's
+        reasoning setting read its stored row while that has not been
+        read, which is the case after a read that failed when the backend
+        started. A setting that has been read does nothing then, and an
+        object without ``ensure_loaded`` is not asked. A read that fails
+        again leaves the default level in effect and never fails the
+        load."""
+        ensure_loaded = getattr(self._reasoning_setting, "ensure_loaded", None)
+        if not callable(ensure_loaded):
+            return
+        try:
+            ensure_loaded()
+        except Exception:  # noqa: BLE001 - the load goes on
+            logger.warning(
+                "llama.cpp runtime: the device reasoning setting could not "
+                "be read before a load", exc_info=True)
 
     def _current(self, entry: _Model) -> bool:
         """Whether ``entry`` is still the model's entry and its load was

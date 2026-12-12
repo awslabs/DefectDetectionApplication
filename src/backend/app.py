@@ -218,6 +218,13 @@ app.include_router(health.router)
 # engine registers it too (llamacpp-engine-support, Requirement 3.1).
 if VLLM_AVAILABLE or LLAMACPP_AVAILABLE:
     app.include_router(text_generation.router)
+# Reasoning_Settings_API (llamacpp-engine-support, Requirements 4.18, 4.19):
+# the two routes of the device reasoning setting, only where llama.cpp is the
+# image's text-generation engine. Every other image keeps its router set and
+# answers 404 on these paths.
+if LLAMACPP_AVAILABLE:
+    from endpoints import text_generation_settings
+    app.include_router(text_generation_settings.router)
 
 # Quality Station HMI static bundle (quality-station-hmi, Requirement 6.7):
 # serve the pre-built HMI single-page app same-origin with the API it
@@ -383,23 +390,32 @@ def start_llamacpp_runtime():
     binary and no vllm wheel (llamacpp-engine-support, Requirements 3.1,
     3.2): the LlamaCppRuntimeManager plus its loopback Control_Server, then
     install the manager into the Text_Generation_API router and the
-    feature-config status merge, the two hooks the vLLM runtime uses. On
-    every other image this returns at once and imports nothing. Failures are
-    contained: the vision stack and every existing router start exactly as
-    before, and the text-generation routes answer 503 (Requirement 3.9).
+    feature-config status merge, the two hooks the vLLM runtime uses. The
+    manager gets the device reasoning setting, which reads its stored level
+    here and is installed into the Reasoning_Settings_API router once the
+    manager is (Requirements 4.16, 4.18). On every other image this returns
+    at once and imports nothing. Failures are contained: the vision stack
+    and every existing router start exactly as before, and the
+    text-generation and settings routes answer 503 (Requirement 3.9).
     """
     if not LLAMACPP_AVAILABLE:
         return None
     try:
         from llamacpp_runtime.control_server import ControlServer
         from llamacpp_runtime.manager import LlamaCppRuntimeManager
+        from llamacpp_runtime.reasoning_setting import ReasoningEffortSetting
         from utils import feature_configs_utils
 
-        manager = LlamaCppRuntimeManager()
+        # A read that fails here leaves the default level in effect; the
+        # load worker and the settings routes read the row again.
+        reasoning_setting = ReasoningEffortSetting()
+        reasoning_setting.ensure_loaded()
+        manager = LlamaCppRuntimeManager(reasoning_setting=reasoning_setting)
         llamacpp_server = ControlServer(manager)
         llamacpp_server.start()
         text_generation.set_runtime(manager)
         feature_configs_utils.set_vllm_manager(manager)
+        text_generation_settings.set_reasoning_setting(reasoning_setting)
         logger.info("llama.cpp runtime manager started.")
         return llamacpp_server
     except Exception:
