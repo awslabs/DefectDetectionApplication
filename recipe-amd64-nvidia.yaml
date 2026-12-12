@@ -42,6 +42,9 @@ ComponentConfiguration:
     # discards a workflow's trigger firings; WorkflowNodeOverrides {"<workflow id>"|"*": {"<nodeId>": {"<parameter>": value}}} overrides allow-listed node parameters per run.
     WorkflowNodeOverrides: {}
     WorkflowDisabled: {}
+    # GPUs a llama.cpp text-generation model may use: comma-separated GPU UUIDs as `nvidia-smi -L` prints them; empty means every GPU.
+    # Read at each model load (merge a configuration revision; never reference it from Lifecycle/SetEnv).
+    TextGenerationGpus: ""
     accessControl:
       aws.greengrass.ShadowManager:
         'aws.edgeml.dda.LocalServer.amd64Nvidia:shadow:1':
