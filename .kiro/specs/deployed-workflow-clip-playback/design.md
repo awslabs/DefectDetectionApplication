@@ -1,6 +1,6 @@
 # Design Document: Clip playback for deployed workflows on the device
 
-*Design revision 1 (2026-12-12). Code read at `origin/main` `f076f56d`. The evidence of section 16 is in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/early-tests/`.*
+*Design revision 2 (2026-12-12): Part A as it was built. Section 18 lists what changed against revision 1 while building, each with its reason. Code read at `origin/main` `f076f56d`. The evidence of section 16 is in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, under `early-tests/` and `proofs/`.*
 
 ## Overview
 
@@ -123,7 +123,7 @@ A fixed ceiling of 2,000 published clips per workflow comes on top. It is not a 
 - *A player in a modal.* It hides the list while a clip plays.
 - *A `video` element per row.* Each opens a connection to the device to read its metadata.
 
-One element means one stream from the device per page. The browser's controls give seeking, full screen and playback speed. The clip starts muted, which autoplay policies require for clips that have sound.
+One element means one stream from the device per page. The browser's controls give seeking, full screen and playback speed. The clip starts muted, which autoplay policies require for clips that have sound. Because the player opens above the table in which the clip was chosen, the page moves so that the picture is in view (5.3).
 
 **Download.** The link uses `download=true`, which makes the route answer `Content-Disposition: attachment`. The `download` attribute of a link does nothing here, because the API is another origin than the UI. Tested: Chromium and Firefox save the file with its name and the record's hash through the header, and navigate to the clip with the attribute alone.
 
@@ -245,6 +245,7 @@ RECORD_SCHEMA = "dda.clip.v1"
 MEDIA_SUFFIX, RECORD_SUFFIX = ".mp4", ".json"
 MAX_RECORD_BYTES = 8192
 MAX_CLIPS_PER_WORKFLOW = 2000
+MAX_TIMESTAMP_MS = 9_999_999_999_999
 
 def is_clip_id(value) -> bool
 def is_folder_name(value) -> bool
@@ -281,6 +282,8 @@ def set_store(store: Optional[ClipStore]) -> None      # tests
 - A whole number is an `int` that is not a `bool`. A number is an `int` or a finite `float` that is not a `bool`.
 - `registrationId`, when present, starts with the workflow id and a colon.
 - A control character is any of U+0000 to U+001F and U+007F, in any string that is kept.
+- `endTs` is at most `MAX_TIMESTAMP_MS`, which has 13 digits: the width of a time in the Portal's index keys, and within what a browser's `Date` can show. A larger value is `times`.
+- A kept string with an unpaired surrogate is `not_utf8`. `json.loads` accepts `"\ud800"`, and the list route could not write such a string as UTF-8, so it would answer 500.
 
 **Opening without following a link.** Every access goes through directory descriptors:
 
@@ -293,11 +296,18 @@ A link at any of the three steps makes `open` fail, and the entry counts as abse
 **`view(workflow_id)`** is what the list route and the retention pass share. It returns `None` when the id has no folder or the folder cannot be opened as a directory. Otherwise:
 
 1. One `os.scandir(folder_fd)`, with `entry.stat(follow_symlinks=False)` for each entry.
-2. For each name `<id>.json` whose `<id>` is a clip id: the entry must be a regular file with one link and at most 8,192 bytes. The record is taken from the cache when the entry's `(st_ino, st_mtime_ns, st_size)` equals the cached key, and otherwise read (at most 8,193 bytes) and parsed.
+2. For each name `<id>.json` whose `<id>` is a clip id: the entry must be a regular file with one link and at most 8,192 bytes. The record is taken from the cache when the entry's `(st_ino, st_mtime_ns, st_size)` equals the cached key, and otherwise read (at most 8,193 bytes) and parsed. The reason codes for the record file itself are `record_not_regular`, `record_links`, `too_large`, which is decided from the file's size without a read, and `record_unreadable`.
 3. The media entry `<id>.mp4` of the same scan must be a regular file with one link and `st_size == record["file"]["bytes"]`. The reason codes here are `media_missing`, `media_not_regular`, `media_links` and `media_size`.
 4. A record that passes steps 2 and 3 gives a `Clip`. One that does not adds 1 to `skipped`, and its files become strays.
 5. Every other entry is a stray: names that begin with `.`, a media file without a record, any other name, links and subdirectories. `changed_at` is `max(st_mtime, st_ctime)`. The inode change time counts because a file that a tool moved into the folder keeps its old modification time, and it must not be taken for an abandoned file in the instant between the two renames of 3.2.
 6. `clips` is sorted by `(start_ts, clip_id)` descending. `bytes` is the sum of the sizes of everything seen, with a subdirectory walked through descriptors, to a depth of 16.
+
+**Two races that `view` tolerates.** Both come from reading a directory while it changes.
+
+- A clip is published during the scan. The scan can pass the place of the media before the media is renamed into it and still meet the record, which is renamed later. So when the scan did not show the media of a valid record, the media is looked up once by its name, without following a link, before the record counts as `media_missing`.
+- A record vanishes between the scan and its open, because a retention pass removed the clip. It is neither counted in `skipped` nor reported as a stray.
+
+**`root_view()`** reads the root once. A directory whose name can be a workflow id is a clip folder. Everything else directly under the root is a stray, also a directory whose name cannot be a workflow id.
 
 **The record cache** is a dictionary per workflow id, from clip id to `(key, record or None, reason, warned)`, replaced after each view by the entries that view saw, under one lock. File reads happen outside the lock. Its size is the number of record files in the folder, which the ceiling and the removal of strays bound. The WARNING of Requirement 2.3 is logged when an entry with a reason is first cached, so once per version of a file. The media checks of step 3 are not cached. Their WARNING is also logged once per version of the record.
 
@@ -305,7 +315,7 @@ A link at any of the three steps makes `open` fail, and the entry counts as abse
 
 **Removal.** `remove_clip` unlinks the record first, so the clip stops being published at once, and then the media, both relative to the folder descriptor. `remove_stray` unlinks a file or a link, and removes a directory with a small recursive function over descriptors, because `shutil.rmtree` takes `dir_fd` only from Python 3.11. Every function returns the bytes it freed and lets `OSError` reach the retention pass, which counts it.
 
-**`ensure_root`** does nothing when the root already opens as a directory. Otherwise it imports `utils.dda_user_management_utils` lazily and calls `create_dda_user_directory(CLIPS_ROOT)`, which creates the directory and sets `dda_admin_user:dda_admin_group` and mode 770. If that fails it falls back to `os.makedirs(CLIPS_ROOT, mode=0o770, exist_ok=True)`. This is the pattern of `src/backend/workflow_engine/pipeline_executor.py:1086-1091`. It returns whether the root can be opened as a directory without following a link.
+**`ensure_root`** does nothing when the root already opens as a directory. When no entry of that name exists, it creates the root with `os.mkdir(root, 0o770)`, which creates that one directory and never a parent: `/aws_dda` exists on a device, and on any other machine the feature stays inert and creates nothing. It then imports `utils.dda_user_management_utils` lazily and calls `create_dda_user_directory(root)`, which sets `dda_admin_user:dda_admin_group` and mode 770 on the directory. Where that fails, the directory stays as root made it, a WARNING says so, and the component's start script sets owner and mode at the next start. A path that exists as anything but a directory is left alone. A root that is not available is reported with one ERROR per store, however often the function is called. It returns whether the root can be opened as a directory without following a link.
 
 ### 4.2 `clips/media.py`: ranges and the response (R4, R5.6, R11.1)
 
@@ -314,6 +324,9 @@ MEDIA_TYPE = "video/mp4"
 CHUNK_BYTES = 262144
 MAX_ACTIVE_STREAMS = 16
 UNSATISFIABLE = object()
+CACHE_CONTROL = "private, no-store"
+RETRY_AFTER_S = 2
+BUSY_WARNING_INTERVAL_S = 60.0
 
 def parse_range(header: Optional[str], size: int)        # None | UNSATISFIABLE | (first, last)
 def media_response(workflow_id: str, clip_id: str, range_header: Optional[str],
@@ -322,7 +335,7 @@ def media_response(workflow_id: str, clip_id: str, range_header: Optional[str],
 def active_streams() -> int
 ```
 
-**`parse_range`** accepts exactly `bytes=<first>-<last>`, `bytes=<first>-` and `bytes=-<length>`, each number of 1 to 18 digits, with no space and no comma.
+**`parse_range`** accepts exactly `bytes=<first>-<last>`, `bytes=<first>-` and `bytes=-<length>`, each number of 1 to 18 digits, with no space and no comma. The whole header value must have that form (`fullmatch`, nothing stripped).
 
 | Header | Result |
 |---|---|
@@ -345,8 +358,11 @@ Statuses 416 and 503 are returned and not raised, because the application's hand
 **`_ClipStream`** is a subclass of `StreamingResponse`.
 
 - Its body is an async generator that calls `os.pread(fd, min(CHUNK_BYTES, remaining), offset)` through `anyio.to_thread.run_sync` and yields the piece. `pread` keeps no file position, and the read runs on a worker thread.
-- Its `__call__` wraps the parent's in `try` and `finally`, and the `finally` closes the descriptor and gives the slot back. A `weakref.finalize` on the response does the same if the response object is dropped without being called. The cleanup runs once.
-- If `pread` returns nothing before the range is complete, the file shrank, which the contract forbids. The generator logs a WARNING and ends, the server finds the body shorter than `Content-Length` and closes the connection.
+- The descriptor and the stream slot belong to a `_Lease`. Its `release` closes the descriptor and gives the slot back once, however often it is called, and its `read` holds a lock, so the descriptor is never closed, and its number reused, under a read.
+- Its `__call__` wraps the parent's in `try` and `finally`, and the `finally` releases the lease. A `weakref.finalize` on the response does the same if the response object is dropped without being called. The generator holds the lease and not the response, so the finalizer runs as soon as the last reference to the response goes.
+- If `pread` returns nothing before the range is complete, the file shrank, which the contract forbids. The generator logs a WARNING and ends, the server finds the body shorter than `Content-Length` and closes the connection. An `OSError` of a read ends the answer the same way.
+
+A store that raises is a 404 and an ERROR with the traceback, never a 500. A request that is refused for want of a slot is reported with one WARNING a minute at most.
 
 **Why 256 KiB and why 16.** Measured with the device API's middleware and the JetPack 6 image's versions on a development machine: with 256 KiB pieces one reader gets 124 MB/s, and 16 readers at once keep the largest event-loop delay at 24 ms and a stand-in for the engine at 91 % of its idle rate. The three sizes were compared in a run without the function middleware: one reader got 60, 156 and 351 MB/s with pieces of 64 KiB, 256 KiB and 1 MiB, and with 16 readers the largest event-loop delay was 12, 17 and 24 ms. 256 KiB takes most of the throughput for a small part of the delay. Sixteen is the load that was measured, and far above what one page with one player asks for.
 
@@ -362,6 +378,7 @@ MIN_RETENTION_BYTES, MAX_RETENTION_BYTES = 64 * 1024 ** 2, 1024 ** 4
 SWEEP_INTERVAL_S = 60.0
 FIRST_PASS_WAIT_S = 60.0
 STRAY_GRACE_S = 900.0
+THREAD_NAME = "clip-folder-retention"
 
 def retention_bytes_from(configuration) -> Tuple[int, Optional[str]]     # value, warning text or None
 
@@ -377,7 +394,7 @@ class ClipRetention:
     def stop(self) -> None
 ```
 
-**The setting.** `on_configuration` is a listener of the engine's configuration poller, which calls it with the raw component configuration after every good read. `retention_bytes_from` takes `configuration["workflowClips"]["retentionBytes"]`. It accepts an `int`, a `float` with a whole value, or a string of 1 to 13 digits, because the nucleus may hand a number back in either form, and requires 67,108,864 to 1,099,511,627,776. Anything absent gives the default without a message. Anything else gives the default with a WARNING that names the value, logged once per distinct value. The value is kept under a lock and read by the next pass.
+**The setting.** `on_configuration` is a listener of the engine's configuration poller, which calls it with the raw component configuration after every good read. `retention_bytes_from` takes `configuration["workflowClips"]["retentionBytes"]`. It accepts an `int`, a `float` with a whole value, or a string of 1 to 13 digits, because the nucleus may hand a number back in either form, and requires 67,108,864 to 1,099,511,627,776. Anything absent gives the default without a message. Anything else gives the default with a WARNING that names the value, logged once per distinct value. The value is kept under a lock and read by the next pass. A bound that differs from the one in force is logged with one INFO line.
 
 **One pass, `sweep_once`:**
 
@@ -386,7 +403,7 @@ class ClipRetention:
 3. Remove every stray, in the root and in the folders, whose `changed_at` is more than 900 s before now.
 4. In each folder with more than 2,000 clips, remove the oldest until 2,000 remain.
 5. Add up the bytes that are left. While the sum is above the limit and a clip is left, remove the clip with the lowest `(start_ts, clip_id)` over all folders.
-6. Remove every folder that is empty and unchanged for 900 s.
+6. Remove every folder that the pass found empty and unchanged for 900 s. A folder that this pass emptied has just changed, so it waits for a later pass.
 7. Keep the sum for `usage()`. If anything was removed, log one INFO line with the numbers of clips and strays and their bytes. If removals failed, log one ERROR line with their number and the first error.
 
 Each removal is in its own `try`. An `OSError` is counted and the pass goes on. The thread's loop catches everything else, logs it with the traceback and waits for the next interval.
@@ -407,19 +424,21 @@ CLIPS_LIMIT_MAX = CLIPS_LIMIT_DEFAULT = clip_store.MAX_CLIPS_PER_WORKFLOW
 def list_registration_clips(registration_id: str, limit: int = CLIPS_LIMIT_DEFAULT,
                             db: Session = Depends(get_db)) -> dict:
     registration = _get_registration_or_404(registration_id, db)
-    view = clip_store.get_store().view(registration.workflow_id)
+    view = _clip_folder_view(registration.workflow_id)
     clips = view.clips if view is not None else ()
-    bounded = max(CLIPS_LIMIT_MIN, min(limit, CLIPS_LIMIT_MAX))
+    bounded_limit = max(CLIPS_LIMIT_MIN, min(limit, CLIPS_LIMIT_MAX))
     return {
         "workflowId": registration.workflow_id,
         "total": len(clips),
-        "clips": [clip_to_dict(clip) for clip in clips[:bounded]],
+        "clips": [clip_to_dict(clip) for clip in clips[:bounded_limit]],
         "skipped": view.skipped if view is not None else 0,
-        "storage": runtime.clip_storage(),
+        "storage": _clip_storage(),
     }
 ```
 
 `clip_to_dict` returns the record without `schema` and `workflowId`, plus `publishedAt`. The route is a plain `def`, so it runs in the thread pool like its neighbours. `limit` is clamped as the executions route clamps its own (`api.py:270-272`).
+
+The two reads are contained, so that nothing in a clip folder and no fault of the housekeeping makes the route answer 500. `_clip_folder_view` is `clip_store.get_store().view(...)`, and gives `None`, so an empty list, with an ERROR and the traceback when the store raises. `_clip_storage` is `runtime.clip_storage()`, and gives `None` when that raises. The UI's type allows `storage: null`.
 
 **`src/backend/endpoints/download_file.py`**, after the node-image route:
 
@@ -430,15 +449,19 @@ def load_workflow_clip_media(registration_id: str, clip_id: str, request: Reques
                              db: Session = Depends(get_db)):
     validate_token_in_query_param(token)
     registration = db.get(WorkflowRegistration, registration_id)
+    workflow_id = registration.workflow_id if registration is not None else None
+    db.close()
     response = None
-    if registration is not None:
+    if workflow_id is not None:
         response = clip_media.media_response(
-            registration.workflow_id, clip_id,
+            workflow_id, clip_id,
             request.headers.get("range"), request.headers.get("if-range"), download=download)
     if response is None:
         raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="Clip not found")
     return response
 ```
+
+**The session is closed before the answer starts** (Requirement 4.12). The two framework generations end a `yield` dependency at different moments. Tested with 16 answers held open, with the session left to the framework: under FastAPI 0.109.2 none of them kept a connection of the database pool, and under FastAPI 0.162.5 each kept one until the answer ended. A browser holds a clip answer for as long as it plays or pauses the clip, and the pool has 5 connections and 10 more on demand. So under FastAPI 0.162.5 the list route, and every other route that reads the database, answered 500 after the pool's wait of 30 s. The route therefore reads the workflow id, closes the session, and only then builds the answer. `get_db` closes the session again when the dependency ends, which does nothing.
 
 The file gains three imports: `Request` from `fastapi`, `WorkflowRegistration` beside `WorkflowExecution`, and `from workflow_engine.clips import media as clip_media`. The token is checked first, as in the image routes, so a request without a valid credential reads neither the database nor a file. The three kinds of "not found" share one message. The route is registered for `GET` only, so another method gets 405 from the framework.
 
@@ -521,13 +544,20 @@ export function clipMatchesText(clip: WorkflowClip, text: string): boolean
 export const CLIPS_POLL_INTERVAL_MS = 10000;
 export const CLIPS_PAGE_SIZE = 10;
 export const clipsQueryKey = (registrationId: string) => ["listRegistrationClips", registrationId];
+export const CLIP_REMOVED_MESSAGE: string;
+export const CLIP_NOT_PLAYABLE_MESSAGE: string;
+export function ClipPlayer(props): JSX.Element
 export default function ClipsPanel({ registrationId }: { registrationId: string }): JSX.Element | null
 ```
+
+Test ids: `clips-section` on the section, `clip-player` and `clip-video` in the player, `clips-kind-filter` and `clips-faces-filter` on the two selects.
 
 **Two components in the file.**
 
 - `ClipsPanel` only runs the query: `useQuery({ queryKey, queryFn: async () => (await listRegistrationClips(registrationId)) ?? null, refetchInterval: CLIPS_POLL_INTERVAL_MS, retry: false })`. While there is no data it renders nothing. A failed request keeps the last data, which is react-query's behaviour, and renders nothing if there never was any. Polling stops while the page is in the background, which is react-query's default.
-- `ClipsSection`, which it renders once there is data, holds the state: the selected clip id, the kind filter, the faces filter, and the last selected clip. It reads the token with `useAuth()`. It renders nothing while the list is empty and no clip is selected.
+- `ClipsSection`, which it renders once there is data, holds the state: the selected clip, whether its `video` element reported an error, the kind filter and the faces filter. It renders nothing while the list is empty and no clip is selected.
+
+**The token** for the media address (Requirement 9.1) is the token of whichever sign-in is on. `useAuth()` gives the token of the token sign-in and `authEnabled`, which says whether that sign-in is on. While it is off, the token is the one of the local login's stored session, `loadStoredSession()?.token` of `components/auth/localSession.ts`, and there is none while no session is stored. The device API accepts either as the `token` query parameter (`authorize_credential`). Revision 1 passed the token only while `authEnabled` is true, as `RunResults.tsx` does. On a device with the local login on and the token sign-in off that leaves the address without a credential, and the media route answers 401.
 
 The split matters for the existing tests of the page. They mock the API module, and the test runner resets mocks before each test, so `listRegistrationClips` returns `undefined`, the query function turns that into `null`, and `ClipsSection`, the only component that needs the authentication context, is never mounted.
 
@@ -537,8 +567,8 @@ The split matters for the existing tests of the page. They mock the API module, 
 - **Description:** "Clips published for this workflow on this device. The device keeps up to *limit* of clips for all workflows and removes the oldest first (*used* in use). Faces shows what a clip's producer recorded. The pictures of this workflow's runs are not blurred." The part in brackets shows when `usedBytes` is known. When `total` is larger than the number of clips returned, a sentence gives both numbers.
 - **Player:** shown while a clip is selected (below).
 - **Table:** `variant="embedded"`, `trackBy="clipId"`, `selectionType="single"`. The selected item is the clip in the player, `onSelectionChange` and `onRowClick` set it. Items come from `filterClips` and then `useCollection` with `filtering.filteringFunction = clipMatchesText`, `pagination.pageSize = CLIPS_PAGE_SIZE` and a default sorting on Started, descending.
-- **Filter slot:** a `TextFilter`, a `Select` of kinds (Any kind, then `clipKinds`) and a `Select` of faces marks (Any, Blurred, Not blurred, Not stated).
-- **Empty states:** `EmptyTable` with "No clips match" when a filter leaves nothing.
+- **Filter slot:** a `TextFilter`, a `Select` of kinds (Any kind, then `clipKinds`) and a `Select` of faces marks (Any faces mark, Blurred, Not blurred, Not stated).
+- **Empty states:** `EmptyTable` with "No clips match" when a filter leaves nothing, and with "No clips" when the list is empty while a clip is open in the player.
 
 | Column | Cell | Sortable |
 |---|---|---|
@@ -550,22 +580,30 @@ The split matters for the existing tests of the page. They mock the API module, 
 | Faces | `StatusIndicator` from `facesIndicator` | no |
 | Version | `clipVersion` | no |
 | Size | `formatClipBytes(file.bytes)` | yes |
-| Actions | a `Link` Download to `registrationClipMediaUrl(..., { token, download: true })` | no |
+| Actions | a `Link` Download to `registrationClipMediaUrl(..., { token, download: true })`, in a `span` that stops the click, so that saving a clip does not choose its row | no |
+
+Faces and Size have a minimum width, 120 and 95 px, because a status indicator breaks inside a word in a narrower column. The other columns have none: with a minimum width on every column the table scrolled sideways in a window of 1440 px.
 
 **`ClipPlayer`** renders:
 
 ```tsx
-<video key={clip.clipId} controls autoPlay muted playsInline preload="metadata"
+<video key={clip.clipId} ref={videoRef} data-testid="clip-video"
+       controls muted playsInline preload="metadata" onLoadedMetadata={startClip}
        src={registrationClipMediaUrl(registrationId, clip.clipId, { token })}
-       aria-label={`Clip ${clipLabel(clip)}`} onError={() => setFailed(true)}
-       style={{ width: "100%", maxHeight: "70vh", background: "#000" }} />
+       aria-label={`Clip ${clipLabel(clip)}`} onError={onError}
+       style={{ display: "block", width: "100%", maxHeight: "70vh",
+                aspectRatio: pictureAspectRatio(clip), background: "#000",
+                scrollMarginTop: "96px", scrollMarginBottom: "16px" }} />
 ```
 
-- `key` makes React replace the element when another clip is chosen, so the old request is dropped. `token` is passed only while `authEnabled` is true, as `RunResults.tsx` does.
-- Under the video a `ColumnLayout` shows started, length, kind, faces, version, picture size with codec and frame rate, file size, flagged labels, the attributes as label and value, and the producer. Every string is a React text child.
-- Two buttons: Download, the link of the table, and Close, which clears the selection.
-- When `onError` fires, an `Alert` appears above the video: "This clip is no longer on the device. It was removed to keep the clip folder within its bound." when the clip id is not in the current list, and otherwise "This clip cannot be played in this browser. You can download it instead."
-- The section keeps the last selected clip object, so the player still has its details after a refresh no longer lists it.
+- `key` makes React replace the element when another clip is chosen, so the old request is dropped. `token` is the section's token, above.
+- **The component starts the clip, not the `autoplay` attribute.** `startClip` calls `play()` when the element reports `loadedmetadata`, and ignores a refusal, which leaves the start to the browser's play control. The element is muted, so a script may start it. Tested with the built media route, six ways of starting a clip in the three engines: Chromium and Firefox play with all six. The WebKit build of the test plays only when `play()` is called after the metadata has loaded and the element has no `autoplay` attribute. With the attribute it begins before it has the metadata and stops after the first frames (§16).
+- **The picture is brought into view.** The player opens above the table in which the clip was chosen. Measured in Chromium, Firefox and WebKit, in windows of 1440x900 and 1280x720: without help, 131 to 361 px of the picture's height lie outside the window after a row is chosen. So an effect that follows the chosen clip calls `scrollIntoView({ block: "nearest" })` on the element, which moves the page by the least amount, and the element's scroll margins leave room for the player's heading above it. A refresh of the list does not move the page.
+- **The box has the picture's shape from the start:** `aspect-ratio: auto <width> / <height>` from the record, and `auto 16 / 9` for a record without a picture size. Otherwise the box grows when the browser has read the file, after the page was moved, and the picture's lower edge slips out of the window again. `auto` lets the file's own shape take over once it is known.
+- Under the video a `ColumnLayout` shows started, length, kind, faces, version, picture size with codec and frame rate, file size, flagged labels, the producer, and the attributes as label and value. Every string is a React text child.
+- Two buttons: Download, a `Button` whose `href` is the address of the table's link, and Close, which clears the selection.
+- When `onError` fires, an `Alert` takes the place of the `video` element, which Requirement 9.5 asks for (revision 1 put it above the element): "This clip is no longer on the device. It was removed to keep the clip folder within its bound." when the clip id is not in the current list, and otherwise "This clip cannot be played in this browser. You can download it instead." Choosing the clip in the table again renders the element again, so it loads again.
+- The section keeps the selected clip object, so the player still has its details after a refresh no longer lists it.
 
 ### 5.4 `DeployedWorkflowDetails.tsx`
 
@@ -610,15 +648,18 @@ Attempts, waits and the retry every 15 minutes are Requirement 17.2. A clip that
 | Operation | Failure | Recoverable | The caller receives | Log |
 |---|---|---|---|---|
 | Engine start: create the Clip_Root | the path is a file or a link, the file system is read-only | yes: every retention pass tries again | list: 200 and empty; media: 404 | ERROR once per start |
+| Engine start: owner and mode of the new Clip_Root | the user or the group is not there, no permission | yes: the component's start script sets both at its next start | list and media work; a publisher of the group cannot write yet | WARNING with the traceback |
 | Engine start: start the retention thread | any exception | no, until LocalServer restarts | list and media work; the folder is not bounded | ERROR with the traceback |
 | List: registration lookup | unknown id | no | 404, the engine routes' message | none |
 | List: `limit` | not a whole number | no | 400 from the application's validation handler | ERROR by that handler, as for every route |
 | List: open the folder | absent | no | 200, empty | none |
 | List: open the folder | a link, not a directory, no permission, an I/O error | on the next request | 200, empty | WARNING, at most once a minute per folder |
+| List: reading the folder, or the bound and the usage | any other exception | on the next request | 200 and empty; `storage: null` | ERROR with the traceback |
 | List: one record | too large, not JSON, a rule of R2 broken, a link | when the producer publishes it again | the clip is absent; `skipped` counts it | WARNING once per version of the file, with the file and the reason code |
 | List: the media of a record | missing, not regular, a second link, another size | as above | as above | as above |
 | Media: credential | missing or invalid while sign-in is on | the client signs in | 401 | INFO by the sign-in module, as today |
 | Media: lookup | unknown registration, a bad clip id, not published | no | 404 "Clip not found" | none |
+| Media: reading the folder | any exception of the store | on the next request | 404 "Clip not found" | ERROR with the traceback |
 | Media: range | unsatisfiable | the client asks again | 416 with `Content-Range: bytes */size` | none |
 | Media: stream slots | 16 in use | yes, after `Retry-After` | 503 | WARNING, at most once a minute |
 | Media: read while sending | an I/O error, or the file shrank | no | the connection closes before `Content-Length` is met; the player shows its error message | WARNING with the workflow id, the clip id and the offset |
@@ -627,7 +668,7 @@ Attempts, waits and the retry every 15 minutes are Requirement 17.2. A clip that
 | Retention: one removal | no permission, read-only, busy | the next pass tries again | nothing | one ERROR per pass with the count and the first error |
 | Retention: anything else in a pass | any exception | the next pass | nothing | ERROR with the traceback |
 | UI: the list request | network error, 401, 404 from an older backend | the next poll | the section keeps its last list, or stays hidden | console |
-| UI: the `video` element | 404, 401, 503, a format the browser cannot decode | the user chooses again or downloads | the alert of 5.3 | none |
+| UI: the `video` element | 404, 401, 503, a format the browser cannot decode | the user chooses the clip again or downloads it | the alert of 5.3 in place of the element | none |
 | Part B: configuration | incomplete or invalid | when it is corrected | nothing is uploaded | WARNING once per change, as `workflowTuning` |
 | Part B: hash | differs from the record | no | upload state `failed`, `sha256_mismatch` | WARNING |
 | Part B: S3 | denied, throttled, network, the bucket of another owner | 3 attempts, then every 15 minutes within `maxAgeHours` | upload state `pending`, then `failed` with the redacted reason | WARNING per attempt, ERROR when given up |
@@ -667,14 +708,15 @@ The content of a media file is not validated. It is served as `video/mp4` with `
 | No value of a record becomes a path, a header or markup | `parse_record` reduces a record to typed, bounded fields; `media_response` builds the file name from the clip id; the panel renders strings as text. |
 | The media route never sends a type a browser would execute | `media_response`: the fixed content type and `nosniff`. It matters because cookies are shared between the ports of one host. |
 | A range answer has exactly the bytes its header names | `parse_range` and `_ClipStream`, with `Content-Length` computed from the same pair. |
-| Every descriptor and every stream slot is given back | `_ClipStream`: the `finally` of `__call__` and the finalizer, both through one cleanup that runs once. |
+| Every descriptor and every stream slot is given back | `_ClipStream` and its `_Lease`: the `finally` of `__call__` and the finalizer, both through one release that runs once. |
 | At most 16 clip answers are being sent | The slot counter in `media.py`, under a lock. |
+| An answer in flight holds no database connection | The media route: it closes the session before it builds the answer, because the newer framework generation would keep it open until the answer has been sent. |
 | The folder is within the bound after each pass, apart from strays younger than 900 s | `ClipRetention.sweep_once`: it counts every file, not only clips. |
 | No setting can switch the bound off | `retention_bytes_from`: anything invalid is the default. |
 | Clip code never runs in a workflow run and never stops LocalServer | The design has no hook in the executor; `runtime.py` contains the start block; the retention loop catches everything. |
 | The page of a workflow without clips is as it is today | `ClipsPanel` renders nothing without data and mounts `ClipsSection` only with data. |
 | One stream per page | `ClipsSection`: one selected clip, one `video` element, keyed by the clip id. |
-| The token goes only where the image routes already send it | `registrationClipMediaUrl`, called only for the `video` source and the download link. |
+| The token goes only where the image routes already send it, a `token` query parameter of a media address | `registrationClipMediaUrl`, called only for the `video` source and the download links. |
 | Part A does not depend on Part B | No import of `uploader.py` in `store.py`, `media.py`, `retention.py` or the routes. A test asserts it. |
 
 ## 10. Edge cases
@@ -693,7 +735,10 @@ The content of a media file is not validated. It is served as `video/mp4` with `
 - **The disk is full.** A pass still works, because removing needs no space.
 - **The configuration cannot be read in the first 60 s after a start.** The first pass then runs with the default bound, and later passes use the configured one as soon as it is read.
 - **`startTs` lies far in the future.** The clip sorts first and is the last to be removed. Nothing else follows from it.
+- **Sixteen players are held open.** A player that is paused keeps its answer, and with it one of the 16 stream slots, until the browser closes the connection. The seventeenth request gets 503 with `Retry-After`, and that player shows its message. The list route and every other route answer as before, because an answer holds no database connection.
+- **The local login is on and the token sign-in is off.** The media address carries the token of the local login's stored session.
 - **The token expires during a long clip.** The next range request gets 401 and the player shows its message. Choosing the clip again uses the session's current token.
+- **A row is chosen while the player's place is outside the window.** The page moves by the least amount that brings the whole picture into view. A window lower than the picture and its margins shows the picture's nearer edge.
 - **The browser cannot decode the clip,** for example H.265 or a 10-bit format. The player shows its message and the download link.
 - **The download link in WebKit.** In the Linux WebKit build of the test, the link opened the clip instead of saving it. Safari was not tested.
 - **A method other than `GET`.** 405.
@@ -754,7 +799,7 @@ With a failure injected into the store or the retention, the list route answers 
 | `test_clip_record.py` | `parse_record`: one case per field rule and reason code; a hypothesis test of Property 4 |
 | `test_clip_store.py` | `view`: order, `skipped`, strays; the publish sequence step by step; the cache, by counting reads; a linked folder, a linked record, a linked media file, a hard-linked media file, a FIFO and a directory named like a clip; `open_media`; removal |
 | `test_clip_media.py` | `parse_range` by table and by hypothesis (Property 2); `media_response` through the test client: 200, 206, 416, `If-Range`, `download`, the headers; a whole read with the record's SHA-256; parts joined; an abandoned read closes the file; the 17th stream gets 503; a response that is never called is cleaned up |
-| `test_clip_routes.py` | The list route in an application with the engine's router, as `test_workflow_engine_api.py`; the media route lifted from `download_file.py` with `ast`, as `test_overlay_image_serving.py`, against the real `authorize_credential`: open access, sign-in on without a token, with a valid token; requests for another workflow's clip, `..`, encoded separators and NUL, with a recording of every `os.open` (Property 3) |
+| `test_clip_routes.py` | The list route in an application with the engine's router, as `test_workflow_engine_api.py`; the media route lifted from `download_file.py` with `ast`, as `test_overlay_image_serving.py`, against the real `authorize_credential`: open access, sign-in on without a token, with a valid token; requests for another workflow's clip, `..`, encoded separators and NUL, with a recording of every `os.open` (Property 3); answers that are returned and not yet sent hold no database connection |
 | `test_clip_retention.py` | The setting, value by value; that the first pass waits for the configuration and for at most 60 s; the bound's order; the ceiling; strays by content time and by inode change time; a clip removed while a descriptor is open; a failing removal; Property 5 by hypothesis; `usage` |
 | `test_clip_engine_wiring.py` | `_start_clip_folder` with a fake poller and a temporary root; `clip_storage` without a retention; a store that raises (Property 7); that the Part A modules do not import the uploader |
 
@@ -765,13 +810,14 @@ With a failure injected into the store or the retention, the list route answers 
 | File | Covers |
 |---|---|
 | `clips.test.ts` | Every helper of 5.2, the three faces marks, lengths and sizes at their edges |
-| `details/ClipsPanel.test.tsx` | Nothing rendered without data and with an empty list; each column; the counter and the description with and without `usedBytes`; the kind and faces filters and the text filter; ten rows a page; a selection renders one `video` with the expected address, with and without a token; another selection replaces it; Close removes it; the download links carry `download=true`; `onError` shows each of the two messages; the poll interval |
+| `details/ClipsPanel.test.tsx` | Nothing rendered without data and with an empty list; each column; the counter and the description with and without `usedBytes`; the kind and faces filters and the text filter; ten rows a page; a selection renders one `video` with the expected address, without the `autoplay` attribute, started by `play()` on `loadedmetadata`: without a token, with the token of the token sign-in, with the local login's; the picture is brought into view when a clip is chosen and not on a refresh, and its box has the record's shape; another selection replaces it; Close removes it; the download links carry `download=true`; `onError` shows each of the two messages in place of the element, and choosing again loads again; the empty state while a clip is open; the poll interval |
 | `details/DeployedWorkflowDetails.clips.test.tsx` | The section sits between the continuous panel and the Executions table when the list has clips, and is absent when it has none |
 
-The five existing test files of the page are not changed. jsdom does not play media, so no test calls `play()`.
+The five existing test files of the page are not changed. jsdom does not play media, so the test of the start replaces `play` with a mock.
 
 **Integration, on this machine, scripts in the task folder.**
 
+- **Protocol over HTTP.** The two routes as they are shipped, in a stand-in application with the device API's middleware and exception handlers, under both framework generations, over a clip folder with first-stage clips: the list against the folder, whole reads against the records' hashes, the range forms, the requests for what is not a clip, abandoned reads, and the seventeenth answer with the list route beside it.
 - **Scripted browser.** The built UI and the backend routes, started against a stand-in for the rest of the device API and a clip folder with first-stage clips. A script opens the workflow's page, chooses a clip in the section, and asserts Requirement 13.4 in Chromium, Firefox and WebKit. It records the screen.
 - **Publisher rehearsal.** The producer publishes, the list is read, and every listed clip read over HTTP has the bytes the producer wrote.
 - **Cost.** The stand-in load test of section 16, as a guard against a regression, not as a unit test, because a timing test fails by chance on a busy machine.
@@ -835,6 +881,16 @@ Read-only checks of the lab's JetPack 6 device, and tests on a development machi
 | Cost, JetPack 6 image's versions, 256 KiB pieces, 30 MB clip, device API's middleware | Idle: `GET /health` p95 5.5 ms, largest event-loop delay 2.9 ms. One reader: 124 MB/s, p95 8.1 ms, delay 3.0 ms, engine stand-in at 96.5 %. Four: 173 MB/s, 17 ms, 29 ms, 95.1 %. Sixteen: 208 MB/s, 57 ms, 24 ms, 91.4 %. |
 | The first stage's clips | 250 clips, 2.75 GB; H.264 High, yuv420p, no audio, the index at the front; 1920x1080 and 1280x720; 10 to 59.94 frames a second; 0.4 to 30.2 MB; 3.2 to 77.4 s; the producer's records 18 KB to 7.9 MB |
 
+Found while building, with the built code on the same development machine:
+
+| What | Result |
+|---|---|
+| The built routes with 16 answers held open, the database session left to the framework | FastAPI 0.109.2: the list route answers 200. FastAPI 0.162.5: the list route answers 500 after 30 s, `QueuePool limit of size 5 overflow 10 reached`. With the session closed before the answer starts (4.4): 200 under both. |
+| Six ways of starting a clip through the built media route, elements made as React makes them: the `autoplay` attribute with `preload` as `metadata`, as `auto` and absent; `play()` on `loadedmetadata`, with and without the attribute; `play()` at once | Chromium 153 and Firefox 155 play and seek with all six. WebKit 26.6 (Linux build) plays and seeks only with `play()` on `loadedmetadata` and no `autoplay` attribute. With the other five it stops at 0.17 s and reports `stalled`. |
+| Where the player opens when a row is chosen: Chromium, Firefox and WebKit, windows of 1440x900, 1280x720 and 1920x1080, a row chosen from the top of the page and one chosen from the table | Without help a part of the picture lies outside the window in all 18 cases, 131 to 361 px of its height. With the page moved and the box shaped from the record (5.3), the whole picture is inside the window in all 18. |
+
+The results of the tests of the built code are in `tasks.md`.
+
 Not tested: Safari, a browser on a phone, any device other than the lab's JetPack 6 device, and the cost on a device beside a running workflow.
 
 ## 17. Traceability
@@ -849,6 +905,7 @@ Not tested: Safari, a browser on a phone, any device other than the lab's JetPac
 | 3.1 to 3.8 | §4.1, §4.4 | `test_clip_routes.py`, `test_clip_store.py` |
 | 4.1 to 4.7, 4.11 | §4.2, §4.4 | `test_clip_media.py`, `test_clip_routes.py` |
 | 4.8 | §1.5 | the two runs of §12 |
+| 4.12 | §4.4 | `test_clip_routes.py`; the protocol check of §12 |
 | 4.9, 4.10 | §4.2 `_ClipStream` | `test_clip_media.py` |
 | 5.1 to 5.6 | §4.1, §4.2, §9 | `test_clip_routes.py`, `test_clip_store.py`, `test_clip_record.py` |
 | 6.1 to 6.4 | §1.4, §4.4 | `test_clip_routes.py`; documentation |
@@ -862,3 +919,25 @@ Not tested: Safari, a browser on a phone, any device other than the lab's JetPac
 | 13.1 to 13.5 | §12 | they are the tests |
 | 14.1, 14.2 | §14 | review |
 | 15 to 19 | §6 | with Part B |
+
+## 18. Changes against revision 1, made while building
+
+Revision 1 is the design the implementation plan was written from. Each change is in the sections above, and the requirements were brought in step with it.
+
+| Change | Where | Why |
+|---|---|---|
+| `endTs` has at most 13 digits | R2.1, §4.1 | The width of a time in the Portal's index keys, and within what a browser's `Date` shows. Revision 1 left it unbounded. |
+| A kept string with an unpaired surrogate is `not_utf8` | R2.2, §4.1 | The list route could not write it as UTF-8 and would answer 500. |
+| Reason codes for the record file itself: `record_not_regular`, `record_links`, `record_unreadable`, and `too_large` from the file's size | §4.1 | The WARNING of R2.3 names the rule that was broken. |
+| `ensure_root` creates the root with `os.mkdir` and nothing above it, and then sets owner and mode | R1.2, §4.1 | Revision 1's order, `create_dda_user_directory` and then `os.makedirs`, creates `/aws_dda` on a machine that is not a device. |
+| `view` looks up a media file by its name when the scan missed it, and ignores a record that vanished | §4.1 | Two races between reading a directory and a publish or a removal. |
+| A directory under the root whose name cannot be a workflow id is a stray | §4.1 | The glossary's definition of a Stray. |
+| The list route contains a store that raises (an empty list) and a housekeeping that raises (`storage: null`) | R3.4, R3.5, §4.4, §7 | R3.5 and R11.3: never a 500. |
+| The media route closes the database session before the answer starts | R4.12, §4.4, §9 | Under FastAPI 0.162 each answer in flight kept a connection of the pool, and 16 held answers made every route that reads the database answer 500 (§16). |
+| `media.py`: `_Lease`; `CACHE_CONTROL`, `RETRY_AFTER_S`, `BUSY_WARNING_INTERVAL_S`; `parse_range` matches the whole header value | §4.2 | One release for the descriptor and the slot; names for the constants. |
+| `retention.py`: `THREAD_NAME`; a folder that a pass emptied waits for a later pass; one INFO line for a changed bound | R7.3, §4.3 | R7.7 asks for 900 s without a change, and a change of the bound should show in the log. |
+| The media address carries the local login's token while the token sign-in is off | R9.1, §5.3 | R9.1 asks for the token while sign-in is on. Revision 1 followed `RunResults.tsx`, which covers the token sign-in only. This is the one place where the section does more than the page's image elements do, and it is named here for the review. |
+| The clip is started by `play()` when its metadata has loaded, not by the `autoplay` attribute | §5.3 | With the attribute the WebKit build of the test stops after the first frames (§16). Revision 1's element had `autoPlay`, and the early tests had started the clips by script. |
+| On an error the alert takes the place of the `video` element, and choosing the clip again loads it again | R9.5, §5.3 | R9.5: in place of a broken picture. Revision 1 put the alert above the element. |
+| The page moves so that the picture is in view, and the element's box has the record's shape | R9.1, §5.3 | Without it a part of the picture, with the browser's controls, lay outside the window after a row was chosen (§16). |
+| Smaller points of the section: the exports `CLIP_REMOVED_MESSAGE`, `CLIP_NOT_PLAYABLE_MESSAGE` and `ClipPlayer`; the test ids; a minimum width on Faces and Size only; "Any kind" and "Any faces mark"; the "No clips" empty state; Download in the player as a `Button` with `href`; the row's link in a `span` that stops the click | R8.7, §5.3 | Found while building and testing the section. |

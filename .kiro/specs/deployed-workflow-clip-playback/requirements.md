@@ -107,7 +107,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 #### Acceptance Criteria
 
 1. THE Clip_Root SHALL be `/aws_dda/clips`. THE Clip_Folder of a Workflow SHALL be `<Clip_Root>/<workflow id>/`, with the `workflowId` of the Workflow's registrations used unchanged as one path component. A workflow id that is empty, is `.` or `..`, is longer than 255 bytes, or contains `/` or a NUL character SHALL have no Clip_Folder.
-2. WHEN the workflow engine starts, LocalServer SHALL create the Clip_Root if it is absent, owned by `dda_admin_user:dda_admin_group` with mode 770. IF the Clip_Root cannot be created or is not a directory, THEN LocalServer SHALL start as before, the Clip_List_Route SHALL answer with an empty list, the Clip_Media_Route SHALL answer 404, and one ERROR SHALL be logged.
+2. WHEN the workflow engine starts, LocalServer SHALL create the Clip_Root if it is absent, owned by `dda_admin_user:dda_admin_group` with mode 770. It SHALL create that one directory and never a parent of it. IF the Clip_Root cannot be created or is not a directory, THEN LocalServer SHALL start as before, the Clip_List_Route SHALL answer with an empty list, the Clip_Media_Route SHALL answer 404, and one ERROR SHALL be logged.
 3. A Published_Clip SHALL consist of two regular files in its Workflow's Clip_Folder: the Media_File `<Clip_Id>.mp4` and the Clip_Record `<Clip_Id>.json`.
 4. THE publishing contract SHALL be: the Publisher creates the Clip_Folder if it is absent, writes each file in that folder under a name that begins with `.`, renames the Media_File to its final name, and renames the Clip_Record to its final name last. A Clip SHALL count as published from the moment its Clip_Record has its final name. LocalServer SHALL never list or serve a file whose name begins with `.`.
 5. THE writers of a Clip_Folder SHALL be processes on the device that run as root or with the group `dda_admin_group`. THE documentation SHALL say how a Publisher in a container is given that group.
@@ -127,7 +127,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
    | `schema` | yes | the string `dda.clip.v1` |
    | `clipId` | yes | the Clip_Id, equal to the file's name without `.json` |
    | `workflowId` | yes | equal to the name of the Clip_Folder |
-   | `startTs`, `endTs` | yes | whole epoch milliseconds of the first and the last frame, `0 < startTs ≤ endTs`, at most 3,600,000 apart |
+   | `startTs`, `endTs` | yes | whole epoch milliseconds of the first and the last frame, `0 < startTs ≤ endTs ≤ 9,999,999,999,999`, at most 3,600,000 apart |
    | `durationS` | yes | the playing time of the Media_File in seconds, a number above 0 and at most 3,600 |
    | `file.name` | yes | `<Clip_Id>.mp4` |
    | `file.bytes` | yes | the size of the Media_File, a whole number of at least 1 |
@@ -144,7 +144,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
    | `attributes` | no | at most 16 objects `{label, value}`, the label 1 to 40 characters and the value at most 120 |
    | `producer.name`, `producer.version` | no | strings of at most 64 and 32 characters |
 
-2. A string of a Clip_Record SHALL contain no control character. A field the table does not name SHALL be ignored and SHALL NOT be returned by the Clip_List_Route.
+2. A string of a Clip_Record SHALL contain no control character and no unpaired surrogate, so that the Clip_List_Route can write it as UTF-8. A field the table does not name SHALL be ignored and SHALL NOT be returned by the Clip_List_Route.
 3. IF a Clip_Record is not a regular file with exactly one link, is larger than 8,192 bytes, is not a JSON object, or breaks a rule of criteria 1 and 2, THEN its Clip SHALL NOT be listed or served, the Clip_List_Route SHALL count it in `skipped`, and LocalServer SHALL log one WARNING for that version of the file, naming the file and the rule.
 4. A Clip SHALL be listed and served only while its Media_File is a regular file with exactly one link and a size equal to `file.bytes`.
 5. THE fields `clipId`, `startTs`, `endTs`, `durationS`, `file.name`, `file.bytes`, `file.sha256`, `file.width`, `file.height` and `file.codec` SHALL carry the meaning and stay within the limits of the same fields of `clip_ready.data` in the `workflow-telemetry-dashboards` design, section 4.2. Every Clip_Id SHALL be a valid `clipId` there.
@@ -159,8 +159,8 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 1. THE Clip_List_Route SHALL answer 200 with `{workflowId, total, clips, skipped, storage}`. `clips` SHALL hold the Published_Clips of the registration's Workflow, whichever registration made them, ordered by `startTs` descending and then by `clipId` descending. `total` SHALL be the number of Published_Clips in the Clip_Folder.
 2. Each entry of `clips` SHALL carry the validated fields of its Clip_Record in the record's shape, without `schema` and `workflowId`, and `publishedAt`, the modification time of the Clip_Record in epoch milliseconds.
 3. THE Clip_List_Route SHALL take `limit`, a whole number with the default 2,000, and SHALL bring a value outside 1 to 2,000 to the nearer end of that range. It SHALL return the newest `limit` Clips.
-4. `storage` SHALL be `{limitBytes, usedBytes}`: the Clip_Bound in force, and the bytes under the Clip_Root as the last Retention_Pass counted them. `usedBytes` SHALL be `null` before the first pass.
-5. IF the registration is unknown, THEN the Clip_List_Route SHALL answer 404. IF the Workflow has no Clip_Folder, THEN it SHALL answer 200 with an empty `clips`, `total` 0 and `skipped` 0. Nothing a Publisher puts into a Clip_Folder SHALL make it answer 500.
+4. `storage` SHALL be `{limitBytes, usedBytes}`: the Clip_Bound in force, and the bytes under the Clip_Root as the last Retention_Pass counted them. `usedBytes` SHALL be `null` before the first pass. IF the bound and the bytes in use cannot be read, THEN `storage` SHALL be `null` and the rest of the answer SHALL be as criteria 1 to 3 say.
+5. IF the registration is unknown, THEN the Clip_List_Route SHALL answer 404. IF the Workflow has no Clip_Folder, or reading the Clip_Folder fails, THEN it SHALL answer 200 with an empty `clips`, `total` 0 and `skipped` 0. Nothing a Publisher puts into a Clip_Folder SHALL make it answer 500.
 6. WHEN a Clip_Record gets its final name before a request starts, THE answer to that request SHALL contain the Clip.
 7. A request SHALL read the Clip_Folder's directory once and SHALL NOT read again a Clip_Record whose file has not changed since an earlier request.
 8. THE Clip_List_Route SHALL be a route of the workflow engine's router and SHALL carry that router's authentication dependency (Requirement 6).
@@ -182,6 +182,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 9. WHEN the client closes the connection, THE Clip_Media_Route SHALL stop reading the file and close it. After 40 reads of a 30 MB Clip that the client abandons after 1 MB, the backend process SHALL hold no more open files than before them.
 10. WHILE 16 answers of the Clip_Media_Route are being sent, THE route SHALL answer a further request with 503 and `Retry-After: 2`.
 11. THE Clip_Media_Route SHALL answer the `GET` method only.
+12. THE Clip_Media_Route SHALL hold no database connection while an answer is being sent. WHILE 16 answers are being sent, every other route of the device API SHALL answer as it does without them.
 
 ### Requirement 5: Containment
 
@@ -215,7 +216,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 
 1. AFTER each Retention_Pass, the files under the Clip_Root SHALL together occupy at most the Clip_Bound, not counting Strays younger than 900 s.
 2. THE Clip_Bound SHALL be the value of `workflowClips.retentionBytes` in the LocalServer component configuration, a whole number from 67,108,864 to 1,099,511,627,776. IF the value is absent, is not a whole number or is outside that range, THEN the Clip_Bound SHALL be 8,589,934,592 (8 GiB), and for a value that is present LocalServer SHALL log one WARNING naming it. No value SHALL switch the bound off.
-3. WHEN the configuration value changes, THE next Retention_Pass SHALL apply it, without a restart of LocalServer.
+3. WHEN the configuration value changes, THE next Retention_Pass SHALL apply it, without a restart of LocalServer, and LocalServer SHALL log one INFO line with the new Clip_Bound.
 4. THE first Retention_Pass after the workflow engine starts SHALL run once the component configuration has been read, or 60 s after the start if it has not been read by then. A Retention_Pass SHALL run every 60 s after the first.
 5. WHEN the files under the Clip_Root occupy more than the Clip_Bound, THE Retention_Pass SHALL remove Published_Clips, the one with the lowest `startTs` first and the lower `clipId` first among equals, over all Workflows, until the bound holds or no Published_Clip remains.
 6. WHEN a Clip_Folder holds more than 2,000 Published_Clips, THE Retention_Pass SHALL remove its oldest ones in the order of criterion 5 until 2,000 remain.
@@ -236,7 +237,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 4. THE Clips_Section SHALL have a text filter over the title, the Clip_Id, the kind and the labels, a choice of one kind among those present, and a choice of one Faces_Mark. Its heading SHALL show how many Clips match.
 5. THE Clips_Section SHALL ask the Clip_List_Route again every 10 s while the page is open and in the foreground. A refresh SHALL NOT change the filter, the sorting, the page or the Clip that is playing.
 6. THE Clips_Section SHALL state the Clip_Bound and the bytes in use from `storage`, and that the oldest Clips are removed first. WHEN `total` is larger than the number of Clips returned, it SHALL state both numbers.
-7. WHEN no Clip matches the filter, THE table SHALL say so in its empty state.
+7. WHEN no Clip matches the filter, THE table SHALL say so in its empty state. WHEN the list is empty while a Clip is open in the player, THE table SHALL say that the Workflow has no Clip on the device now.
 
 ### Requirement 9: The Clips section: the player
 
@@ -244,11 +245,11 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 
 #### Acceptance Criteria
 
-1. WHEN the user chooses a Clip in the table, THE Clips_Section SHALL show a player above the table with one `video` element that has the browser's controls, loads the Clip from the Clip_Media_Route and starts playing. WHILE sign-in is on, the element's address SHALL carry the session's token as the `token` query parameter.
+1. WHEN the user chooses a Clip in the table, THE Clips_Section SHALL show a player above the table with one `video` element that has the browser's controls, loads the Clip from the Clip_Media_Route and starts playing, and the page SHALL move so that the `video` element is in view. WHILE sign-in is on, the element's address SHALL carry the session's token as the `token` query parameter: the token of the token sign-in while that is on, and otherwise the token of the local login's stored session. The links of criterion 4 SHALL carry the same token.
 2. THE page SHALL have at most one `video` element at a time. WHEN the user chooses another Clip, the player SHALL load that one. WHEN the user closes the player, the element SHALL be removed.
 3. THE player SHALL show the Clip's start time, length, kind, Faces_Mark, version, picture size, file size, flagged labels, attributes and producer.
 4. THE player and each table row SHALL offer a link that saves the Clip through the Clip_Media_Route with `download=true`.
-5. IF the `video` element reports an error, THEN the player SHALL show a message in place of a broken picture and keep the link of criterion 4. IF the Clip is no longer in the list, THEN the message SHALL say that the Clip was removed to keep the clip folder within its bound.
+5. IF the `video` element reports an error, THEN the player SHALL show a message in place of the `video` element and keep the link of criterion 4. IF the Clip is no longer in the list, THEN the message SHALL say that the Clip was removed to keep the clip folder within its bound. WHEN the user chooses the Clip again, the player SHALL load it again.
 6. WHEN the user moves the position in a Clip through the browser's controls, playback SHALL continue from that position.
 
 ### Requirement 10: The faces mark
