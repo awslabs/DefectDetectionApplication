@@ -29,13 +29,18 @@ allow-list (``engine_process.build_env``).
 repository (``vllm_runtime.constants.VLLM_MODEL_DIR``), so no runtime scans
 another's models.
 
-This module imports the standard library only, so that
-``llamacpp_runtime.repository`` stays importable on its own.
+Beyond the standard library this module imports only
+``utils.text_generation_engines``, the engine probe of ``app.py``, which
+defines the engine binary's path and itself imports the standard library
+only. So ``llamacpp_runtime.repository`` stays importable with nothing but
+``src/backend`` on the path.
 """
 import logging
 import math
 import os
 from typing import Callable, Tuple, Union
+
+from utils import text_generation_engines
 
 logger = logging.getLogger(__name__)
 
@@ -99,9 +104,12 @@ def _port_range(first_name: str, last_name: str,
 # --- paths -----------------------------------------------------------------
 
 #: The llama.cpp engine binary. Its directory is the working directory of
-#: every engine process.
-DEFAULT_LLAMA_SERVER_BIN = "/opt/dda/llama.cpp/bin/llama-server"
-LLAMA_SERVER_BIN = _path("LLAMACPP_SERVER_BIN", DEFAULT_LLAMA_SERVER_BIN)
+#: every engine process. The path and its override ``LLAMACPP_SERVER_BIN``
+#: are defined in ``utils.text_generation_engines``, because the engine
+#: probe of ``app.py`` reads the path on every image and this package is
+#: imported only on an image that has the engine.
+DEFAULT_LLAMA_SERVER_BIN = text_generation_engines.DEFAULT_LLAMA_SERVER_BIN
+LLAMA_SERVER_BIN = text_generation_engines.LLAMA_SERVER_BIN
 
 #: Root of every staged llama.cpp repository on the device. Each model is
 #: at ``{LLAMACPP_MODEL_DIR}/{model_name}/model.json``.
