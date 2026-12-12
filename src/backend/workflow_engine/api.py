@@ -27,6 +27,9 @@ not modified:
 - ``GET  /workflows/registrations/{registration_id}/executions`` — the
   most recent runs of one registration, newest first, bounded by
   ``limit`` (HMI polling, quality-station-hmi Requirement 3.6)
+- ``GET  /workflows/registrations/{registration_id}/clips`` — the clips
+  published for the registration's workflow, newest first
+  (deployed-workflow-clip-playback Requirement 3)
 - ``POST /workflows/registrations/{registration_id}/trigger`` — trigger a
   run; invalid registrations are rejected (never runnable, 13.3)
 - ``POST /workflows/registrations/{registration_id}/triggers/disable`` and
@@ -53,6 +56,7 @@ from sqlalchemy.orm import Session
 from dao.sqlite_db.sqlite_db_operations import SessionLocal
 from endpoints.route.access_log_router import get_api_router
 from workflow_engine import executor, run_artifacts, runtime
+from workflow_engine.clips import store as clip_store
 from workflow_engine.continuous_runner import STATE_PAUSED as CONTINUOUS_PAUSED
 from workflow_engine.discovery import (
     ACTIVE_STATUSES,
@@ -289,6 +293,87 @@ def list_registration_executions(
         .all()
     )
     return [execution_to_dict(execution) for execution in executions]
+
+
+#: Bounds for the clip list's ``limit`` query parameter
+#: (deployed-workflow-clip-playback Requirement 3.3): clamped, as the
+#: executions route clamps its own. The maximum is the ceiling the
+#: retention pass keeps a clip folder within.
+CLIPS_LIMIT_MIN = 1
+CLIPS_LIMIT_MAX = CLIPS_LIMIT_DEFAULT = clip_store.MAX_CLIPS_PER_WORKFLOW
+
+
+def clip_to_dict(clip: clip_store.Clip) -> dict:
+    """One entry of the clip list: the validated fields of the clip's
+    record in the record's shape, without ``schema`` and ``workflowId``,
+    and ``publishedAt``, the modification time of the record in epoch
+    milliseconds (Requirement 3.2). ``faceBlur`` passes through as the
+    producer recorded it (Requirement 10.4)."""
+    payload = {
+        key: value for key, value in clip.record.items()
+        if key not in ("schema", "workflowId")
+    }
+    payload["publishedAt"] = clip.published_at_ms
+    return payload
+
+
+def _clip_folder_view(workflow_id: str):
+    """The view of the workflow's clip folder, or ``None``; contained so
+    that nothing in a clip folder makes the list route answer 500
+    (Requirements 3.5, 11.3)."""
+    try:
+        return clip_store.get_store().view(workflow_id)
+    except Exception:  # noqa: BLE001 - an empty list, never a 500
+        logger.exception(
+            "The clip folder of workflow %r could not be read", workflow_id
+        )
+        return None
+
+
+def _clip_storage():
+    """``{limitBytes, usedBytes}`` of the clip folder, or ``None`` when
+    the housekeeping cannot say; contained as the view above."""
+    try:
+        return runtime.clip_storage()
+    except Exception:  # noqa: BLE001 - additive field, never a 500
+        logger.exception("The clip folder's bound and usage are unavailable")
+        return None
+
+
+@router.get("/workflows/registrations/{registration_id}/clips")
+def list_registration_clips(
+    registration_id: str,
+    limit: int = CLIPS_LIMIT_DEFAULT,
+    db: Session = Depends(get_db),
+) -> dict:
+    """The clips published for the registration's workflow, newest first
+    (deployed-workflow-clip-playback Requirement 3).
+
+    Clips belong to the workflow, not to one version of it: every
+    registration of a workflow lists the same clips, and each entry names
+    the registration that made it. The folder that is read is named by
+    the ``workflow_id`` of the registration's database row, never by a
+    value of the request (Requirement 5.1).
+
+    ``clips`` holds the newest ``limit`` published clips (default 2000,
+    clamped to 1..2000), ordered by ``startTs`` and then ``clipId``,
+    both descending. ``total`` is the number of published clips in the
+    folder, ``skipped`` the number of records that are not listed, and
+    ``storage`` the bound on the clip folder and the bytes in use as the
+    last housekeeping pass counted them. 404 for an unknown registration.
+    A workflow without a clip folder answers 200 with an empty list.
+    """
+    registration = _get_registration_or_404(registration_id, db)
+    view = _clip_folder_view(registration.workflow_id)
+    clips = view.clips if view is not None else ()
+    bounded_limit = max(CLIPS_LIMIT_MIN, min(limit, CLIPS_LIMIT_MAX))
+    return {
+        "workflowId": registration.workflow_id,
+        "total": len(clips),
+        "clips": [clip_to_dict(clip) for clip in clips[:bounded_limit]],
+        "skipped": view.skipped if view is not None else 0,
+        "storage": _clip_storage(),
+    }
 
 
 @router.post("/workflows/registrations/{registration_id}/trigger")

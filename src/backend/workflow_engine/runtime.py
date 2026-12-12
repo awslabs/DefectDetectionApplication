@@ -38,6 +38,10 @@ _trigger_manager = None
 # started (and on a device where they could not start).
 _stream_lease_keeper = None
 _continuous_manager = None
+# Clips of deployed workflows (deployed-workflow-clip-playback): the
+# ClipRetention that keeps the clip folder within its bound, None until
+# started (and where it could not start).
+_clip_retention = None
 _lock = threading.Lock()
 # The workflow-tuning shadow subscription, made once per process by the
 # first job runner (later runners reuse it through the forwarding proxy).
@@ -54,7 +58,7 @@ def start_workflow_engine() -> Optional[WorkflowWatcher]:
     behave exactly as before.
     """
     global _watcher, _executor_instance, _trigger_manager, _stream_lease_keeper
-    global _continuous_manager
+    global _continuous_manager, _clip_retention
     with _lock:
         if _watcher is not None:
             return _watcher
@@ -154,6 +158,20 @@ def start_workflow_engine() -> Optional[WorkflowWatcher]:
             logger.exception(
                 "Workflow configuration overrides unavailable; runs execute "
                 "the deployed parameters and no workflow is disabled"
+            )
+        # Clips of deployed workflows (deployed-workflow-clip-playback
+        # Requirements 1.2, 7.4, 11.3). Its OWN contained block: it creates
+        # the clip folder's root and starts the housekeeping thread that
+        # keeps the folder within its bound, which takes the bound from the
+        # poller above. Nothing of it runs in a workflow run, and the clip
+        # routes read the folder when they are called, so a failure here
+        # leaves them, and everything else, working.
+        try:
+            _clip_retention = _start_clip_folder(overrides_config)
+        except Exception:  # noqa: BLE001 - feature isolation (11.3)
+            logger.exception(
+                "Clip folder housekeeping could not start; clips are listed "
+                "and played, and the folder is not bounded"
             )
         # Continuous run retention (rtsp-rtmp-stream-cameras Requirement
         # 12). Its own contained block, created before the executor so the
@@ -347,6 +365,44 @@ def _start_overrides_config(listeners=()):
         config.add_listener(listener)
     config.start()
     return config
+
+
+def _start_clip_folder(overrides_config):
+    """Create the clip root and start the clip folder's housekeeping
+    (deployed-workflow-clip-playback Requirements 1.2 and 7.4); returns
+    the ``ClipRetention``.
+
+    The retention is a listener of the configuration poller, so it takes
+    ``workflowClips.retentionBytes`` from every good read, and its first
+    pass waits for the first one (60 s at most): a pass with the default
+    bound would remove clips that a larger configured bound keeps.
+    Without a poller the default bound applies and the first pass does
+    not wait."""
+    from workflow_engine.clips.retention import ClipRetention
+    from workflow_engine.clips.store import get_store
+
+    get_store().ensure_root()
+    retention = ClipRetention()
+    if overrides_config is not None:
+        overrides_config.add_listener(retention.on_configuration)
+    retention.start(wait_for_configuration=overrides_config is not None)
+    return retention
+
+
+def clip_storage() -> dict:
+    """``{limitBytes, usedBytes}`` for the clip list route: the bound on
+    the clip folder in force and the bytes in use as the last
+    housekeeping pass counted them (``None`` before the first pass, and
+    where the housekeeping is not running)."""
+    retention = _clip_retention
+    if retention is None:
+        from workflow_engine.clips import retention as clip_retention
+
+        return {
+            "limitBytes": clip_retention.DEFAULT_RETENTION_BYTES,
+            "usedBytes": None,
+        }
+    return retention.usage()
 
 
 class _InstalledJobRunnerProxy:
