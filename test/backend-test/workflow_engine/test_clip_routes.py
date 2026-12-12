@@ -444,10 +444,45 @@ class TestMediaRoute:
                  and ast.unparse(node.func) == "clip_media.media_response"]
         assert len(calls) == 1
         assert [ast.unparse(argument) for argument in calls[0].args] == [
-            "registration.workflow_id", "clip_id",
+            "workflow_id", "clip_id",
             "request.headers.get('range')", "request.headers.get('if-range')"]
         assert [(keyword.arg, ast.unparse(keyword.value))
                 for keyword in calls[0].keywords] == [("download", "download")]
+        assignments = [ast.unparse(node) for node in ast.walk(route)
+                       if isinstance(node, ast.Assign)
+                       and ast.unparse(node.targets[0]) in ("registration", "workflow_id")]
+        assert assignments == [
+            "registration = db.get(WorkflowRegistration, registration_id)",
+            "workflow_id = registration.workflow_id if registration is not None else None"]
+
+    def test_an_answer_in_flight_holds_no_database_connection(self, root, session_factory):
+        """A browser holds the answer for as long as it plays or pauses
+        the clip. The framework of the JetPack 6 image ends the database
+        dependency only when the response has been sent, so the route
+        gives the connection back itself, before the answer starts."""
+        publish(root, "clip-1", media=b"0123456789")
+        route = _load_production_media_route()
+        pool = session_factory.kw["bind"].pool
+        request = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
+        assert pool.checkedout() == 0
+        sessions = [session_factory() for _ in range(3)]
+        responses = []
+        try:
+            for session in sessions:
+                responses.append(route(
+                    REGISTRATION_ID, "clip-1", request, download=False, token=None, db=session))
+            assert [response.status_code for response in responses] == [200, 200, 200]
+            assert clip_media.active_streams() == 3   # three answers, not yet sent
+            assert pool.checkedout() == 0             # and no connection held
+            with pytest.raises(HTTPException) as refused:
+                route("nope:1", "clip-1", request, download=False, token=None, db=session_factory())
+            assert refused.value.status_code == 404
+            assert pool.checkedout() == 0
+        finally:
+            del responses
+            for session in sessions:
+                session.close()
+        assert clip_media.active_streams() == 0
 
     def test_a_whole_read_has_the_sha256_of_the_record(self, client, root):
         media = os.urandom(300000)

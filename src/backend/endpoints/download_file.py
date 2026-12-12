@@ -325,14 +325,21 @@ def load_workflow_clip_media(
     opens the file without following a link. ``download=true`` answers
     ``Content-Disposition: attachment``. 404 with one message for an
     unknown registration, a ``clip_id`` that is not a clip id, and a clip
-    that is not published."""
+    that is not published.
+
+    The answer is sent for as long as the browser plays or holds the clip,
+    and a newer FastAPI ends the database dependency only after that. So
+    the session is closed here, as soon as the registration is read: an
+    answer in flight holds no database connection."""
     validate_token_in_query_param(token)
 
     registration = db.get(WorkflowRegistration, registration_id)
+    workflow_id = registration.workflow_id if registration is not None else None
+    db.close()
     response = None
-    if registration is not None:
+    if workflow_id is not None:
         response = clip_media.media_response(
-            registration.workflow_id,
+            workflow_id,
             clip_id,
             request.headers.get("range"),
             request.headers.get("if-range"),
