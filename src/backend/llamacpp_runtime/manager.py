@@ -1,0 +1,1149 @@
+# Copyright 2026 Amazon Web Services, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The manager of the llama.cpp models of a device (llamacpp-engine-support).
+
+:class:`LlamaCppRuntimeManager` owns the model table. It keeps the names
+and the meanings of the vLLM manager's methods that the device API and the
+status surfaces call, and reuses that runtime's states and errors, so both
+engines look alike to them.
+
+**States.** A name the manager does not track reports from disk: ``STAGED``
+when ``{model_dir}/{name}/model.json`` exists, ``UNLOADED`` when the unload
+marker is there as well, and ``UNKNOWN`` otherwise. A name that is not a
+model name reports ``UNKNOWN`` and never becomes part of a path.
+
+The transitions:
+
+* A load is requested for a model that is ``STAGED``, ``FAILED`` or
+  ``UNLOADED``. With a valid ``model.json`` the unload marker is removed
+  and the model is ``LOADING``. With an invalid one it is ``FAILED`` with
+  ``repository-invalid:``, and nothing is queued.
+* A load is requested for a model that is ``LOADING`` or ``READY``:
+  nothing changes, and ``model.json`` is not read.
+* While ``LOADING``: weights that are missing or of another size give
+  ``FAILED`` with ``weights-unavailable:``; a preflight that refuses,
+  ``preflight-refused:``; an engine that exits before it is healthy,
+  ``engine-start-failed:``; one that is not healthy in time,
+  ``engine-start-timeout:``. A healthy engine gives ``READY``.
+* The engine of a ``READY`` model exits: ``FAILED`` with
+  ``engine-exited:``.
+* An unload is requested, in any state: the model is no longer tracked,
+  the unload marker is written and the engine is stopped.
+
+A ``FAILED`` reason starts with exactly one of the six category tokens.
+While a model is ``LOADING`` its status reason is a progress phrase.
+
+**Loads** run one at a time on one worker thread. A load request answers at
+once: it validates ``model.json``, queues the load and returns ``LOADING``.
+Each model has a cancel flag, checked between the steps of its load and in
+every wait, so an unload ends a load that is under way.
+
+**Generation** talks to the model's engine process over loopback HTTP with
+``httpx``. Every call opens its own client in an ``async with`` block, so a
+request that is cancelled, or cut off by the caller's time limit, closes
+its connection. The engine abandons a generation only when its connection
+closes, which frees its one slot for the next request. The calls are
+awaited on the caller's event loop and start no thread.
+
+The backend never initializes CUDA here: the GPUs are listed by a
+subprocess (``gpu.list_gpus``) and used only by the engine processes.
+"""
+import asyncio
+import json
+import logging
+import os
+import queue
+import re
+import ssl
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import (
+    Any,
+    AsyncIterator,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
+
+import httpx
+
+from llamacpp_runtime import (
+    chat,
+    constants,
+    engine_process,
+    gpu,
+    localserver_config,
+    repository,
+)
+from llamacpp_runtime.engine_process import (
+    ENGINE_EXITED,
+    ENGINE_START_FAILED,
+    ENGINE_START_TIMEOUT,
+    EngineProcess,
+    EngineStartCancelled,
+    EngineStartError,
+)
+from llamacpp_runtime.repository import RepositoryInvalid, RepositorySpec
+from vllm_runtime.generation_metrics import GenerationPhaseBreakdown
+from vllm_runtime.manager import (
+    GenerationError,
+    ModelState,
+    ModelStatus,
+    ModelUnavailableError,
+)
+
+logger = logging.getLogger(__name__)
+
+#: Category tokens of the failures the manager finds itself. The three
+#: others are the engine process's.
+REPOSITORY_INVALID = "repository-invalid:"
+WEIGHTS_UNAVAILABLE = "weights-unavailable:"
+PREFLIGHT_REFUSED = "preflight-refused:"
+#: A ``FAILED`` reason starts with exactly one of these.
+FAILURE_CATEGORIES = (
+    REPOSITORY_INVALID, WEIGHTS_UNAVAILABLE, PREFLIGHT_REFUSED,
+    ENGINE_START_FAILED, ENGINE_START_TIMEOUT, ENGINE_EXITED)
+
+#: The status reason of a ``LOADING`` model: where its load is.
+PROGRESS_QUEUED = "waiting for the load worker"
+PROGRESS_WEIGHTS = "locating weights"
+PROGRESS_PREFLIGHT = "choosing a GPU"
+PROGRESS_ENGINE = "starting engine"
+
+#: The finding of the control-token check.
+CONTROL_TOKEN_REASON = (
+    "contains text the model's tokenizer reads as a control token")
+
+CHAT_PATH = "/v1/chat/completions"
+TOKENIZE_PATH = "/tokenize"
+
+UNKNOWN_STATUS = ModelStatus(ModelState.UNKNOWN)
+
+#: The states in which a model has a load under way or an engine: a load
+#: request leaves such a model as it is.
+_ACTIVE_STATES = (ModelState.LOADING, ModelState.READY)
+
+#: After a failed connection, how long the engine process has to be seen
+#: as exited, and then its exit to be recorded as the model's state. A
+#: crash closes the engine's connections a moment before the thread that
+#: waits on the process reports the exit.
+EXIT_NOTICE_S = 0.25
+EXIT_REPORT_S = 2.5
+_EXIT_POLL_S = 0.01
+
+#: The longest reason text the manager writes itself. An engine's reason
+#: is bounded by the engine process.
+_REASON_MAX_CHARS = 2000
+_MESSAGE_MAX_CHARS = 300
+
+
+class GenerationDetails(NamedTuple):
+    """What :meth:`LlamaCppRuntimeManager.generate_with_details` returns:
+    the answer, the phase and token breakdown of the call, and the
+    reasoning text, which is ``None`` unless the engine returned some."""
+
+    text: str
+    breakdown: GenerationPhaseBreakdown
+    reasoning_text: Optional[str]
+
+
+@dataclass(eq=False)
+class _Model:
+    """One tracked model. ``cancel`` ends its load; ``done`` is set when
+    the worker has finished with it."""
+
+    name: str
+    status: ModelStatus
+    spec: Optional[RepositorySpec] = None
+    process: Any = None
+    cancel: threading.Event = field(default_factory=threading.Event)
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+class _Serving(NamedTuple):
+    """A ``READY`` model as one request sees it."""
+
+    name: str
+    process: Any
+    spec: RepositorySpec
+
+
+class _LoadFailure(Exception):
+    """A step of a load failed. ``reason`` starts with the category
+    token."""
+
+    def __init__(self, category: str, detail: str):
+        self.reason = "{0} {1}".format(category, _clipped(detail))
+        super().__init__(self.reason)
+
+
+class _LoadCancelled(Exception):
+    """The load was cancelled between two of its steps."""
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _is_model_name(name: Any) -> bool:
+    return (isinstance(name, str)
+            and re.fullmatch(constants.MODEL_NAME_PATTERN, name) is not None)
+
+
+def _path_under(base: str, *parts: str) -> Optional[str]:
+    """``parts`` joined to the directory ``base``, normalized, or ``None``
+    when that is not a path below ``base``."""
+    path = os.path.normpath(os.path.join(base, *parts))
+    if not path.startswith(base.rstrip(os.sep) + os.sep):
+        return None
+    return path
+
+
+def _clipped(text: str, limit: int = _REASON_MAX_CHARS) -> str:
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _error_text(error: BaseException) -> str:
+    """An error for a reason: its type and its text. An ``httpx`` error
+    can have an empty text."""
+    text = str(error)
+    name = type(error).__name__
+    return "{0}: {1}".format(name, text) if text else name
+
+
+def _json_body(response: httpx.Response) -> Any:
+    """The parsed body of an engine answer, or ``None`` when it is not
+    JSON."""
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _status_reason(request: str, response: httpx.Response) -> str:
+    """The reason for an engine answer with an error status: the status
+    and the engine's message, or the start of the body when it holds
+    none."""
+    payload = _json_body(response)
+    error = payload.get("error") if isinstance(payload, dict) else None
+    message = error.get("message") if isinstance(error, dict) else error
+    if not isinstance(message, str) or not message:
+        message = response.text.strip()
+    reason = "the engine answered {0} with status {1}".format(
+        request, response.status_code)
+    if message:
+        reason += ": " + _clipped(message, _MESSAGE_MAX_CHARS)
+    return reason
+
+
+_TLS_CONTEXT: Optional[ssl.SSLContext] = None
+
+
+def _tls_context() -> ssl.SSLContext:
+    """One TLS configuration for every client. An engine is reached over
+    plain HTTP on loopback, so it is never used for a connection. Without
+    it ``httpx`` reads the certificate bundle anew for the client of each
+    call, on the event loop."""
+    global _TLS_CONTEXT
+    if _TLS_CONTEXT is None:
+        _TLS_CONTEXT = ssl.create_default_context()
+    return _TLS_CONTEXT
+
+
+# ---------------------------------------------------------------------------
+# The manager
+# ---------------------------------------------------------------------------
+
+
+class LlamaCppRuntimeManager:
+    """Owns every llama.cpp model of the device (module docstring).
+
+    ``reasoning_setting`` is any object with ``current()``, which returns
+    the reasoning effort level of a request that names none. Without one
+    such a request uses ``DEFAULT_REASONING_EFFORT``.
+
+    Injectable for tests, each with its default in production:
+    ``model_dir`` and ``weights_dir`` (the directories of
+    :mod:`llamacpp_runtime.constants`); ``list_gpus()`` (``gpu.list_gpus``);
+    ``config_reader()``, which returns the LocalServer component
+    configuration (the Greengrass reader of ``localserver_config``);
+    ``engine_factory(spec, weights_dir, gpu_uuid, on_exit)``
+    (:class:`~llamacpp_runtime.engine_process.EngineProcess`);
+    ``stop_grace_s``, the one deadline of :meth:`shutdown`
+    (``ENGINE_STOP_GRACE_S``); and ``clock``, which must be the clock of
+    the engine processes (``time.monotonic``).
+
+    Every method may be called from any thread. The ``async`` ones run on
+    the caller's event loop.
+    """
+
+    def __init__(
+        self,
+        model_dir: Optional[str] = None,
+        weights_dir: Optional[str] = None,
+        reasoning_setting: Any = None,
+        *,
+        list_gpus: Optional[Callable[[], Sequence[gpu.Gpu]]] = None,
+        config_reader: Optional[Callable[[], Any]] = None,
+        engine_factory: Optional[Callable[..., Any]] = None,
+        stop_grace_s: Optional[float] = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.model_dir = os.path.abspath(
+            model_dir or constants.LLAMACPP_MODEL_DIR)
+        self.weights_dir = os.path.abspath(
+            weights_dir or constants.LLAMACPP_WEIGHTS_DIR)
+        self._reasoning_setting = reasoning_setting
+        self._list_gpus = list_gpus or gpu.list_gpus
+        self._config_reader = config_reader
+        self._engine_factory = engine_factory or EngineProcess
+        self._stop_grace_s = (
+            stop_grace_s if stop_grace_s is not None
+            else constants.ENGINE_STOP_GRACE_S)
+        self._clock = clock
+
+        self._lock = threading.Lock()
+        self._models: Dict[str, _Model] = {}
+        self._queue: "queue.Queue[Optional[_Model]]" = queue.Queue()
+        self._worker: Optional[threading.Thread] = None
+        #: The model whose load the worker is running.
+        self._loading: Optional[_Model] = None
+        self._closed = False
+
+    # ------------------------------------------------------- inspection
+
+    def state(self, model_name: str) -> ModelStatus:
+        """The model's status: the tracked one, or ``STAGED``, ``UNLOADED``
+        or ``UNKNOWN`` from disk for a name the manager does not track."""
+        if not _is_model_name(model_name):
+            return UNKNOWN_STATUS
+        with self._lock:
+            entry = self._models.get(model_name)
+            if entry is not None:
+                return entry.status
+        return self._disk_status(model_name)
+
+    def list_models(self) -> Dict[str, ModelStatus]:
+        """Every tracked model and every staged repository, with its
+        status: the feed of the device's model status surfaces."""
+        with self._lock:
+            statuses = {name: entry.status
+                        for name, entry in self._models.items()}
+        try:
+            staged = sorted(os.listdir(self.model_dir))
+        except OSError:
+            staged = []
+        for name in staged:
+            if name in statuses or not _is_model_name(name):
+                continue
+            status = self._disk_status(name)
+            if status.state is not ModelState.UNKNOWN:
+                statuses[name] = status
+        return statuses
+
+    def engine_args(self, model_name: str) -> Dict[str, Any]:
+        """The engine settings of a tracked model, with ``max_model_len``
+        set to its ``ctx_size``, which is what the device API validates
+        ``max_tokens`` against. Empty for any other name."""
+        with self._lock:
+            entry = self._models.get(model_name)
+            spec = entry.spec if entry is not None else None
+        if spec is None:
+            return {}
+        configuration = spec.engine_configuration
+        return {
+            "ctx_size": configuration.ctx_size,
+            "image_min_tokens": configuration.image_min_tokens,
+            "image_max_tokens": configuration.image_max_tokens,
+            "cache_ram_mib": configuration.cache_ram_mib,
+            "target_gpu_memory_mib": configuration.target_gpu_memory_mib,
+            "max_model_len": configuration.ctx_size,
+        }
+
+    def image_supported(self, model_name: str) -> bool:
+        """Whether the model takes image input: it is tracked and has a
+        vision projector."""
+        with self._lock:
+            entry = self._models.get(model_name)
+            spec = entry.spec if entry is not None else None
+        return spec is not None and spec.mmproj_file is not None
+
+    def _repository_dir(self, model_name: str) -> Optional[str]:
+        """The staged directory of a model name, or ``None`` for a name
+        that does not stay inside the model directory."""
+        return _path_under(self.model_dir, model_name)
+
+    def _staged(self, model_name: str) -> bool:
+        directory = self._repository_dir(model_name)
+        return directory is not None and os.path.isfile(
+            os.path.join(directory, repository.MODEL_JSON_NAME))
+
+    def _disk_status(self, model_name: str) -> ModelStatus:
+        if not self._staged(model_name):
+            return UNKNOWN_STATUS
+        marker = os.path.join(
+            self._repository_dir(model_name), constants.UNLOAD_MARKER_NAME)
+        if os.path.lexists(marker):
+            return ModelStatus(ModelState.UNLOADED)
+        return ModelStatus(ModelState.STAGED)
+
+    @staticmethod
+    def _log_transition(model_name: str, old: ModelStatus,
+                        new: ModelStatus) -> None:
+        """Every state transition is logged with the model name."""
+        if new.state is ModelState.FAILED:
+            logger.error("llama.cpp model %s: %s -> FAILED: %s", model_name,
+                         old.state.value, new.reason)
+        else:
+            logger.info("llama.cpp model %s: %s -> %s", model_name,
+                        old.state.value, new.state.value)
+
+    # -------------------------------------------------------- lifecycle
+
+    def request_load(self, model_name: str) -> ModelStatus:
+        """Ask for the load of a staged model, and answer at once.
+
+        A model that is ``LOADING`` or ``READY`` is left as it is, and
+        nothing is read: a ``model.json`` that changed under a running
+        model never takes its engine process away. For any other model
+        ``model.json`` is validated first. A name that is not staged
+        answers ``UNKNOWN``, and the manager keeps no entry for it. An
+        invalid repository sets the model ``FAILED`` with
+        ``repository-invalid:`` and queues nothing. Otherwise the unload
+        marker is removed, the load is queued and the answer is
+        ``LOADING``.
+        """
+        if not _is_model_name(model_name):
+            return UNKNOWN_STATUS
+        with self._lock:
+            entry = self._models.get(model_name)
+            if entry is not None and entry.status.state in _ACTIVE_STATES:
+                return entry.status
+            closed = self._closed
+        if closed:
+            logger.warning(
+                "llama.cpp model %s: the load request is ignored, because "
+                "the runtime has shut down", model_name)
+            return self.state(model_name)
+
+        if not self._staged(model_name):
+            with self._lock:
+                entry = self._models.get(model_name)
+                if entry is not None and entry.status.state in _ACTIVE_STATES:
+                    return entry.status
+                # A model that failed and whose repository is gone.
+                dropped = self._models.pop(model_name, None)
+            logger.warning(
+                "llama.cpp model %s: a load was requested, but no "
+                "repository is staged under %s", model_name, self.model_dir)
+            if dropped is not None:
+                self._log_transition(
+                    model_name, dropped.status, UNKNOWN_STATUS)
+            return UNKNOWN_STATUS
+
+        failure = None
+        spec = None
+        try:
+            spec = repository.parse_repository(
+                self._repository_dir(model_name))
+        except RepositoryInvalid as error:
+            failure = ModelStatus(
+                ModelState.FAILED,
+                "{0} {1}".format(REPOSITORY_INVALID, _clipped(str(error))))
+
+        with self._lock:
+            entry = self._models.get(model_name)
+            if entry is not None and entry.status.state in _ACTIVE_STATES:
+                # Another request got there first.
+                return entry.status
+            previous = (entry.status if entry is not None
+                        else self._disk_status(model_name))
+            if self._closed:
+                return previous
+            if failure is not None:
+                self._models[model_name] = _Model(model_name, failure)
+                status = failure
+            else:
+                # With the entry and the marker changed under one lock, a
+                # tracked model never has an unload marker.
+                self._remove_unload_marker(model_name)
+                status = ModelStatus(ModelState.LOADING, PROGRESS_QUEUED)
+                entry = _Model(model_name, status, spec=spec)
+                self._models[model_name] = entry
+                self._queue.put(entry)
+                if self._worker is None:
+                    self._worker = threading.Thread(
+                        target=self._run_loads, name="llamacpp-load",
+                        daemon=True)
+                    self._worker.start()
+        self._log_transition(model_name, previous, status)
+        return status
+
+    async def load(self, model_name: str) -> ModelStatus:
+        """:meth:`request_load`, for the Control_Server."""
+        return self.request_load(model_name)
+
+    def unload(self, model_name: str) -> bool:
+        """Forget the model and record the explicit unload, after which
+        the name reports ``UNLOADED``; then stop its engine process and
+        return once that has exited. A load that is under way ends.
+        Returns whether the manager was tracking the model.
+
+        The engine gets the stop grace period after ``SIGTERM`` and is
+        killed then. The unload succeeds when the marker cannot be
+        written.
+        """
+        if not _is_model_name(model_name):
+            return False
+        with self._lock:
+            entry = self._models.pop(model_name, None)
+            process = None
+            loading = False
+            if entry is not None:
+                entry.cancel.set()
+                process = entry.process
+                loading = self._loading is entry
+                previous = entry.status
+            else:
+                previous = self._disk_status(model_name)
+            # Recorded with the removal of the entry, under the one lock:
+            # from here on the name reports UNLOADED, and never STAGED
+            # while its engine stops.
+            self._write_unload_marker(model_name)
+            status = self._disk_status(model_name)
+        if status.state is not previous.state:
+            self._log_transition(model_name, previous, status)
+        if process is not None:
+            process.signal_stop()
+        if loading:
+            # The worker ends this load now, and stops an engine that it
+            # was starting at this moment.
+            entry.done.wait(
+                self._stop_grace_s + engine_process.KILL_WAIT_S + 1.0)
+        if process is not None:
+            process.wait_stopped()
+            if process.is_running:
+                logger.error(
+                    "llama.cpp model %s: the engine is still running after "
+                    "the unload", model_name)
+        return entry is not None
+
+    def shutdown(self) -> None:
+        """Stop every engine process when the backend shuts down: set
+        every cancel flag, send ``SIGTERM`` to every engine, and then wait
+        for all of them against one deadline, the stop grace period after
+        the first signal. An engine that is still running then is killed.
+
+        No unload is recorded, so the models are loaded again after a
+        backend start. Afterwards no load is accepted.
+        """
+        with self._lock:
+            self._closed = True
+            entries = list(self._models.values())
+            self._models.clear()
+            for entry in entries:
+                entry.cancel.set()
+            loading = self._loading
+            worker = self._worker
+        self._queue.put(None)
+        processes = [entry.process for entry in entries
+                     if entry.process is not None]
+        deadline = self._clock() + self._stop_grace_s
+        for process in processes:
+            process.signal_stop()
+        if loading is not None:
+            # The worker ends the load it was running, and stops an engine
+            # that it was starting at this moment.
+            loading.done.wait(max(0.0, deadline - self._clock()))
+        for process in processes:
+            process.wait_stopped(deadline)
+        if worker is not None:
+            worker.join(max(0.0, deadline - self._clock()))
+        if entries:
+            logger.info(
+                "llama.cpp runtime: shut down; stopped the engines of %s",
+                ", ".join(sorted(entry.name for entry in entries)))
+
+    def _remove_unload_marker(self, model_name: str) -> None:
+        directory = self._repository_dir(model_name)
+        if directory is None:
+            return
+        try:
+            os.unlink(os.path.join(directory, constants.UNLOAD_MARKER_NAME))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning(
+                "llama.cpp model %s: the unload marker could not be "
+                "removed; the load goes on", model_name, exc_info=True)
+
+    def _write_unload_marker(self, model_name: str) -> None:
+        """Record an explicit unload in the staged repository, so that the
+        model reports ``UNLOADED`` and is not loaded again after a backend
+        start. The content is for a reader; only the file's existence
+        counts."""
+        if not self._staged(model_name):
+            return
+        path = os.path.join(
+            self._repository_dir(model_name), constants.UNLOAD_MARKER_NAME)
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({
+                    "marker": "explicit unload",
+                    "unloaded_at_utc": datetime.now(
+                        timezone.utc).isoformat()}, handle)
+        except OSError:
+            logger.warning(
+                "llama.cpp model %s: the unload marker could not be "
+                "written; the unload succeeds, and the model is loaded "
+                "again after a backend start", model_name, exc_info=True)
+
+    # -------------------------------------------------- the load worker
+
+    def _run_loads(self) -> None:
+        """The worker: one load at a time, in the order of the requests."""
+        while True:
+            entry = self._queue.get()
+            if entry is None:
+                return
+            with self._lock:
+                self._loading = entry
+            try:
+                self._load(entry)
+            except Exception:  # noqa: BLE001 - the worker outlives every load
+                logger.exception(
+                    "llama.cpp model %s: the load worker failed", entry.name)
+            finally:
+                with self._lock:
+                    self._loading = None
+                entry.done.set()
+
+    def _load(self, entry: _Model) -> None:
+        """The steps of one load. A failed step sets the model ``FAILED``
+        with the step's category; a cancelled load changes nothing."""
+        category = WEIGHTS_UNAVAILABLE
+        try:
+            self._begin_step(entry, PROGRESS_WEIGHTS)
+            weights_dir = self._locate_weights(entry.spec)
+            category = PREFLIGHT_REFUSED
+            self._begin_step(entry, PROGRESS_PREFLIGHT)
+            chosen = self._choose_gpu(entry.name)
+            category = ENGINE_START_FAILED
+            self._begin_step(entry, PROGRESS_ENGINE)
+            # Here, off the event loop, so that the model's first request
+            # does not pay for it there.
+            _tls_context()
+            process = self._engine_factory(
+                entry.spec, weights_dir, chosen.uuid, self._engine_exited)
+            with self._lock:
+                if not self._current(entry):
+                    raise _LoadCancelled()
+                entry.process = process
+            process.start(entry.cancel)
+        except (_LoadCancelled, EngineStartCancelled):
+            logger.info("llama.cpp model %s: the load was cancelled",
+                        entry.name)
+            return
+        except (_LoadFailure, EngineStartError) as failure:
+            self._fail(entry, failure.reason)
+            return
+        except Exception as error:  # noqa: BLE001 - never left LOADING
+            logger.exception(
+                "llama.cpp model %s: the load failed unexpectedly",
+                entry.name)
+            self._fail(entry, "{0} the load failed unexpectedly: {1}".format(
+                category, _clipped(_error_text(error))))
+            return
+
+        ready = ModelStatus(ModelState.READY)
+        with self._lock:
+            current = self._current(entry)
+            if current:
+                previous, entry.status = entry.status, ready
+        if not current:
+            # Unloaded between the engine's last health poll and here.
+            process.stop()
+            return
+        self._log_transition(entry.name, previous, ready)
+        if not process.is_running:
+            # It exited before the model was READY, when its exit report
+            # found nothing to change.
+            self._engine_exited(process)
+
+    def _current(self, entry: _Model) -> bool:
+        """Whether ``entry`` is still the model's entry and its load was
+        not cancelled. Call with the lock held."""
+        return (not entry.cancel.is_set()
+                and self._models.get(entry.name) is entry)
+
+    def _begin_step(self, entry: _Model, phrase: str) -> None:
+        """Between two steps of a load: end a cancelled load, and record
+        where the load is."""
+        with self._lock:
+            if not self._current(entry):
+                raise _LoadCancelled()
+            entry.status = ModelStatus(ModelState.LOADING, phrase)
+        logger.info("llama.cpp model %s: %s", entry.name, phrase)
+
+    def _fail(self, entry: _Model, reason: str) -> None:
+        """Set this model, and no other, ``FAILED``."""
+        failed = ModelStatus(ModelState.FAILED, reason)
+        with self._lock:
+            if self._models.get(entry.name) is not entry:
+                return  # unloaded meanwhile
+            previous, entry.status = entry.status, failed
+            entry.process = None
+        self._log_transition(entry.name, previous, failed)
+
+    def _engine_exited(self, process: Any) -> None:
+        """The engine process of a ``READY`` model has exited: the model
+        is ``FAILED`` with the exit code and the last lines of the engine's
+        log. Called by the engine process, on its own thread, and by the
+        load worker; it may wait for the engine's last output."""
+        reason = "{0} {1}".format(ENGINE_EXITED, process.describe_exit())
+        failed = ModelStatus(ModelState.FAILED, reason)
+        with self._lock:
+            entry = self._models.get(process.model_name)
+            if (entry is None or entry.process is not process
+                    or entry.status.state is not ModelState.READY):
+                return
+            previous, entry.status = entry.status, failed
+            entry.process = None
+        self._log_transition(process.model_name, previous, failed)
+
+    def _locate_weights(self, spec: RepositorySpec) -> str:
+        """The directory of the model's weight files in the weights store,
+        ``{weights_dir}/{owner}--{name}/{revision}``, after every file was
+        found there with its registered size."""
+        owner, _, name = spec.huggingface_repo.partition("/")
+        directory = _path_under(
+            self.weights_dir, "{0}--{1}".format(owner, name), spec.revision)
+        if directory is None:
+            raise _LoadFailure(
+                WEIGHTS_UNAVAILABLE,
+                "the weights of {0} at {1} are not below the weights store "
+                "{2}".format(spec.huggingface_repo, spec.revision,
+                             self.weights_dir))
+        for entry in spec.files:
+            path = _path_under(directory, entry.path)
+            if path is None:
+                raise _LoadFailure(
+                    WEIGHTS_UNAVAILABLE,
+                    "the file {0} is not below {1}".format(
+                        entry.path, directory))
+            try:
+                size = os.path.getsize(path) if os.path.isfile(path) else None
+            except OSError:
+                size = None
+            if size is None:
+                raise _LoadFailure(
+                    WEIGHTS_UNAVAILABLE,
+                    "the file {0} is not in the weights store".format(path))
+            if size != entry.size:
+                raise _LoadFailure(
+                    WEIGHTS_UNAVAILABLE,
+                    "the file {0} has {1} bytes, and {2} are "
+                    "registered".format(path, size, entry.size))
+        return directory
+
+    def _choose_gpu(self, model_name: str) -> gpu.Gpu:
+        """The preflight of this stage: list the GPUs, read the allow-list
+        of the LocalServer configuration, and choose the candidate with
+        the most free memory. A model's memory requirement is not known
+        yet, so every candidate qualifies."""
+        try:
+            gpus = self._list_gpus()
+        except gpu.GpuListingError as error:
+            raise _LoadFailure(
+                PREFLIGHT_REFUSED,
+                "the GPUs could not be listed: {0}".format(
+                    error.reason)) from error
+        try:
+            configuration = localserver_config.read_localserver_config(
+                self._config_reader)
+            allow_list = gpu.parse_text_generation_gpus(
+                configuration.get(gpu.TEXT_GENERATION_GPUS_KEY))
+        except (localserver_config.LocalServerConfigUnreadable,
+                gpu.TextGenerationGpusInvalid) as error:
+            # A configuration that cannot be read is never taken for one
+            # without an allow-list.
+            raise _LoadFailure(PREFLIGHT_REFUSED, str(error)) from error
+        selection = gpu.select_gpu(gpus, allow_list, 0, 0)
+        for uuid in selection.missing:
+            logger.warning(
+                "llama.cpp model %s: the GPU %s, listed in %s, is not "
+                "present and is skipped", model_name, uuid,
+                gpu.TEXT_GENERATION_GPUS_KEY)
+        if selection.gpu is None:
+            raise _LoadFailure(PREFLIGHT_REFUSED, selection.refusal)
+        chosen = selection.gpu
+        logger.info(
+            "llama.cpp model %s: chose GPU %d (%s, %s) with %d MiB free",
+            model_name, chosen.index, chosen.uuid, chosen.name,
+            chosen.memory_free_mib)
+        return chosen
+
+    # ------------------------------------------------------- generation
+
+    async def generate(
+        self,
+        model_name: str,
+        prompt: str,
+        sampling_params: Optional[Mapping[str, Any]] = None,
+        image: Optional[bytes] = None,
+        reference_image: Optional[bytes] = None,
+        system_prompt: Optional[str] = None,
+    ) -> str:
+        """Generate to completion and return the answer.
+
+        ``image`` and ``reference_image`` are encoded image bytes. A model
+        without a vision projector generates from the text alone.
+
+        Raises ``ModelUnavailableError`` with the model's status when the
+        model is not ``READY``, or when its engine process has exited,
+        which sets it ``FAILED``. Raises ``GenerationError`` otherwise:
+        with ``retryable = True`` for a connection that was refused, reset
+        or closed before the answer was complete, and without it for a
+        time-out, an error status of the engine, an answer without content
+        and an answer that used up ``max_tokens`` before it began.
+        """
+        details = await self.generate_with_details(
+            model_name, prompt, sampling_params, image, reference_image,
+            system_prompt)
+        return details.text
+
+    async def generate_with_breakdown(
+        self,
+        model_name: str,
+        prompt: str,
+        sampling_params: Optional[Mapping[str, Any]] = None,
+        image: Optional[bytes] = None,
+        reference_image: Optional[bytes] = None,
+        system_prompt: Optional[str] = None,
+    ) -> Tuple[str, Optional[GenerationPhaseBreakdown]]:
+        """:meth:`generate`, with the phase and token breakdown of the
+        call."""
+        details = await self.generate_with_details(
+            model_name, prompt, sampling_params, image, reference_image,
+            system_prompt)
+        return details.text, details.breakdown
+
+    async def generate_with_details(
+        self,
+        model_name: str,
+        prompt: str,
+        sampling_params: Optional[Mapping[str, Any]] = None,
+        image: Optional[bytes] = None,
+        reference_image: Optional[bytes] = None,
+        system_prompt: Optional[str] = None,
+    ) -> GenerationDetails:
+        """:meth:`generate`, with the breakdown and the reasoning text of
+        the call (:class:`GenerationDetails`). The three share this one
+        request to the engine."""
+        serving, level, body = self._chat_request(
+            model_name, prompt, sampling_params, image, reference_image,
+            system_prompt, stream=False)
+        read_limit = constants.ENGINE_GENERATE_READ_TIMEOUT_S
+        try:
+            async with self._client(serving, read_limit) as client:
+                response = await client.post(CHAT_PATH, json=body)
+        except asyncio.CancelledError:
+            logger.warning(
+                "llama.cpp model %s: the generation was cancelled; its "
+                "connection to the engine is closed", model_name)
+            raise
+        except httpx.TimeoutException as error:
+            raise self._timed_out(serving, error, read_limit) from error
+        except httpx.TransportError as error:
+            raise await self._connection_failed(
+                serving, _error_text(error)) from error
+        if response.status_code != 200:
+            raise self._failed(
+                serving, _status_reason("the chat request", response))
+        payload = _json_body(response)
+        try:
+            answer = chat.parse_chat_response(
+                model_name, payload, body.get("max_tokens"), level)
+        except GenerationError as error:
+            logger.warning("llama.cpp model %s: %s", model_name, error.reason)
+            raise
+        return GenerationDetails(
+            text=answer.text,
+            breakdown=chat.breakdown_from_response(payload, image is not None),
+            reasoning_text=answer.reasoning_text)
+
+    async def generate_stream(
+        self,
+        model_name: str,
+        prompt: str,
+        sampling_params: Optional[Mapping[str, Any]] = None,
+        image: Optional[bytes] = None,
+        reference_image: Optional[bytes] = None,
+        system_prompt: Optional[str] = None,
+    ) -> AsyncIterator[str]:
+        """Async iterator of the answer's tokens, in generation order.
+
+        Only a chunk with answer text yields a token: the reasoning is
+        never part of a stream. The errors are those of :meth:`generate`,
+        raised after the tokens that were yielded. An error the engine
+        reports inside the stream is raised with the engine's message and
+        is not retryable. A stream that ends before its end marker is a
+        failed connection. Closing the iterator closes the connection.
+        """
+        serving, level, body = self._chat_request(
+            model_name, prompt, sampling_params, image, reference_image,
+            system_prompt, stream=True)
+        read_limit = constants.ENGINE_STREAM_READ_TIMEOUT_S
+        yielded = False
+        broken = "the engine's stream ended before its end marker"
+        try:
+            async with self._client(serving, read_limit) as client:
+                async with client.stream(
+                        "POST", CHAT_PATH, json=body) as response:
+                    if response.status_code != 200:
+                        await response.aread()
+                        raise self._failed(serving, _status_reason(
+                            "the chat request", response))
+                    async for line in response.aiter_lines():
+                        event = chat.parse_stream_line(line)
+                        if event.kind == chat.STREAM_SKIP:
+                            continue
+                        if event.kind == chat.STREAM_DONE:
+                            return
+                        if event.kind == chat.STREAM_ERROR:
+                            raise self._failed(serving, event.message)
+                        if event.kind == chat.STREAM_TRANSPORT_FAILURE:
+                            broken = event.message
+                            break
+                        if event.token is not None:
+                            yielded = True
+                            yield event.token
+                        if (event.finish_reason == chat.FINISH_LENGTH
+                                and not yielded):
+                            raise self._failed(
+                                serving, chat.token_limit_reason(
+                                    body.get("max_tokens"), level),
+                                logging.WARNING)
+        except (GeneratorExit, asyncio.CancelledError):
+            logger.info(
+                "llama.cpp model %s: the caller left the stream; its "
+                "connection to the engine is closed", model_name)
+            raise
+        except httpx.TimeoutException as error:
+            raise self._timed_out(serving, error, read_limit) from error
+        except httpx.TransportError as error:
+            raise await self._connection_failed(
+                serving, _error_text(error)) from error
+        raise await self._connection_failed(serving, broken)
+
+    async def validate_request_text(
+        self, model_name: str, fields: Mapping[str, Optional[str]],
+    ) -> List[Dict[str, str]]:
+        """The control-token check of a request's texts.
+
+        ``fields`` maps a field name (``prompt``, ``system_prompt``) to
+        its text. Each text that is not empty is tokenized twice, with and
+        without the parsing of special tokens. Token lists that differ
+        mean that the tokenizer reads part of the text as a control token,
+        and give the finding ``{"field": <name>, "reason": ...}``. An
+        absent or empty text gives none.
+
+        When the check cannot be made, it raises ``GenerationError``, or
+        ``ModelUnavailableError`` when the model is not ``READY`` (any
+        more), so that no request is generated unchecked.
+        """
+        serving = self._serving(model_name)
+        texts = [(name, text) for name, text in (fields or {}).items()
+                 if isinstance(text, str) and text]
+        if not texts:
+            return []
+        try:
+            return await self._control_token_findings(serving, texts)
+        except GenerationError as error:
+            status = self.state(model_name)
+            if status.state is not ModelState.READY:
+                raise ModelUnavailableError(model_name, status) from error
+            raise
+
+    async def _control_token_findings(
+        self, serving: _Serving, texts: Sequence[Tuple[str, str]],
+    ) -> List[Dict[str, str]]:
+        findings = []
+        read_limit = constants.ENGINE_TOKENIZE_READ_TIMEOUT_S
+        try:
+            async with self._client(serving, read_limit) as client:
+                for name, text in texts:
+                    parsed = await self._tokenize(client, serving, text, True)
+                    literal = await self._tokenize(
+                        client, serving, text, False)
+                    if parsed != literal:
+                        findings.append(
+                            {"field": name, "reason": CONTROL_TOKEN_REASON})
+        except httpx.TimeoutException as error:
+            raise self._timed_out(serving, error, read_limit) from error
+        except httpx.TransportError as error:
+            raise await self._connection_failed(
+                serving, _error_text(error)) from error
+        return findings
+
+    async def _tokenize(self, client: httpx.AsyncClient, serving: _Serving,
+                        text: str, parse_special: bool) -> List[Any]:
+        response = await client.post(TOKENIZE_PATH, json={
+            "content": text, "add_special": False,
+            "parse_special": parse_special})
+        if response.status_code != 200:
+            raise self._failed(
+                serving, _status_reason("the tokenize request", response))
+        payload = _json_body(response)
+        tokens = payload.get("tokens") if isinstance(payload, dict) else None
+        if not isinstance(tokens, list):
+            raise self._failed(
+                serving,
+                "the engine's answer to the tokenize request holds no "
+                "token list")
+        return tokens
+
+    # --------------------------------------------- the engine connection
+
+    def _serving(self, model_name: str) -> _Serving:
+        """The ``READY`` model of this name. Raises
+        ``ModelUnavailableError`` with the status of any other."""
+        with self._lock:
+            entry = (self._models.get(model_name)
+                     if isinstance(model_name, str) else None)
+            if entry is not None and entry.status.state is ModelState.READY:
+                return _Serving(model_name, entry.process, entry.spec)
+            status = entry.status if entry is not None else None
+        raise ModelUnavailableError(
+            model_name, status if status is not None
+            else self.state(model_name))
+
+    def _reasoning_level(self) -> str:
+        """The reasoning effort of a request that names none: the device's
+        level now, an in-memory read."""
+        if self._reasoning_setting is None:
+            return constants.DEFAULT_REASONING_EFFORT
+        return self._reasoning_setting.current()
+
+    def _chat_request(
+        self, model_name: str, prompt: str,
+        sampling_params: Optional[Mapping[str, Any]],
+        image: Optional[bytes], reference_image: Optional[bytes],
+        system_prompt: Optional[str], stream: bool,
+    ) -> Tuple[_Serving, str, Dict[str, Any]]:
+        """The ``READY`` model, the reasoning effort and the body of one
+        chat request. Nothing is sent when it raises."""
+        serving = self._serving(model_name)
+        level = self._reasoning_level()
+        if image is not None and serving.spec.mmproj_file is None:
+            logger.warning(
+                "llama.cpp model %s has no vision projector; the image of "
+                "the request is left out and the answer is generated from "
+                "the text alone", model_name)
+            image = reference_image = None
+        try:
+            body = chat.build_chat_request(
+                model_name, prompt, sampling_params, image, reference_image,
+                system_prompt, level=level,
+                caps=serving.process.capabilities, stream=stream)
+        except GenerationError as error:
+            logger.warning(
+                "llama.cpp model %s: %s; nothing was sent to the engine",
+                model_name, error.reason)
+            raise
+        return serving, level, body
+
+    @staticmethod
+    def _client(serving: _Serving, read_limit: float) -> httpx.AsyncClient:
+        """The client of one call, to be used in an ``async with`` block:
+        the engine's address and key, and the limits of the call. The
+        backend's proxy settings do not apply to a loopback request."""
+        return httpx.AsyncClient(
+            base_url=serving.process.base_url,
+            headers={"Authorization": "Bearer " + serving.process.api_key},
+            timeout=httpx.Timeout(
+                connect=constants.ENGINE_HTTP_CONNECT_TIMEOUT_S,
+                read=read_limit,
+                write=constants.ENGINE_HTTP_WRITE_TIMEOUT_S,
+                pool=constants.ENGINE_HTTP_POOL_TIMEOUT_S),
+            verify=_tls_context(), trust_env=False)
+
+    @staticmethod
+    def _failed(serving: _Serving, reason: str,
+                level: int = logging.ERROR) -> GenerationError:
+        """A generation error that is not retryable, logged."""
+        logger.log(level, "llama.cpp model %s: %s", serving.name, reason)
+        return GenerationError(serving.name, reason)
+
+    def _timed_out(self, serving: _Serving, error: httpx.TimeoutException,
+                   read_limit: float) -> GenerationError:
+        """The error for a request that ran into one of its limits. It is
+        not retryable: the engine may still be working on the request."""
+        kind = type(error).__name__
+        if kind == "ReadTimeout":
+            kind += "; the read limit is {0:g} s".format(read_limit)
+        return self._failed(
+            serving, "the request to the engine timed out ({0})".format(kind))
+
+    async def _connection_failed(self, serving: _Serving,
+                                 cause: str) -> Exception:
+        """The error for a connection to the engine that was refused,
+        reset, or closed before the answer was complete.
+
+        When the engine process has exited, the model is ``FAILED`` and
+        the error is ``ModelUnavailableError`` with that status. While the
+        process runs, the failure is transient: a ``GenerationError`` with
+        ``retryable = True``, the attribute the device API's retry rule
+        reads, and the model stays ``READY``.
+        """
+        status = await self._status_after_exit(serving)
+        if status is not None and status.state is not ModelState.READY:
+            return ModelUnavailableError(serving.name, status)
+        reason = "the connection to the engine failed: {0}".format(cause)
+        logger.warning("llama.cpp model %s: %s", serving.name, reason)
+        failure = GenerationError(serving.name, reason)
+        failure.retryable = True
+        return failure
+
+    async def _status_after_exit(
+            self, serving: _Serving) -> Optional[ModelStatus]:
+        """After a failed connection: the model's status once its engine
+        process has exited and the exit was recorded, or ``None`` when the
+        process runs. Waits without blocking the event loop
+        (``EXIT_NOTICE_S``)."""
+        waited, limit = 0.0, EXIT_NOTICE_S
+        while True:
+            if not serving.process.is_running:
+                with self._lock:
+                    entry = self._models.get(serving.name)
+                    recorded = not (
+                        entry is not None
+                        and entry.process is serving.process
+                        and entry.status.state is ModelState.READY)
+                if recorded:
+                    return self.state(serving.name)
+                # The process's own thread reports the exit in a moment.
+                limit = EXIT_REPORT_S
+            if waited >= limit:
+                return None
+            await asyncio.sleep(_EXIT_POLL_S)
+            waited += _EXIT_POLL_S

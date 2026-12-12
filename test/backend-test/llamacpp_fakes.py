@@ -52,6 +52,18 @@ An answer is a :class:`Json`, :class:`Raw`, :class:`Stream` or
 waits before it answers, until the test releases it or the client closes
 the connection. A ``Hold`` can also stand between two lines of a
 ``Stream``, which keeps the stream open.
+
+:class:`RuntimeHarness` puts the real runtime manager on these fakes, over
+temporary directories, with a scripted GPU listing and component
+configuration. It imports the runtime when it is created, not when this
+module is imported::
+
+    runtime = RuntimeHarness(tmp_path)
+    runtime.stage("model-a")                  # model.json and the weights
+    assert runtime.load("model-a").state.value == "READY"
+    runtime.engine("model-a").chat = [Json(completion("4"))]
+    text = asyncio.run(runtime.manager.generate("model-a", "2+2?"))
+    runtime.close()                           # at the end of the test
 """
 import http.server
 import json
@@ -61,9 +73,11 @@ import select
 import signal
 import socket
 import socketserver
+import stat
 import subprocess
 import threading
 import time
+import types
 
 #: What ``/props`` answers by default: a chat template that takes a
 #: reasoning effort at three levels.
@@ -235,6 +249,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     #: Ends a handler thread whose client neither sends nor closes.
     timeout = 30
+    #: An answer goes out as two writes, the headers and the body. On a
+    #: connection that a client uses again, the second would wait about
+    #: 40 ms for the client's delayed acknowledgement of the first.
+    disable_nagle_algorithm = True
 
     def log_message(self, format, *args):  # noqa: A002 - the base's name
         pass
@@ -703,3 +721,219 @@ def free_port_range(count=4):
         if all(_is_free(port) for port in range(first, first + count)):
             return first, first + count - 1
     raise RuntimeError("no {0} consecutive free ports found".format(count))
+
+
+# ---------------------------------------------------------------------------
+# A staged repository and the runtime manager on the fakes
+# ---------------------------------------------------------------------------
+
+#: The engine binary of a harness. Nothing reads its directory: the reader
+#: of directory entries is :func:`root_owned_directory`.
+SERVER_BIN = "/opt/dda/llama.cpp/bin/llama-server"
+
+#: A made-up GPU UUID of the valid shape, and what the component
+#: configuration of a harness holds.
+GPU_UUID = "GPU-00000000-0000-0000-0000-000000000001"
+DEFAULT_CONFIGURATION = {"StreamShadowName": "camera-shadow",
+                         "TextGenerationGpus": ""}
+
+
+def wait_until(condition, timeout=5.0, interval=0.001):
+    """Poll ``condition`` until it holds; True when it did in time."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(interval)
+    return bool(condition())
+
+
+def root_owned_directory(path):
+    """Stands in for ``os.lstat`` on the engine's directory and its
+    parents: each is a directory that only root can write, so a test needs
+    no ``/opt`` and does not run as root."""
+    return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+
+
+def repository_document(model_name="model-a", projector=True, **settings):
+    """A valid ``model.json`` document: one model file of 11 bytes, with
+    ``projector`` a projector file of 7 bytes, and the engine settings
+    with ``settings`` over them."""
+    files = [{"role": "model", "path": model_name + ".gguf", "size": 11,
+              "sha256": "0" * 64}]
+    if projector:
+        files.append({"role": "mmproj",
+                      "path": "mmproj-" + model_name + ".gguf", "size": 7,
+                      "sha256": "1" * 64})
+    configuration = {
+        "ctx_size": 4096, "image_min_tokens": 1024, "image_max_tokens": None,
+        "cache_ram_mib": 0, "target_gpu_memory_mib": None}
+    configuration.update(settings)
+    return {
+        "schema_version": 1, "engine": "llamacpp", "model_name": model_name,
+        "source": {"huggingface_repo": "org/" + model_name,
+                   "revision": "a" * 40, "files": files},
+        "engine_configuration": configuration,
+    }
+
+
+def weights_directory(weights_dir, document):
+    """Where the weights store keeps the files of ``document``:
+    ``{weights_dir}/{owner}--{name}/{revision}``."""
+    source = document["source"]
+    return os.path.join(
+        weights_dir, source["huggingface_repo"].replace("/", "--"),
+        source["revision"])
+
+
+def write_weights(weights_dir, document):
+    """Put a file of the registered size into the weights store for every
+    file of ``document``. Returns the model's directory there."""
+    directory = weights_directory(weights_dir, document)
+    for entry in document["source"]["files"]:
+        path = os.path.join(directory, entry["path"])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(b"\0" * entry["size"])
+    return directory
+
+
+def stage_repository(model_dir, weights_dir, model_name="model-a",
+                     projector=True, document=None, weights=True):
+    """Stage a repository by hand: write ``{model_dir}/{model_name}/
+    model.json`` and, unless ``weights`` is false, its files into the
+    weights store. ``document`` is written as it is, valid or not; a text
+    is written as the file's content. Returns the document."""
+    if document is None:
+        document = repository_document(model_name, projector)
+    directory = os.path.join(model_dir, model_name)
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "model.json"), "w",
+              encoding="utf-8") as handle:
+        if isinstance(document, str):
+            handle.write(document)
+        else:
+            json.dump(document, handle)
+    if weights and isinstance(document, dict):
+        write_weights(weights_dir, document)
+    return document
+
+
+class RuntimeHarness:
+    """The runtime manager on the fakes (module docstring).
+
+    ``root`` is an empty temporary directory. Each load starts a
+    :class:`FakeChild` through ``popen``, which a test may replace before
+    a load. The health poll and the ``/props`` read are the real ones.
+
+    Scripting, all of it changeable between loads:
+
+    * ``gpus``: what the GPU listing returns, a list of
+      ``llamacpp_runtime.gpu.Gpu``. An exception is raised instead, and a
+      function is called for the list.
+    * ``config``: what the read of the component configuration returns;
+      an exception is raised instead.
+    * ``engine_options``: keyword options of every engine process the
+      manager creates (``health_probe``, ``start_timeout_s``, ``clock``,
+      ``environ`` and the others of ``EngineProcess``).
+    * ``engine_class``: the class of those engine processes,
+      ``EngineProcess`` unless a test replaces it.
+
+    ``processes`` holds every engine process the manager created.
+    Keyword arguments beyond ``popen`` and ``reasoning_setting`` go to the
+    manager.
+    """
+
+    def __init__(self, root, popen=None, reasoning_setting=None,
+                 **manager_options):
+        from llamacpp_runtime.engine_process import EngineProcess
+        from llamacpp_runtime.gpu import Gpu
+        from llamacpp_runtime.manager import LlamaCppRuntimeManager
+
+        root = str(root)
+        self.model_dir = os.path.join(root, "model_repo")
+        self.weights_dir = os.path.join(root, "weights")
+        os.makedirs(self.model_dir)
+        os.makedirs(self.weights_dir)
+        self.popen = popen if popen is not None else FakePopen()
+        self.gpus = [Gpu(index=0, uuid=GPU_UUID, name="Tesla PG500-216",
+                         memory_total_mib=32768, memory_used_mib=10,
+                         memory_free_mib=32484)]
+        self.config = dict(DEFAULT_CONFIGURATION)
+        self.engine_options = dict(
+            lstat=root_owned_directory, environ={"PATH": "/usr/bin"},
+            server_bin=SERVER_BIN, state_dir=os.path.join(root, "run"),
+            cuda_cache_dir=os.path.join(root, "cuda_cache"),
+            port_range=free_port_range(4), poll_interval_s=0.005,
+            stop_grace_s=2.0)
+        self.engine_class = EngineProcess
+        self.processes = []
+        self._popens = [self.popen]
+        manager_options.setdefault("stop_grace_s", 2.0)
+        self.manager = LlamaCppRuntimeManager(
+            model_dir=self.model_dir, weights_dir=self.weights_dir,
+            reasoning_setting=reasoning_setting, list_gpus=self._list_gpus,
+            config_reader=self._read_config, engine_factory=self._engine,
+            **manager_options)
+
+    # ------------------------------------------- the manager's injections
+
+    def _list_gpus(self):
+        if isinstance(self.gpus, Exception):
+            raise self.gpus
+        if callable(self.gpus):
+            return self.gpus()
+        return list(self.gpus)
+
+    def _read_config(self):
+        if isinstance(self.config, Exception):
+            raise self.config
+        return self.config
+
+    def _engine(self, spec, weights_dir, gpu_uuid, on_exit):
+        options = dict(self.engine_options)
+        popen = options.setdefault("popen", self.popen)
+        if popen not in self._popens:
+            self._popens.append(popen)
+        process = self.engine_class(
+            spec, weights_dir, gpu_uuid, on_exit, **options)
+        self.processes.append(process)
+        return process
+
+    # ------------------------------------------------------- for the test
+
+    def stage(self, model_name="model-a", **options):
+        """:func:`stage_repository` into this harness's directories."""
+        return stage_repository(
+            self.model_dir, self.weights_dir, model_name, **options)
+
+    def state(self, model_name="model-a"):
+        """The name of the model's state."""
+        return self.manager.state(model_name).state.value
+
+    def wait_for_state(self, model_name, state, timeout=5.0):
+        """Wait until the model is in the state of this name; True when it
+        got there in time."""
+        return wait_until(lambda: self.state(model_name) == state, timeout)
+
+    def load(self, model_name="model-a", timeout=5.0):
+        """Request the load and wait until the model has left ``LOADING``.
+        Returns its status then."""
+        self.manager.request_load(model_name)
+        wait_until(lambda: self.state(model_name) != "LOADING", timeout)
+        return self.manager.state(model_name)
+
+    def child(self, model_name="model-a"):
+        """The fake child that was started last for the model."""
+        return self.popen.child_of(model_name)
+
+    def engine(self, model_name="model-a"):
+        """The fake engine of the model's child."""
+        return self.child(model_name).engine
+
+    def close(self):
+        """Shut the manager down and end every child. Call it when a test
+        ends."""
+        self.manager.shutdown()
+        for popen in self._popens:
+            popen.close()
