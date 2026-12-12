@@ -37,6 +37,15 @@ surface: when the runtime exposes it, the non-streaming handler uses it
 to add the additive ``generation_metrics`` response field; fakes
 without it keep working and simply produce no metrics
 (vllm-workflow-latency-optimization Requirements 1.1, 9.2).
+
+Two more methods are optional on that surface, and the llama.cpp
+runtime manager has both (llamacpp-engine-support Requirements 4.6,
+4.12): ``validate_request_text``, the control-token check both handlers
+make before they generate, and ``generate_with_details``, which the
+non-streaming handler calls in place of ``generate_with_breakdown`` and
+whose reasoning text becomes the ``reasoning_text`` response field. A
+runtime without them, which the vLLM manager is, is served exactly as
+before.
 """
 
 # System Modules
@@ -487,6 +496,48 @@ def _validate(
     return result
 
 
+async def _control_token_response(
+    runtime: Any, model_name: str, effective: Dict[str, Any]
+) -> Optional[JSONResponse]:
+    """The response that ends a request at the runtime's control-token
+    check, or None when the request may be generated
+    (llamacpp-engine-support Requirement 4.6).
+
+    A runtime with a callable ``validate_request_text`` is asked whether
+    its tokenizer reads part of the request's ``prompt`` or
+    ``system_prompt`` as a control token. Findings answer 422 in the
+    form of :func:`_validate`. A check that cannot be made answers as a
+    failed generation does, 409 with the model's state when the model is
+    no longer READY and 502 with the reason otherwise, so that no
+    request is generated unchecked. A runtime without the method, which
+    the vLLM manager is, has no such check.
+    """
+    validate_request_text = getattr(runtime, "validate_request_text", None)
+    if not callable(validate_request_text):
+        return None
+    try:
+        findings = await validate_request_text(model_name, {
+            "prompt": effective["prompt"],
+            "system_prompt": effective.get("system_prompt"),
+        })
+    except ModelUnavailableError as err:
+        return JSONResponse(
+            status_code=409,
+            content=_status_content(model_name, err.status),
+        )
+    except Exception as err:  # noqa: BLE001 - mapped, never a 500
+        return JSONResponse(
+            status_code=502,
+            content={
+                "model_name": model_name,
+                "reason": _failure_reason(err),
+            },
+        )
+    if findings:
+        return JSONResponse(status_code=422, content={"findings": findings})
+    return None
+
+
 def _sampling_params(effective: Dict[str, Any]) -> Dict[str, Any]:
     """The vLLM sampling parameters of a normalized request."""
     return {key: effective[key] for key in GENERATION_DEFAULTS}
@@ -579,6 +630,17 @@ async def generate_text(
     Runtimes without the method (injected pre-feature fakes) are served
     through ``generate`` exactly as before and produce no metrics, so
     their response bodies stay byte-identical to pre-feature behavior.
+
+    A runtime with ``validate_request_text`` makes its control-token
+    check after the READY check, and a request the check refuses is not
+    generated (:func:`_control_token_response`). A runtime with
+    ``generate_with_details`` is invoked through it in place of
+    ``generate_with_breakdown``, with the same arguments and under the
+    same timeout and retry rule, and a non-empty reasoning text in its
+    result adds the 200-response field ``reasoning_text``
+    (llamacpp-engine-support Requirements 4.6, 4.12). A runtime without
+    these methods, which the vLLM manager is, takes the path above
+    unchanged.
     """
     effective = _validate(runtime, model_name, body)
     if isinstance(effective, JSONResponse):
@@ -588,9 +650,14 @@ async def generate_text(
     if not_ready is not None:
         return not_ready
 
+    refused = await _control_token_response(runtime, model_name, effective)
+    if refused is not None:
+        return refused
+
     prompt = effective["prompt"]
     sampling_params = _sampling_params(effective)
     generate_kwargs = _generate_kwargs(effective)
+    generate_with_details = getattr(runtime, "generate_with_details", None)
     generate_with_breakdown = getattr(
         runtime, "generate_with_breakdown", None)
     retry_limit = get_retry_limit()
@@ -605,7 +672,18 @@ async def generate_text(
             return _timeout_response(model_name, timeout_seconds)
         try:
             breakdown = None
-            if callable(generate_with_breakdown):
+            reasoning_text = None
+            if callable(generate_with_details):
+                details = await asyncio.wait_for(
+                    generate_with_details(
+                        model_name, prompt, sampling_params,
+                        **generate_kwargs
+                    ),
+                    timeout=remaining,
+                )
+                text, breakdown = details.text, details.breakdown
+                reasoning_text = getattr(details, "reasoning_text", None)
+            elif callable(generate_with_breakdown):
                 text, breakdown = await asyncio.wait_for(
                     generate_with_breakdown(
                         model_name, prompt, sampling_params,
@@ -634,6 +712,12 @@ async def generate_text(
                 # (vllm-workflow-latency-optimization Requirements 1.1,
                 # 9.2).
                 response["generation_metrics"] = breakdown.to_payload()
+            if isinstance(reasoning_text, str) and reasoning_text:
+                # The reasoning text the engine returned beside the
+                # answer; an answer without one, and every answer of a
+                # runtime without generate_with_details, keeps its keys
+                # (llamacpp-engine-support Requirement 4.12).
+                response["reasoning_text"] = reasoning_text
             return response
         except asyncio.TimeoutError:
             # Wall-clock expiry over the whole call, retries included
@@ -688,6 +772,11 @@ async def generate_text_stream(
     a terminal ``{"done": true}``. A mid-stream error stops delivery and
     emits exactly one ``{"error": {"reason": ...}}`` event — no retry,
     no retraction of already-delivered tokens.
+
+    A runtime with ``validate_request_text`` makes its control-token
+    check before the stream starts, as in :func:`generate_text`, so a
+    refused request keeps its 422, 409 or 502 answer and no stream is
+    opened (llamacpp-engine-support Requirement 4.6).
     """
     effective = _validate(runtime, model_name, body)
     if isinstance(effective, JSONResponse):
@@ -696,6 +785,10 @@ async def generate_text_stream(
     not_ready = _not_ready_response(runtime, model_name)
     if not_ready is not None:
         return not_ready
+
+    refused = await _control_token_response(runtime, model_name, effective)
+    if refused is not None:
+        return refused
 
     prompt = effective["prompt"]
     sampling_params = _sampling_params(effective)
