@@ -28,7 +28,7 @@ name: Build gate suites
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci-vllm-hf-cache-golden]
   pull_request:
 
 permissions:
