@@ -1216,7 +1216,8 @@ CATALOG: Tuple[ToolSpec, ...] = (
     # ----------------------------------------------------- text generation
     ToolSpec(
         name='edge_textgen_models_list', title='List text-generation models',
-        description='Lists the vLLM text-generation models loaded on the device.',
+        description=('Lists the text-generation models (vLLM or llama.cpp) loaded '
+                     'on the device.'),
         resource_type='text_generation_model', input_schema=schema(PAGE_ARGS),
         handler_module='endpoints.text_generation',
         handler_function='list_text_generation_models', method='GET',
@@ -1224,8 +1225,9 @@ CATALOG: Tuple[ToolSpec, ...] = (
         result_shape='collection'),
     ToolSpec(
         name='edge_textgen_generate', title='Generate text',
-        description=('Generates text with a loaded vLLM model from a prompt and an '
-                     'optional base64 image; may take up to 130 s.'),
+        description=('Generates text with a loaded text-generation model (vLLM or '
+                     'llama.cpp) from a prompt and an optional base64 image; may '
+                     'take up to 130 s.'),
         resource_type='text_generation_model',
         input_schema=schema({
             'model_name': identifier('A loaded text-generation model.'),
