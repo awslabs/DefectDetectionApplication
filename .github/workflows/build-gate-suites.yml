@@ -1,13 +1,15 @@
 # Run the LocalServer build gate's test suites that need no built image, the
-# station setup suites and the llama.cpp runtime suites.
+# station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites
+# and the amd64Nvidia lifecycle parity test.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
 # only in the next LocalServer build. PR #191 did that: it changed a Portal file
 # whose sha256 the IAM preservation baseline pins, and every check passed. This
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
-# interpreter on every target but JP6), then the station setup suites and the
-# llama.cpp runtime suites.
+# interpreter on every target but JP6), then the station setup suites, the
+# llama.cpp runtime suites, the vLLM HF cache suites and the amd64Nvidia
+# lifecycle parity test.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -17,10 +19,11 @@
 # If a test fails because a pinned file's sha256 changed and the change is
 # intended, update the hash as "How to fix (intended change)" in
 # .kiro/steering/builds.md describes. The same steps apply to the CSI consumer
-# golden in test/backend-test/csi_nvargus_optional/goldens/, although its
-# assertion message says no backend file may change. Steps that select a
-# directory also run new test files added to it: such a file must pass without
-# the image, or be excluded with --ignore.
+# golden in test/backend-test/csi_nvargus_optional/goldens/ and the code
+# baseline golden in test/backend-test/vllm_hf_cache/goldens/, although their
+# assertion messages say no backend file, or no code or recipe, may change.
+# Steps that select a directory also run new test files added to it: such a
+# file must pass without the image, or be excluded with --ignore.
 name: Build gate suites
 
 on:
@@ -49,11 +52,12 @@ jobs:
 
       # pytest and Hypothesis are unpinned, as the gate installs them. The CSI
       # suite reads the recipes with PyYAML, which the image ships, and 13 of
-      # its tests skip without jq.
-      - name: Install pytest, Hypothesis, PyYAML, bats and jq
+      # its tests skip without jq. The vLLM HF cache suite imports
+      # vllm_model_prep.py, which imports Requests, which the image also ships.
+      - name: Install pytest, Hypothesis, PyYAML, Requests, bats and jq
         id: install
         run: |
-          python -m pip install --quiet pytest hypothesis pyyaml
+          python -m pip install --quiet pytest hypothesis pyyaml requests
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends bats jq
 
@@ -148,3 +152,26 @@ jobs:
         run: |
           python -m pytest --noconftest -p no:cacheprovider -v \
             test/backend-test/llamacpp_runtime
+
+      # The tests in test/backend-test/vllm_hf_cache, by directory: HF_HOME in
+      # the backend Compose services, the Compose structure outside HF_HOME,
+      # the sha256 of five recipes and vllm_model_prep.py, and
+      # vllm_model_prep.py's --cleanup, which must leave the HF cache alone.
+      # PYTHONPATH is the gate's, for the dda_triton import.
+      - name: vLLM HF cache suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -v \
+            test/backend-test/vllm_hf_cache
+
+      # The amd64Nvidia LocalServer's lifecycle parity test: the recipe's
+      # health-gated Startup and Shutdown, also run under sh with a stub
+      # docker, its Compose service and its Dockerfile. The other files in
+      # test/backend-test/deploy_reliability do not run here.
+      - name: amd64Nvidia lifecycle parity test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -v \
+            test/backend-test/deploy_reliability/test_amd64_nvidia_lifecycle_parity.py
