@@ -70,17 +70,14 @@ UUID_2 = "GPU-00000000-0000-0000-0000-000000000002"
 UUID_3 = "GPU-00000000-0000-0000-0000-000000000003"
 
 # The listing of a three-GPU workstation: two 32 GiB cards, the first one
-# busy, and an 8 GiB card. The UUIDs are made up. Index, name, memory.total
-# and memory.used are as recorded on such a machine.
-#
-# NOT MEASURED: the memory.free column, the last one, is written by hand as
-# total less used less 274 MiB, the amount by which a CUDA process's total
-# on a 32 GiB card (32,494 MiB) is below the card's nvidia-smi total. A
-# measured listing replaces it.
+# busy, and an 8 GiB card. The UUIDs are made up. Every other value is the
+# output of the listing command as measured on such a machine, the
+# memory.free column included. It is below total less used by 273 MiB on
+# the 32 GiB cards and by 118 MiB on the 8 GiB card.
 THREE_GPU_LISTING = (
-    "0, " + UUID_1 + ", Tesla PG500-216, 32768, 17188, 15306\n"
-    "1, " + UUID_2 + ", Tesla PG500-216, 32768, 10, 32484\n"
-    "2, " + UUID_3 + ", Quadro P4000, 8192, 365, 7553\n"
+    "0, " + UUID_1 + ", Tesla PG500-216, 32768, 19691, 12804\n"
+    "1, " + UUID_2 + ", Tesla PG500-216, 32768, 9, 32486\n"
+    "2, " + UUID_3 + ", Quadro P4000, 8192, 297, 7777\n"
 )
 
 #: What the first model needs on its GPU at a context of 32,768 tokens, and
@@ -135,14 +132,14 @@ def test_the_three_gpu_listing_is_parsed():
 
     assert gpus == [
         Gpu(index=0, uuid=UUID_1, name="Tesla PG500-216",
-            memory_total_mib=32768, memory_used_mib=17188,
-            memory_free_mib=15306),
+            memory_total_mib=32768, memory_used_mib=19691,
+            memory_free_mib=12804),
         Gpu(index=1, uuid=UUID_2, name="Tesla PG500-216",
-            memory_total_mib=32768, memory_used_mib=10,
-            memory_free_mib=32484),
+            memory_total_mib=32768, memory_used_mib=9,
+            memory_free_mib=32486),
         Gpu(index=2, uuid=UUID_3, name="Quadro P4000",
-            memory_total_mib=8192, memory_used_mib=365,
-            memory_free_mib=7553),
+            memory_total_mib=8192, memory_used_mib=297,
+            memory_free_mib=7777),
     ]
 
 
@@ -328,7 +325,7 @@ def test_the_default_runner_runs_the_command_and_reads_its_output(
     gpus = list_gpus()
 
     assert [gpu.index for gpu in gpus] == [0, 1, 2]
-    assert [gpu.memory_free_mib for gpu in gpus] == [15306, 32484, 7553]
+    assert [gpu.memory_free_mib for gpu in gpus] == [12804, 32486, 7777]
     assert arguments.read_text(
         encoding="utf-8").splitlines() == NVIDIA_SMI_ARGV[1:]
 
@@ -407,8 +404,8 @@ def test_neither_the_busy_card_nor_the_small_card_holds_the_first_model():
 
     assert selection.refusal == (
         "no GPU can hold the model, which needs 22783 MiB free and a margin "
-        "of 512 MiB: GPU 0 (" + UUID_1 + ", Tesla PG500-216) has 15306 MiB "
-        "free; GPU 2 (" + UUID_3 + ", Quadro P4000) has 7553 MiB free")
+        "of 512 MiB: GPU 0 (" + UUID_1 + ", Tesla PG500-216) has 12804 MiB "
+        "free; GPU 2 (" + UUID_3 + ", Quadro P4000) has 7777 MiB free")
 
 
 def test_an_allow_list_of_absent_gpus_refuses_and_names_them():
