@@ -166,16 +166,30 @@ How to fix (intended change):
    the others alone).
 3. Re-run the preservation suite in the flask-app container before rebuilding:
    ```
-   docker run --rm -v "$(pwd)":/repo -w /repo \
-     -e PYTHONPATH=/repo/src/backend:/repo/test/backend-test \
+   docker run --rm -v "$(pwd)":/work/repo -w /work/repo \
+     -e PYTHONPATH=/work/repo/src/backend:/work/repo/test/backend-test \
      flask-app:latest bash -lc \
-     'PY=$(command -v python3.11 || command -v python3.10); \
-      $PY -m pip install --no-cache-dir --quiet pytest sarge testfixtures hypothesis; \
-      $PY -m pytest test/backend-test/security/preservation -q -p no:cacheprovider'
+     'python3 -m pip install --no-cache-dir --quiet pytest sarge testfixtures hypothesis; \
+      python3 -m pytest test/backend-test/security/preservation -q -p no:cacheprovider'
    ```
-   Note the interpreter differs by image: JP5 uses **python3.11**, JP6 uses
-   **python3.10** (app deps live under `/usr/local/lib/python3.10` on the JP6
-   image). The `command -v` shim above picks whichever exists.
+   `python3` is the backend's interpreter in every backend image (3.10 on JP6,
+   3.11 on the others). Do not name `python3.11`: a JP6 image has one too,
+   without the backend's packages.
+
+   Mount the checkout at `/work/repo`, not at `/repo`. Every backend image
+   keeps its own copy of the backend in `/`. A tree with an `__init__.py` in
+   its root (any commit from before that file was deleted) makes pytest 8 and
+   later put the parent of the mount point first on `sys.path`. At `/repo`
+   that parent is `/`, and tests then import the image's backend instead of
+   the checkout's. From that deletion on, `test/backend-test/conftest.py`
+   also fails such a run ("backend code was imported from outside the
+   checkout") and names the files. That check does not run under
+   `--noconftest`.
+
+   Older specs, test docstrings and run plans carry in-container test commands
+   that mount at `/repo` or pick the interpreter with
+   `command -v python3.11 || command -v python3.10`. This command replaces
+   them. Do not copy those.
 4. Commit the baseline update alongside the change that caused it, and say in
    the commit which file's hash was rebaselined and why.
 
