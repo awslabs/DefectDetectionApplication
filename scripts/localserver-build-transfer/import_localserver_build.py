@@ -30,6 +30,8 @@ Nothing is written until every check has passed:
 
 * the credentials belong to ACCOUNT_ID, and that account owns the staging
   bucket and the component bucket (every S3 call asserts the bucket owner);
+* the component bucket is in REGION, going by what S3 answers and not by
+  the name of the bucket;
 * the component version does not exist, and no higher version exists unless
   `--accept-higher-version` is given;
 * neither image tag and no S3 artifact of the build exists;
@@ -106,6 +108,20 @@ LAYER_CHECK_BATCH = 100
 
 _NOT_FOUND = ("404", "NoSuchBucket", "NoSuchKey", "NotFound")
 _FORBIDDEN = ("403", "AccessDenied", "Forbidden")
+_PRECONDITION_FAILED = ("412", "PreconditionFailed")
+
+
+def _size_and_sha256(s3: Any, bucket: str, key: str, account: str) -> Tuple[int, str]:
+    """The size and the sha256 of an object in a bucket `account` owns."""
+    response = s3.get_object(Bucket=bucket, Key=key, ExpectedBucketOwner=account)
+    hasher = hashlib.sha256()
+    size = 0
+    while True:
+        chunk = response["Body"].read(READ_CHUNK)
+        if not chunk:
+            return size, hasher.hexdigest()
+        hasher.update(chunk)
+        size += len(chunk)
 
 
 class StagedExport:
@@ -140,17 +156,7 @@ class StagedExport:
         return content
 
     def size_and_sha256(self, path: str) -> Tuple[int, str]:
-        response = self.s3.get_object(
-            Bucket=self.bucket, Key=self.prefix + path, ExpectedBucketOwner=self.account
-        )
-        hasher = hashlib.sha256()
-        size = 0
-        while True:
-            chunk = response["Body"].read(READ_CHUNK)
-            if not chunk:
-                return size, hasher.hexdigest()
-            hasher.update(chunk)
-            size += len(chunk)
+        return _size_and_sha256(self.s3, self.bucket, self.prefix + path, self.account)
 
     def sizes(self) -> Dict[str, int]:
         """The size of every object under the prefix, by path below it."""
@@ -195,23 +201,43 @@ def parse_source(source: str) -> Tuple[str, str]:
     return bucket, f"{prefix}/" if prefix else ""
 
 
-def _bucket_problem(s3: Any, bucket: str, account: str, what: str) -> Optional[str]:
-    """None when `account` owns the bucket, else the reason to refuse.
-    HeadBucket with ExpectedBucketOwner answers 403 for a bucket of that name
-    in any other account, which is never taken for the account's own."""
+def _bucket_region(answer: Dict[str, Any]) -> Optional[str]:
+    """The Region S3 names in its answer to HeadBucket, or None when it names
+    none: the `BucketRegion` member or, with a botocore that does not know
+    that member yet, the `x-amz-bucket-region` header it comes from."""
+    region = answer.get("BucketRegion")
+    if not region:
+        headers = answer.get("ResponseMetadata", {}).get("HTTPHeaders", {})
+        region = headers.get("x-amz-bucket-region")
+    return str(region) if region else None
+
+
+def _head_bucket(
+    s3: Any, bucket: str, account: str, what: str
+) -> Tuple[Optional[str], Optional[str]]:
+    """Ask S3 for a bucket, with `account` asserted as its owner. Returns the
+    reason to refuse the bucket, which is None when `account` owns it, and
+    the Region S3 names for it. HeadBucket with ExpectedBucketOwner answers
+    403 for a bucket of that name in any other account, which is never taken
+    for the account's own.
+
+    The Region of the bucket is not the Region of the client: botocore
+    follows the redirect S3 answers with and sends every request, a put
+    included, to the Region the bucket is in. Its name does not say where it
+    is either."""
     try:
-        s3.head_bucket(Bucket=bucket, ExpectedBucketOwner=account)
+        answer = s3.head_bucket(Bucket=bucket, ExpectedBucketOwner=account)
     except Exception as error:
         code = aws_error_code(error)
         if code in _NOT_FOUND:
-            return f"{what} s3://{bucket} does not exist"
+            return f"{what} s3://{bucket} does not exist", None
         if code in _FORBIDDEN:
             return (
                 f"{what} s3://{bucket} is not owned by account {account}, "
                 "or these credentials cannot read it"
-            )
+            ), None
         raise
-    return None
+    return None, _bucket_region(answer)
 
 
 def _object_exists(s3: Any, bucket: str, key: str, account: str) -> bool:
@@ -222,6 +248,14 @@ def _object_exists(s3: Any, bucket: str, key: str, account: str) -> bool:
             return False
         raise
     return True
+
+
+def _takes_if_none_match(s3: Any) -> bool:
+    """Whether the PutObject of this client takes `IfNoneMatch`, with which
+    S3 itself refuses to replace an object. botocore knows the parameter
+    from 1.35.2, and one it does not know fails when the call is made."""
+    members = s3.meta.service_model.operation_model("PutObject").input_shape.members
+    return "IfNoneMatch" in members
 
 
 def _repository_uri(ecr: Any, repository: str) -> Optional[str]:
@@ -319,7 +353,7 @@ def _prepare(
     if caller != account:
         raise Refused([f"these credentials belong to account {caller}, not to account {account}"])
     staged = StagedExport(clients.s3, bucket, prefix, account)
-    problem = _bucket_problem(clients.s3, bucket, account, "the staging bucket")
+    problem, _ = _head_bucket(clients.s3, bucket, account, "the staging bucket")
     if problem:
         raise Refused([problem])
     try:
@@ -358,9 +392,20 @@ def _prepare(
     recipe = _target_recipe(content, registry, target_bucket, account)
     where = f"account {account}, Region {region}"
     reasons = []
-    problem = _bucket_problem(clients.s3, target_bucket, account, "the component bucket")
+    problem, located = _head_bucket(clients.s3, target_bucket, account, "the component bucket")
     if problem:
         reasons.append(f"{problem}. A Portal deploy in {where} creates it")
+    elif located is None:
+        reasons.append(
+            f"S3 did not name the Region of the component bucket s3://{target_bucket}, "
+            f"so it is not known to be in {region}"
+        )
+    elif located != region:
+        reasons.append(
+            f"the component bucket s3://{target_bucket} is in Region {located}, not in {region}. "
+            f"The import writes nothing outside {region}, and Greengrass takes the S3 artifact "
+            "of a component version only from its own Region"
+        )
     else:
         for artifact in content.artifacts:
             if _object_exists(clients.s3, target_bucket, artifact.key, account):
@@ -586,6 +631,8 @@ def _write(
     harmless: no tag and no component version exists before every blob and
     every manifest below the tagged one is in place."""
     ecr, content = clients.ecr, plan.content
+    # Asked before the first write, not when the S3 artifact is put.
+    if_none_match = _takes_if_none_match(clients.s3)
     for image in content.images:
         if not plan.repositories[image.repository] and _create_repository(
             ecr, image.repository, plan.registry
@@ -607,19 +654,34 @@ def _write(
         journal.append(f"put {name} ({image.digest})")
     for artifact in content.artifacts:
         uri = f"s3://{plan.bucket}/{artifact.key}"
+        appeared = f"{uri} appeared during the import and was not overwritten"
         if _object_exists(clients.s3, plan.bucket, artifact.key, plan.account):
-            raise TransferError(f"{uri} appeared during the import and was not overwritten")
+            raise TransferError(appeared)
         body = plan.staged.read(artifact.path)
         sha256 = hashlib.sha256(body)
         if (len(body), sha256.hexdigest()) != content.files[artifact.path]:
             raise TransferError(f"{plan.staged.uri(artifact.path)} changed after it was checked")
-        clients.s3.put_object(
-            Bucket=plan.bucket,
-            Key=artifact.key,
-            Body=body,
-            ChecksumSHA256=base64.b64encode(sha256.digest()).decode("ascii"),
-            ExpectedBucketOwner=plan.account,
-        )
+        request: Dict[str, Any] = {
+            "Bucket": plan.bucket,
+            "Key": artifact.key,
+            "Body": body,
+            "ChecksumSHA256": base64.b64encode(sha256.digest()).decode("ascii"),
+            "ExpectedBucketOwner": plan.account,
+        }
+        if if_none_match:
+            # S3 then refuses the put if an object has appeared since the look above.
+            request["IfNoneMatch"] = "*"
+        try:
+            clients.s3.put_object(**request)
+        except Exception as error:
+            if aws_error_code(error) not in _PRECONDITION_FAILED:
+                raise
+            # The key was free a moment ago and is taken now. botocore sends a
+            # put again when the answer to it was lost, and S3 refuses that
+            # second one: then the object has the bytes of this artifact.
+            found = _size_and_sha256(clients.s3, plan.bucket, artifact.key, plan.account)
+            if found != content.files[artifact.path]:
+                raise TransferError(appeared) from None
         journal.append(f"put {uri}")
     arn = clients.greengrass.create_component_version(inlineRecipe=plan.recipe)["arn"]
     journal.append(f"created component version {arn}")

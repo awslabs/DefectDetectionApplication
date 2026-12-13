@@ -27,12 +27,16 @@ are the definition of the real APIs:
   every one the fakes raise is too;
 * the clients the tools create are all for the Region given;
 * the helpers that tell "not there" from "not yours" read the errors and
-  the streamed bodies of a real botocore client correctly.
+  the streamed bodies of a real botocore client correctly;
+* the Region of a bucket is the one S3 names, also after a real botocore
+  client followed S3's redirect to a bucket in another Region;
+* the put of the S3 artifact is conditional exactly when the installed
+  botocore knows the parameter.
 
 No AWS call is made: the models are read from the installed botocore,
 creating a client needs neither credentials nor network, and the responses of
-the real clients are canned with botocore's Stubber. The tests skip when
-botocore is not installed.
+the real clients are canned, with botocore's Stubber or as HTTP answers at
+its `before-send` event. The tests skip when botocore is not installed.
 
 Run from the repository root:
 
@@ -43,6 +47,8 @@ import io
 import os
 import re
 import sys
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -93,9 +99,14 @@ def models():
 
 
 @pytest.fixture(scope="module")
-def calls(tmp_path_factory):
-    """Every call of an export, an import and a second, refused import."""
+def calls(tmp_path_factory, models):
+    """Every call of an export, an import and a second, refused import. The
+    S3 client of the in-memory AWS knows the conditional put if the installed
+    botocore does, so the import makes the requests it would make with it."""
     world = fakes.FakeWorld()
+    world.conditional_put = (
+        "IfNoneMatch" in models["s3"].operation_model("PutObject").input_shape.members
+    )
     fakes.publish_build(world, LAB, LAB_REGION, COMPONENT, VERSION)
     export_dir = exporter.export_build(
         world.clients(LAB, LAB_REGION),
@@ -302,12 +313,13 @@ def test_missing_and_foreign_are_told_apart_from_the_errors_of_real_clients(real
         s3.add_client_error("head_object", "404", "Not Found", http_status_code=404)
         s3.add_response("head_object", {"ContentLength": 3})
         s3.add_client_error("head_object", "403", "Forbidden", http_status_code=403)
-        problems = [
-            importer._bucket_problem(real_clients.s3, STAGING, DESTINATION, "the staging bucket")
+        heads = [
+            importer._head_bucket(real_clients.s3, STAGING, DESTINATION, "the staging bucket")
             for _ in range(3)
         ]
-        assert problems[0] == f"the staging bucket s3://{STAGING} does not exist"
-        assert "is not owned by account" in problems[1] and problems[2] is None
+        assert heads[0] == (f"the staging bucket s3://{STAGING} does not exist", None)
+        assert "is not owned by account" in heads[1][0] and heads[1][1] is None
+        assert heads[2] == (None, None)
         assert importer._object_exists(real_clients.s3, STAGING, "key", DESTINATION) is False
         assert importer._object_exists(real_clients.s3, STAGING, "key", DESTINATION) is True
         with pytest.raises(ClientError):
@@ -344,6 +356,55 @@ def test_missing_and_foreign_are_told_apart_from_the_errors_of_real_clients(real
             )
         assert importer._component_versions(real_clients.greengrass, arn) == []
         assert importer._component_versions(real_clients.greengrass, arn) == ["1.0.61", "1.0.60"]
+
+
+def test_region_of_a_bucket_is_the_one_s3_names_after_botocore_followed_its_redirect(
+    real_clients,
+):
+    """An S3 client made for one Region reaches a bucket in another: S3
+    answers with a redirect that names the Region, and botocore sends the
+    request there. So the Region of its client says nothing about where the
+    import would write, and the import reads it from S3's answer. The answers
+    are canned at the `before-send` event: botocore signs, redirects and
+    parses as it does against S3, and nothing is sent."""
+    from botocore.awsrequest import AWSResponse
+
+    elsewhere = "eu-west-3"
+    answers = {
+        "bucket-elsewhere": [(301, elsewhere), (200, elsewhere)],
+        "bucket-here": [(200, DESTINATION_REGION)],
+    }
+    sent = []
+
+    def answer(request, **_):
+        host = urlsplit(request.url).hostname
+        owner = request.headers["x-amz-expected-bucket-owner"]
+        sent.append((host, owner.decode("ascii") if isinstance(owner, bytes) else owner))
+        status, region = answers[host.split(".")[0]].pop(0)
+        return AWSResponse(
+            request.url, status, {"x-amz-bucket-region": region}, SimpleNamespace(stream=lambda: [])
+        )
+
+    real_clients.s3.meta.events.register("before-send.s3.HeadBucket", answer)
+    for bucket, region in (("bucket-elsewhere", elsewhere), ("bucket-here", DESTINATION_REGION)):
+        found = importer._head_bucket(real_clients.s3, bucket, DESTINATION, "the bucket")
+        assert found == (None, region)
+    assert sent == [
+        (f"bucket-elsewhere.s3.{DESTINATION_REGION}.amazonaws.com", DESTINATION),
+        (f"bucket-elsewhere.s3.{elsewhere}.amazonaws.com", DESTINATION),
+        (f"bucket-here.s3.{DESTINATION_REGION}.amazonaws.com", DESTINATION),
+    ]
+
+
+def test_put_of_the_s3_artifact_is_conditional_exactly_when_botocore_knows_the_parameter(
+    models, real_clients
+):
+    """A parameter botocore does not know fails when the call is made, which
+    for the S3 artifact is after the image tags."""
+    request = {"Bucket": STAGING, "Key": "key", "Body": b"zip", "IfNoneMatch": "*"}
+    shape = models["s3"].operation_model("PutObject").input_shape
+    accepted = not ParamValidator().validate(request, shape).has_errors()
+    assert importer._takes_if_none_match(real_clients.s3) is accepted
 
 
 def test_error_of_botocore_is_reported_in_one_line():

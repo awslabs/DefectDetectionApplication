@@ -122,7 +122,9 @@ class Clients(NamedTuple):
 
 def make_clients(region: str, pool_size: int = 10) -> Clients:
     """boto3 clients for `region`. The Region is passed to every client, so
-    no call falls back to the default Region of the profile or environment."""
+    no call falls back to the default Region of the profile or environment.
+    An S3 client still follows S3's redirect to the Region a bucket is in, so
+    the import asks S3 where the component bucket is before it writes to it."""
     try:
         import boto3
         from botocore.config import Config

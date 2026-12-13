@@ -24,6 +24,12 @@ The fakes are strict where a mistake of the tools would matter:
 
 * every S3 request must carry `ExpectedBucketOwner`, and a bucket owned by
   another account answers 403;
+* S3 serves a bucket to a client made for any Region, which is what a boto3
+  client sees because it follows the redirect S3 answers with, and names the
+  Region the bucket is in when asked with HeadBucket;
+* `PutObject` with `IfNoneMatch="*"` answers 412 when the key is taken, and
+  is a parameter the client does not know when `world.conditional_put` is
+  False, as it is to botocore before 1.35.2;
 * ECR takes a layer only in consecutive parts of at most `world.part_size`
   bytes and completes it only if its sha256 is the digest, a manifest only
   if its config and layers are in the repository, and an image index only if
@@ -101,6 +107,11 @@ class FakeClientError(Exception):
         }
 
 
+class FakeParamValidationError(Exception):
+    """What botocore raises, before it sends anything, for a parameter the
+    operation does not have. It is no ClientError and carries no error code."""
+
+
 class Call(NamedTuple):
     service: str
     operation: str
@@ -149,6 +160,8 @@ class FakeWorld:
         self.part_size = 16
         self.list_page_size = 3
         self.deployable_after = 2
+        # Whether the S3 clients know `IfNoneMatch` of PutObject.
+        self.conditional_put = True
         self.downloads: List[str] = []
 
     # -- access ---------------------------------------------------------- #
@@ -273,6 +286,20 @@ class FakeSts(_FakeClient):
 class FakeS3(_FakeClient):
     service = "s3"
 
+    @property
+    def meta(self) -> SimpleNamespace:
+        """The one thing the import asks a client about its API model: the
+        parameters its PutObject takes."""
+
+        def operation_model(name: str) -> SimpleNamespace:
+            assert name == "PutObject", "the fake models the parameters of PutObject only"
+            members = ["Bucket", "Key", "Body", "ExpectedBucketOwner", "ChecksumSHA256"]
+            if self.world.conditional_put:
+                members.append("IfNoneMatch")
+            return SimpleNamespace(input_shape=SimpleNamespace(members=dict.fromkeys(members)))
+
+        return SimpleNamespace(service_model=SimpleNamespace(operation_model=operation_model))
+
     def _bucket(self, name: str, owner: str, missing: str = "NoSuchBucket") -> FakeBucket:
         bucket = self.world.buckets.get(name)
         if bucket is None:
@@ -287,7 +314,8 @@ class FakeS3(_FakeClient):
             raise FakeClientError("404", "Not Found", 404)
         if bucket.owner != ExpectedBucketOwner:
             raise FakeClientError("403", "Forbidden", 403)
-        return {"BucketRegion": bucket.region}
+        # A bucket without a Region stands for an answer that names none.
+        return {"BucketRegion": bucket.region} if bucket.region else {}
 
     def _get_object(
         self, Bucket: str, Key: str, ExpectedBucketOwner: str, Range: Optional[str] = None
@@ -341,8 +369,19 @@ class FakeS3(_FakeClient):
         Body: bytes,
         ExpectedBucketOwner: str,
         ChecksumSHA256: Optional[str] = None,
+        IfNoneMatch: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if IfNoneMatch is not None and not self.world.conditional_put:
+            raise FakeParamValidationError('Unknown parameter in input: "IfNoneMatch"')
         bucket = self._bucket(Bucket, ExpectedBucketOwner)
+        if IfNoneMatch is not None and IfNoneMatch != "*":
+            raise FakeClientError("NotImplemented", "If-None-Match takes only *", 501)
+        if IfNoneMatch == "*" and Key in bucket.objects:
+            raise FakeClientError(
+                "PreconditionFailed",
+                "At least one of the pre-conditions you specified did not hold",
+                412,
+            )
         stored = base64.b64encode(hashlib.sha256(Body).digest()).decode("ascii")
         if ChecksumSHA256 is not None and ChecksumSHA256 != stored:
             raise FakeClientError("BadDigest", "The SHA256 you specified did not match")
@@ -954,6 +993,7 @@ def publish_build(
     index: bool = True,
     frontend_seed: Optional[str] = None,
     revision: str = "0123456789abcdef0123456789abcdef01234567",
+    backend_layers: Tuple[int, ...] = (40, 7, 33, 1),
 ) -> PublishedBuild:
     variant = component.rsplit(".", 1)[1]
     tag = f"{variant}-{version}"
@@ -961,7 +1001,7 @@ def publish_build(
     bucket = f"dda-component-{region}-{account}"
     key = f"{component}/{version}/{component}-aarch64.zip"
     seeds = {
-        "dda/flask-app": (f"backend-{tag}", (40, 7, 33, 1)),
+        "dda/flask-app": (f"backend-{tag}", backend_layers),
         "dda/react-webapp": (frontend_seed or f"frontend-{tag}", (5, 21)),
     }
     digests, image_digests = {}, {}

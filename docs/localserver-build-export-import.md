@@ -157,7 +157,10 @@ python3 scripts/localserver-build-transfer/import_localserver_build.py \
   --dry-run
 ```
 
-Then run the same command without `--dry-run`.
+The dry run lists what the import will write, with the digest each image
+tag will get. Compare those digests with the export folder you kept, as
+[Check the result](#4-check-the-result) describes, and then run the same
+command without `--dry-run`.
 
 `--region` must be the Region the devices are registered in. A core device
 pulls a private ECR image only from its own Region, and Greengrass does not
@@ -173,7 +176,10 @@ Nothing is written until all of these have passed:
 2. That account owns the staging bucket and the component bucket
    `dda-component-<region>-<account-id>`. Every S3 call asserts the bucket
    owner, so a bucket of that name in another account is refused and never
-   read or written.
+   read or written. The component bucket must also be in `--region`. The
+   import asks S3 where the bucket is and does not go by its name, because
+   the AWS SDK follows a bucket to the Region it is in and would write
+   there. The staging bucket may be in any Region: it is only read.
 3. Every file the description lists is in the staging folder with its recorded
    size, and the recipe and the image manifests fit the description.
 4. The component version does not exist in the destination.
@@ -203,7 +209,11 @@ In this order:
 3. The manifests below the tagged one (the image manifest and the attestation
    manifest of an image index), each with its digest and without a tag.
 4. The tagged manifest of each image. The tag is checked again right before.
-5. The S3 artifact, at the same key, with its sha256 for S3 to verify.
+5. The S3 artifact, at the same key, with its sha256 for S3 to verify. The
+   key is checked again right before, and the put carries `If-None-Match: *`,
+   so S3 itself refuses it if an object has appeared there. botocore older
+   than 1.35.2 does not know that condition, and then only the check right
+   before applies.
 6. The component version, from the recipe with the registry and the bucket of
    the destination. The import waits until Greengrass reports it `DEPLOYABLE`.
 7. The tag `dda-portal:managed=true` on the component, which is what makes the
@@ -228,10 +238,18 @@ large build is imported, or run the import on a machine of your own.
 
 ## 4. Check the result
 
+Take the image digests to compare with from the exporting side: the
+`export-description.json` in the export folder you kept, or the same
+`describe-images` command in the account and Region the build came from. Do
+not take them from the staged copy. The import checks the staged files
+against the description that was uploaded with them, which shows that the
+copy is intact, not that it is the build you exported.
+
 With credentials for the destination account, in the Region of the import:
 
 ```bash
-# The "digest" of that image in export-description.json. The same for dda/react-webapp.
+# The "digest" of that image in the export-description.json of the export
+# folder you kept. The same for dda/react-webapp.
 aws ecr describe-images --region <region> \
   --repository-name dda/flask-app --image-ids imageTag=arm64JP7-1.0.60 \
   --query 'imageDetails[0].imageDigest'
@@ -252,8 +270,8 @@ record is needed.
 
 ## What the destination account must have
 
-- The component bucket `dda-component-<region>-<account-id>`. A Portal deploy
-  creates it. See
+- The component bucket `dda-component-<region>-<account-id>`, located in
+  that Region. A Portal deploy creates it. See
   [Component artifact bucket](../README.md#component-artifact-bucket), which
   also has the commands to create it by hand. The import does not create it.
 - Devices whose role may pull from the `dda/*` repositories of their own
@@ -287,14 +305,15 @@ The import prints what it wrote before it stopped.
 
 - **The component version was created but is `FAILED`**: a component version
   cannot be changed. Delete it with
-  `aws greengrassv2 delete-component --arn <version-arn>`, remove the image
-  tags and the object as above, fix the cause and run the import again.
+  `aws greengrassv2 delete-component --region <region> --arn <version-arn>`,
+  remove the image tags and the object as above, fix the cause and run the
+  import again.
 - **The component version was created, and only the Portal tag is missing**
   (the import listed `created component version` but not `tagged`): if the
   import stopped because the version was not `DEPLOYABLE` yet, check it again
   with `describe-component` as in [Check the result](#4-check-the-result).
   Once it is `DEPLOYABLE`, set the tag by hand:
-  `aws greengrassv2 tag-resource --resource-arn <component-arn> --tags dda-portal:managed=true`.
+  `aws greengrassv2 tag-resource --region <region> --resource-arn <component-arn> --tags dda-portal:managed=true`.
 
 ## Limits
 

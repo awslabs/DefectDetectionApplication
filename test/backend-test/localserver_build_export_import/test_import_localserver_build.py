@@ -25,10 +25,11 @@ made. The tests cover:
   bucket (once), DEPLOYABLE and tagged for the Portal;
 * that every check runs before the first write, and that a refused import
   changes nothing: an existing component version, a higher version, an
-  existing image tag or S3 artifact, a bucket of another account, credentials
-  of another account, and a staged copy that differs from the export;
-* that the import never overwrites: a second import is refused, and a tag
-  that appears while the import runs is left as it is;
+  existing image tag or S3 artifact, a bucket of another account, a
+  component bucket in another Region, credentials of another account, and a
+  staged copy that differs from the export;
+* that the import never overwrites: a second import is refused, and a tag or
+  an S3 artifact that appears while the import runs is left as it is;
 * the order of the writes, and what a stopped import leaves behind.
 
 Run from the repository root:
@@ -191,6 +192,7 @@ def test_s3_artifact_goes_to_the_same_key_of_the_component_bucket(staged):
             "ascii"
         ),
         "ExpectedBucketOwner": DESTINATION,
+        "IfNoneMatch": "*",
     }
 
 
@@ -483,6 +485,49 @@ def test_component_bucket_of_another_account_is_refused(staged):
     assert staged.world.buckets[COMPONENT_BUCKET].objects == {}
 
 
+def _asked_of_the_component_bucket(world):
+    return {
+        call.operation for call in world.calls if call.request.get("Bucket") == COMPONENT_BUCKET
+    }
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["import", "dry run"])
+def test_component_bucket_in_another_region_is_refused(staged, dry_run):
+    """The name `dda-component-<region>-<account>` says where the bucket
+    should be, not where it is. A boto3 client follows S3's redirect to the
+    Region a bucket is in, so the zip would be put outside the Region the
+    import was given, after both image tags, and Greengrass would then refuse
+    the component version."""
+    staged.world.buckets[COMPONENT_BUCKET].region = LAB_REGION
+    assert_refused(
+        staged.world,
+        f"the component bucket s3://{COMPONENT_BUCKET} is in Region {LAB_REGION}, "
+        f"not in {DESTINATION_REGION}",
+        dry_run=dry_run,
+    )
+    # The bucket was asked where it is, and nothing else.
+    assert _asked_of_the_component_bucket(staged.world) == {"head_bucket"}
+
+
+def test_component_bucket_whose_region_s3_does_not_name_is_refused(staged):
+    staged.world.buckets[COMPONENT_BUCKET].region = None
+    assert_refused(
+        staged.world,
+        f"S3 did not name the Region of the component bucket s3://{COMPONENT_BUCKET}, "
+        f"so it is not known to be in {DESTINATION_REGION}",
+    )
+    assert _asked_of_the_component_bucket(staged.world) == {"head_bucket"}
+
+
+def test_staging_bucket_in_another_region_is_no_obstacle(staged):
+    """The staged copy is only read, so it may be in any Region."""
+    staged.world.buckets[STAGING].region = LAB_REGION
+    run_import(staged.world)
+    assert staged.world.buckets[COMPONENT_BUCKET].objects == {
+        staged.build.key: staged.build.zip_bytes
+    }
+
+
 def test_repository_at_another_address_is_refused(staged):
     existing = staged.world.add_repository(DESTINATION, DESTINATION_REGION, "dda/flask-app")
     existing.uri = f"{DESTINATION}.dkr.ecr.{DESTINATION_REGION}.amazonaws.com.cn/dda/flask-app"
@@ -691,6 +736,45 @@ def test_blobs_the_repository_already_has_are_not_copied_again(staged):
     assert all(existing.images[image] == content for image, content in untouched[1].items())
 
 
+def test_image_with_more_blobs_than_one_availability_check_takes_is_imported(tmp_path):
+    """BatchCheckLayerAvailability takes at most 100 digests, and the backend
+    image of a real build can have more blobs than that."""
+    world = fakes.FakeWorld()
+    build, source = export_and_stage(world, tmp_path, backend_layers=tuple(range(1, 118)))
+    world.add_bucket(COMPONENT_BUCKET, DESTINATION, DESTINATION_REGION)
+    lab = world.repository(LAB, LAB_REGION, "dda/flask-app")
+    assert len(lab.layers) == 120
+    # Blobs the destination has already, spread over the whole image.
+    present = sorted(lab.layers)[::3]
+    existing = world.add_repository(DESTINATION, DESTINATION_REGION, "dda/flask-app")
+    existing.layers.update({layer: lab.layers[layer] for layer in present})
+
+    run_import(world, source=source)
+    checks = [
+        call
+        for call in calls(world, "batch_check_layer_availability")
+        if call.request["repositoryName"] == "dda/flask-app"
+    ]
+    assert [len(call.request["layerDigests"]) for call in checks] == [100, 20]
+    asked = [layer for call in checks for layer in call.request["layerDigests"]]
+    assert sorted(asked) == sorted(lab.layers)
+    # Both checks found blobs that were there already, and none of those was
+    # copied again.
+    for call in checks:
+        answers = {layer["layerAvailability"] for layer in call.response["layers"]}
+        assert answers == {"AVAILABLE", "UNAVAILABLE"}
+    uploaded = [
+        call.request["layerDigests"][0]
+        for call in calls(world, "complete_layer_upload")
+        if call.request["repositoryName"] == "dda/flask-app"
+    ]
+    assert sorted(uploaded) == sorted(set(lab.layers) - set(present))
+    imported = destination(world, "dda/flask-app")
+    assert imported.layers == lab.layers
+    assert imported.images == lab.images
+    assert imported.tags == {build.tag: build.digests["dda/flask-app"]}
+
+
 def test_two_builds_that_share_an_image_manifest_are_both_imported(tmp_path):
     """Two targets built from one source can have the same frontend image
     manifest and differ only in the attestation and the index."""
@@ -822,6 +906,61 @@ def test_s3_artifact_that_appears_during_the_import_is_not_overwritten(staged):
         run_import(staged.world)
     assert objects == {staged.build.key: b"published meanwhile"}
     assert calls(staged.world, "create_component_version") == []
+
+
+def test_s3_artifact_that_appears_right_before_the_put_is_refused_by_s3_itself(staged):
+    """The key is looked at right before the put, and the put carries
+    If-None-Match, so that S3 refuses it when an object has appeared in
+    between."""
+    objects = staged.world.buckets[COMPONENT_BUCKET].objects
+
+    def publish_meanwhile(request):
+        objects[staged.build.key] = b"published meanwhile"
+
+    staged.world.hooks["put_object"] = publish_meanwhile
+    journal = []
+    with pytest.raises(TransferError, match="appeared during the import and was not overwritten"):
+        run_import(staged.world, journal=journal)
+    assert objects == {staged.build.key: b"published meanwhile"}
+    (put,) = calls(staged.world, "put_object")
+    assert put.request["IfNoneMatch"] == "*" and put.error == "PreconditionFailed"
+    assert calls(staged.world, "create_component_version") == []
+    assert not [
+        line for line in journal if line.startswith(("put s3://", "created component", "tagged"))
+    ]
+
+
+def test_put_that_botocore_sends_twice_is_not_taken_for_the_object_of_another(staged):
+    """botocore sends a request again when the answer to it was lost. S3 has
+    the object by then and refuses the second put, because it carries
+    If-None-Match. The object has the bytes of the artifact, so the import
+    goes on."""
+    objects = staged.world.buckets[COMPONENT_BUCKET].objects
+
+    def the_first_put_arrived_and_its_answer_was_lost(request):
+        objects[request["Key"]] = bytes(request["Body"])
+
+    staged.world.hooks["put_object"] = the_first_put_arrived_and_its_answer_was_lost
+    journal = run_import(staged.world)
+    (put,) = calls(staged.world, "put_object")
+    assert put.error == "PreconditionFailed"
+    assert objects == {staged.build.key: staged.build.zip_bytes}
+    assert f"put s3://{COMPONENT_BUCKET}/{staged.build.key}" in journal
+    assert VERSION in staged.world.component(DESTINATION, DESTINATION_REGION, COMPONENT).versions
+
+
+def test_botocore_that_does_not_know_the_conditional_put_still_imports(staged):
+    """botocore before 1.35.2 has no IfNoneMatch on PutObject, and a parameter
+    it does not know fails when the call is made, which would be after the
+    image tags. The import asks the client's API model and leaves it out."""
+    staged.world.conditional_put = False
+    run_import(staged.world)
+    (put,) = calls(staged.world, "put_object")
+    assert sorted(put.request) == ["Body", "Bucket", "ChecksumSHA256", "ExpectedBucketOwner", "Key"]
+    assert staged.world.buckets[COMPONENT_BUCKET].objects == {
+        staged.build.key: staged.build.zip_bytes
+    }
+    assert VERSION in staged.world.component(DESTINATION, DESTINATION_REGION, COMPONENT).versions
 
 
 def test_staged_blob_that_changes_after_the_check_is_not_completed(staged):
@@ -1055,6 +1194,21 @@ def test_arguments_of_another_form_are_refused_before_any_call(
 )
 def test_parse_source(source, expected):
     assert importer.parse_source(source) == expected
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ({"BucketRegion": "eu-west-3"}, "eu-west-3"),
+        # botocore before it knew BucketRegion leaves only the header.
+        ({"ResponseMetadata": {"HTTPHeaders": {"x-amz-bucket-region": "eu-west-3"}}}, "eu-west-3"),
+        ({"ResponseMetadata": {"HTTPStatusCode": 200, "HTTPHeaders": {}}}, None),
+        ({}, None),
+    ],
+    ids=["BucketRegion", "header only", "no Region", "empty answer"],
+)
+def test_region_of_a_bucket_is_read_from_the_answer_to_head_bucket(answer, expected):
+    assert importer._bucket_region(answer) == expected
 
 
 def test_component_that_does_not_exist_has_no_versions_whichever_way_greengrass_says_so():
