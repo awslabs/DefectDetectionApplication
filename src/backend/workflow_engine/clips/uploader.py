@@ -42,7 +42,9 @@ UTC date of the clip's ``startTs``. With the prefix
   :data:`PART_BYTES` on the uploader's own thread, so one part is in
   memory at a time. An object is tried three times; a clip that still
   fails is tried again every :data:`RETRY_INTERVAL_S` while the
-  configuration selects it.
+  configuration selects it. With ``maxBytesPerSecond`` the worker begins
+  the next clip only when the bytes of the one before are within the
+  limit.
 - **Recorded** (Requirement 18). The outcome is the clip's upload state,
   written through the clip store. A reason that is stored is S3's error
   code or the error's class, never its message, which can name the bucket
@@ -91,10 +93,12 @@ SUMMARY_INTERVAL_S = 600.0
 #: part of it is in memory (Requirement 17.1 allows 16 MiB).
 PART_BYTES = 8 * 1024 ** 2
 HASH_PIECE_BYTES = 1024 ** 2
-#: The share of ``maxBytesPerSecond`` that the managed transfer is given.
-#: Its limiter holds an average and lets the first bytes of an object go
-#: at once, so with the whole limit a short upload came out a few per
-#: cent above it.
+#: The share of ``maxBytesPerSecond`` that the uploader aims at: the
+#: managed transfer is limited to it, and the wait between clips counts
+#: with it (:meth:`ClipUploader._keep_within_limit`). The rest is for
+#: what the uploader cannot time or count: the first byte of a clip that
+#: goes in parts leaves a moment after the part was read, and the S3
+#: client can repeat a request by itself.
 BANDWIDTH_SHARE = 0.9
 CONNECT_TIMEOUT_S = 10
 READ_TIMEOUT_S = 60
@@ -442,9 +446,13 @@ def _default_s3_factory(config: UploadConfig):
 
 
 def transfer_bandwidth(max_bytes_per_second: Optional[int]) -> Optional[int]:
-    """The bandwidth the managed transfer is limited to, so that an
-    upload stays within ``maxBytesPerSecond`` (Requirement 17.4): none
-    without a limit, else :data:`BANDWIDTH_SHARE` of it."""
+    """The bytes a second the uploader aims at under
+    ``maxBytesPerSecond`` (Requirement 17.4): none without a limit, else
+    :data:`BANDWIDTH_SHARE` of it. The managed transfer is limited to
+    this, which spreads the bytes of one object. Its limiter is made
+    anew for every object and lets the first piece go at once, so the
+    worker also waits between clips, and counts that wait with the same
+    figure (:meth:`ClipUploader._keep_within_limit`)."""
     if max_bytes_per_second is None:
         return None
     return max(1, int(max_bytes_per_second * BANDWIDTH_SHARE))
@@ -475,17 +483,37 @@ class _MediaReader:
     """The open media file as the transfer reads it. It reads through the
     descriptor the clip store opened and checked, keeps its own position,
     and refuses to read once the uploader is told to stop, which ends an
-    upload in flight at its next part."""
+    upload in flight at its next part.
 
-    def __init__(self, fd: int, size: int, stop: threading.Event) -> None:
+    ``began`` is when the media first began to be sent, by ``clock``: the
+    time from which the clip's bytes count against ``maxBytesPerSecond``.
+    The S3 client can read the media from its start more than once
+    before it sends it, to hash it, and the pass that sends is the last.
+    So ``began`` follows every read from the start in the first try that
+    reads the media, and stands from the next try on."""
+
+    def __init__(
+        self, fd: int, size: int, stop: threading.Event,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self._fd = fd
         self._size = size
         self._stop = stop
+        self._clock = clock
         self._position = 0
+        self._settled = False
+        self.began: Optional[float] = None
+
+    def rewind(self) -> None:
+        """Back to the start, for a try of the upload."""
+        self._position = 0
+        self._settled = self.began is not None
 
     def read(self, amount: Optional[int] = -1) -> bytes:
         if self._stop.is_set():
             raise _Stopped()
+        if self._position == 0 and not self._settled:
+            self.began = self._clock()
         left = self._size - self._position
         if amount is None or amount < 0 or amount > left:
             amount = left
@@ -756,19 +784,20 @@ class ClipUploader:
             media_key, record_key = object_keys(
                 config.prefix, self._thing_name, workflow_id, record)
             owner = config.owner_args()
-            reader = _MediaReader(opened.fd, opened.size, self._stop)
+            reader = _MediaReader(opened.fd, opened.size, self._stop, self._clock)
             media_args = dict(
                 ContentType=MEDIA_CONTENT_TYPE,
                 Metadata={"sha256": record["file"]["sha256"]}, **owner)
 
             def put_media() -> None:
-                reader.seek(0)
+                reader.rewind()
                 self._s3().upload_fileobj(
                     reader, config.bucket, media_key, ExtraArgs=dict(media_args),
                     Config=self._transfer())
 
             sent, tried, reason = self._send(workflow_id, clip, "media", put_media)
             attempts += tried
+            handed = opened.size * tried
             uploaded_at = self._now_ms()
             body = b""
             if sent:
@@ -784,6 +813,7 @@ class ClipUploader:
                 sent, tried, reason = self._send(
                     workflow_id, clip, "record", put_record)
                 attempts += tried
+                handed += len(body) * tried
         finally:
             os.close(opened.fd)
         if sent:
@@ -795,12 +825,38 @@ class ClipUploader:
             logger.debug(
                 "Clip %s of workflow %r was uploaded (%d bytes)",
                 clip.clip_id, workflow_id, opened.size)
+        else:
+            self._write_state(
+                workflow_id, clip.clip_id, clip_store.UPLOAD_PENDING,
+                reason=reason, attempts=attempts)
+            # The wait after the last failure, before another clip is tried.
+            if self._wait(self._attempt_waits_s[-1]):
+                raise _Stopped()
+        self._keep_within_limit(reader.began, handed)
+
+    def _keep_within_limit(self, began: Optional[float], handed: int) -> None:
+        """Hold ``maxBytesPerSecond`` from one clip to the next
+        (Requirement 17.4): wait until ``handed`` bytes, which a clip
+        gave to S3 from ``began`` on, are within the share of the limit
+        that the uploader aims at (:func:`transfer_bandwidth`).
+        ``handed`` counts the media and the record once for every time
+        they were tried, and ``began`` is when the media first began to
+        be sent.
+
+        The transfer's own limiter cannot do this. It is made anew for
+        every object and lets the first piece of each go at once, so
+        without this wait clips of one piece follow each other at the
+        speed of the line.
+
+        While ``began`` is ``None`` the media was never read, so nothing
+        was handed over. The wait is never longer than the bytes need,
+        whatever the clock did meanwhile."""
+        limit = self._config.max_bytes_per_second
+        if limit is None or began is None:
             return
-        self._write_state(
-            workflow_id, clip.clip_id, clip_store.UPLOAD_PENDING,
-            reason=reason, attempts=attempts)
-        # The wait after the last failure, before another clip is tried.
-        if self._wait(self._attempt_waits_s[-1]):
+        needed = handed / transfer_bandwidth(limit)
+        left = min(began + needed - self._clock(), needed)
+        if left > 0 and self._wait(left):
             raise _Stopped()
 
     def _send(

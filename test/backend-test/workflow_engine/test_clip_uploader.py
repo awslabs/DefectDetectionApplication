@@ -136,7 +136,10 @@ class S3Error(Exception):
 
 class FakeS3:
     """The two operations the uploader uses. ``failures`` holds, per
-    operation, the errors of its next calls."""
+    operation, the errors of its next calls. ``before_upload`` is called
+    before the media is read and ``after_read`` when all of it was read:
+    either can move the test's clock, and ``after_read`` can raise, as a
+    request does that fails when its body has been sent."""
 
     def __init__(self):
         self.calls = []
@@ -144,6 +147,7 @@ class FakeS3:
         self.failures = {"upload_fileobj": [], "put_object": []}
         self.read_sizes = []
         self.before_upload = None
+        self.after_read = None
 
     def _fail(self, operation):
         if self.failures[operation]:
@@ -164,6 +168,8 @@ class FakeS3:
                 break
             self.read_sizes.append(len(piece))
             pieces.append(piece)
+        if self.after_read is not None:
+            self.after_read()
         self.objects[(Bucket, Key)] = {
             "body": b"".join(pieces), "args": dict(ExtraArgs or {}), "config": Config}
 
@@ -618,6 +624,235 @@ class TestUpload:
         before = len(os.listdir("/proc/self/fd"))
         assert harness.run() == 3
         assert len(os.listdir("/proc/self/fd")) == before
+
+
+#: The limit of the tests below, the lowest the section accepts, and the
+#: bytes a second the uploader aims at under it: nine tenths.
+LIMIT = 65536
+RATE = clip_uploader.transfer_bandwidth(LIMIT)
+
+
+class TestTheBandwidthLimit:
+    """Requirement 17.4: with ``maxBytesPerSecond`` the worker begins the
+    next clip only when the bytes of the one before are within the
+    limit. It counts with nine tenths of the limit, as the transfer is
+    limited. The clock is the test's: it moves in a wait, and where a
+    test lets an upload take time."""
+
+    def limited(self, root, **upload):
+        return Harness(root, maxBytesPerSecond=LIMIT, **upload)
+
+    def handed(self, harness, clip_id, media_bytes, media_tries=1, record_tries=1):
+        """The bytes a clip gave to S3: its media and its record, once
+        for every try."""
+        record = harness.s3.objects.get(harness.keys(clip_id)[1])
+        record_bytes = len(record["body"]) if record is not None else 0
+        return media_bytes * media_tries + record_bytes * record_tries
+
+    def take(self, harness, seconds):
+        """Let the clock move by ``seconds`` when it is called."""
+        def moved():
+            harness.clock.now += seconds
+        return moved
+
+    def test_after_a_clip_the_worker_waits_until_its_bytes_are_within_the_limit(self, root):
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (2 * LIMIT))
+        assert harness.uploader.step() is True
+        handed = self.handed(harness, "clip-1", 2 * LIMIT)
+        assert handed > 2 * LIMIT                      # the record counts too
+        assert RATE == 58982
+        assert harness.waits == [pytest.approx(handed / RATE)]
+        # The outcome is recorded before the wait, not after it.
+        state = state_of(root, "clip-1")
+        assert (state["state"], state["updatedAt"]) == ("uploaded", int(NOW_S * 1000))
+
+    def test_without_a_limit_there_is_no_wait(self, harness, root):
+        publish(root, "clip-1", b"x" * (2 * LIMIT))
+        publish(root, "clip-2", b"x" * LIMIT, start_ts=BASE_TS + 1)
+        assert harness.run() == 2
+        assert harness.waits == []
+
+    def test_the_time_an_upload_took_is_not_waited_for_again(self, root):
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (2 * LIMIT))
+        harness.s3.after_read = self.take(harness, 1.5)
+        harness.uploader.step()
+        handed = self.handed(harness, "clip-1", 2 * LIMIT)
+        assert harness.waits == [pytest.approx(handed / RATE - 1.5)]
+
+    def test_an_upload_that_took_as_long_as_its_bytes_need_is_not_followed_by_a_wait(
+            self, root):
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (2 * LIMIT))
+        harness.s3.after_read = self.take(harness, 2.5)
+        harness.uploader.step()
+        assert harness.waits == []
+
+    def test_the_time_before_the_media_is_read_does_not_count(self, root):
+        """Making the client and the request takes time in which nothing
+        leaves the device."""
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (2 * LIMIT))
+        harness.s3.before_upload = self.take(harness, 30.0)
+        harness.uploader.step()
+        handed = self.handed(harness, "clip-1", 2 * LIMIT)
+        assert harness.waits == [pytest.approx(handed / RATE)]
+
+    def test_the_time_the_client_takes_to_hash_the_media_does_not_count(self, root):
+        """The S3 client can read the media to its end, to hash it,
+        before the pass that sends it."""
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (2 * LIMIT))
+        real_upload = harness.s3.upload_fileobj
+
+        def hashes_first(Fileobj, *args, **kwargs):
+            while Fileobj.read(PART_BYTES):
+                pass
+            harness.clock.now += 2.0
+            Fileobj.seek(0)
+            return real_upload(Fileobj, *args, **kwargs)
+        harness.s3.upload_fileobj = hashes_first
+        harness.uploader.step()
+        handed = self.handed(harness, "clip-1", 2 * LIMIT)
+        assert harness.waits == [pytest.approx(handed / RATE)]
+
+    def test_from_one_clip_to_the_next_the_bytes_are_within_the_limit(self, root):
+        """A backlog of clips of several sizes, whose uploads take
+        nothing, less than their bytes need, or more."""
+        sizes = [LIMIT // 4, 3 * LIMIT, 1, LIMIT, 5 * LIMIT, LIMIT // 2, 2 * LIMIT]
+        took = [0.0, 1.0, 0.0, 4.0, 6.0, 0.25, 0.0]
+        for index, size in enumerate(sizes):       # the newest goes first
+            publish(root, "clip-%d" % index, b"x" * size, start_ts=BASE_TS - index)
+        harness = self.limited(root)
+        began = []
+        harness.s3.before_upload = lambda: began.append(harness.clock.now)
+        harness.s3.after_read = lambda: self.take(harness, took[len(began) - 1])()
+        assert harness.run() == len(sizes)
+        handed = [self.handed(harness, "clip-%d" % index, size)
+                  for index, size in enumerate(sizes)]
+        for first in range(len(sizes)):
+            for later in range(first + 1, len(sizes)):
+                # The clock holds epoch seconds, to a fraction of a microsecond.
+                seconds = began[later] - began[first] + 1e-6
+                assert sum(handed[first:later]) <= RATE * seconds
+        # And no wait is longer than that: a clip whose upload took less
+        # than its bytes need is followed at once when they are within
+        # the limit.
+        for index in (0, 1, 2, 5):
+            assert began[index + 1] - began[index] == pytest.approx(
+                handed[index] / RATE, abs=1e-6)
+        for index in (3, 4):
+            assert began[index + 1] - began[index] == pytest.approx(took[index], abs=1e-6)
+
+    def test_every_try_of_the_media_counts(self, root):
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (16 * LIMIT))
+        failures = [S3Error("InternalError", "PutObject")] * 2
+
+        def fails_when_the_body_was_sent():
+            if failures:
+                raise failures.pop()
+        harness.s3.after_read = fails_when_the_body_was_sent
+        assert harness.uploader.step() is True
+        assert state_of(root, "clip-1")["attempts"] == 4
+        handed = self.handed(harness, "clip-1", 16 * LIMIT, media_tries=3)
+        # Three times 16 seconds of the limit, of which 35 passed between the tries.
+        assert harness.waits == [5.0, 30.0, pytest.approx(handed / RATE - 35.0)]
+        assert harness.waits[2] > 48.0 - 35.0
+
+    def test_every_try_of_the_record_counts(self, root):
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (40 * LIMIT))
+        harness.s3.failures["put_object"] = [S3Error("SlowDown", "PutObject")] * 2
+        assert harness.uploader.step() is True
+        handed = self.handed(harness, "clip-1", 40 * LIMIT, record_tries=3)
+        assert harness.waits == [5.0, 30.0, pytest.approx(handed / RATE - 35.0)]
+
+    def test_a_clip_that_stays_pending_is_waited_for_too(self, root):
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (64 * LIMIT))
+
+        def fails_when_the_body_was_sent():
+            raise S3Error("InternalError", "PutObject")
+        harness.s3.after_read = fails_when_the_body_was_sent
+        assert harness.uploader.step() is True
+        assert state_of(root, "clip-1")["state"] == "pending"
+        # Three times 64 seconds of the limit, of which 155 passed in the waits
+        # of the tries.
+        assert harness.waits == [
+            5.0, 30.0, 120.0, pytest.approx(3 * 64 * LIMIT / RATE - 155.0)]
+        assert harness.waits[3] > 192.0 - 155.0
+
+    def test_what_was_never_read_is_not_waited_for(self, root):
+        """A request that S3 refuses before the body is sent hands
+        nothing over."""
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (64 * LIMIT))
+        harness.s3.failures["upload_fileobj"] = [S3Error("AccessDenied", "PutObject")] * 3
+        assert harness.uploader.step() is True
+        assert harness.waits == [5.0, 30.0, 120.0]
+
+    def test_a_clip_that_is_not_sent_is_not_waited_for(self, root):
+        harness = self.limited(root)
+        publish(root, "changed", b"x" * (2 * LIMIT), sha256="00" * 32)
+        assert harness.uploader.step() is True
+        assert state_of(root, "changed")["state"] == "failed"
+        assert harness.waits == []
+
+    def test_a_stop_during_the_wait_ends_the_round(self, root):
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (2 * LIMIT), start_ts=BASE_TS + 1)
+        publish(root, "clip-2", b"x" * LIMIT)
+        harness.stop_at_wait = 1
+        with pytest.raises(clip_uploader._Stopped):
+            harness.uploader.step()
+        assert len(harness.waits) == 1
+        assert state_of(root, "clip-1")["state"] == "uploaded"
+        assert state_of(root, "clip-2") is None
+        assert [key for _operation, _bucket, key in harness.s3.calls] == [
+            key for _bucket, key in harness.keys("clip-1")]
+
+    def test_a_clock_that_was_set_back_does_not_lengthen_the_wait(self, root):
+        harness = self.limited(root)
+        publish(root, "clip-1", b"x" * (2 * LIMIT))
+        harness.s3.after_read = self.take(harness, -3600.0)
+        harness.uploader.step()
+        handed = self.handed(harness, "clip-1", 2 * LIMIT)
+        assert harness.waits == [pytest.approx(handed / RATE)]
+
+    def test_the_reader_notes_when_the_media_first_began_to_be_sent(self, tmp_path):
+        path = tmp_path / "media"
+        path.write_bytes(b"0123456789")
+        clock = Clock()
+        fd = os.open(str(path), os.O_RDONLY)
+        try:
+            reader = clip_uploader._MediaReader(fd, 10, threading.Event(), clock)
+            reader.rewind()                         # the first try
+            assert reader.seek(0, os.SEEK_END) == 10 and reader.seek(0) == 0
+            assert reader.began is None             # a look at the size is not a read
+            clock.now += 3
+            assert reader.read() == b"0123456789"   # the client hashes the media
+            assert reader.began == NOW_S + 3
+            clock.now += 3
+            assert reader.seek(0) == 0 and reader.read(4) == b"0123"    # and sends it
+            assert reader.began == NOW_S + 6        # the pass that sends is the last
+            clock.now += 3
+            assert reader.read(4) == b"4567"
+            assert reader.began == NOW_S + 6        # not a read further on
+            reader.rewind()                         # another try
+            clock.now += 3
+            assert reader.read() == b"0123456789"
+            assert reader.began == NOW_S + 6        # it stands from the next try on
+
+            unread = clip_uploader._MediaReader(fd, 10, threading.Event(), clock)
+            unread.rewind()                         # a try that reads nothing
+            unread.rewind()
+            assert unread.began is None
+            assert unread.read(1) == b"0"
+            assert unread.began == NOW_S + 12       # the first try that reads
+        finally:
+            os.close(fd)
 
 
 class TestWhatIsNotUploaded:
