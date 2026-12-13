@@ -1,18 +1,18 @@
 # Design Document: Clip playback for deployed workflows on the device
 
-*Design revision 2 (2026-12-12): Part A as it was built. Section 18 lists what changed against revision 1 while building, each with its reason. Code read at `origin/main` `f076f56d`. The evidence of section 16 is in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, under `early-tests/` and `proofs/`.*
+*Design revision 3 (2026-12-13): Parts A and B as they were built. Section 18 lists what changed in Part A against revision 1 while building, and section 19 what changed in Part B against the design of revision 2, each with its reason. Code read at `origin/main` `f076f56d`. The evidence of section 16 is in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, under `early-tests/` and `proofs/`.*
 
 ## Overview
 
-A clip producer beside a deployed workflow puts each finished clip, an MP4 file and a small JSON record, into a folder that LocalServer owns: `/aws_dda/clips/<workflow id>/`. LocalServer does three things with that folder. A new route of the workflow engine lists a workflow's clips from the records. A new route beside the run-image routes serves one clip with HTTP byte ranges, which a browser needs to seek. A housekeeping thread keeps the whole folder within a byte bound and removes what is not a clip. The deployed workflow's page of the device web UI gains a Clips section that polls the list, shows it in a table and plays the chosen clip in one native `video` element. The change adds three small backend modules, two route functions, one start-up block, one UI panel with a helper module, and two API client functions. It changes no existing route, page, table, recipe, compose file or dependency, and no code of it runs inside a workflow run.
+A clip producer beside a deployed workflow puts each finished clip, an MP4 file and a small JSON record, into a folder that LocalServer owns: `/aws_dda/clips/<workflow id>/`. LocalServer does three things with that folder. A new route of the workflow engine lists a workflow's clips from the records. A new route beside the run-image routes serves one clip with HTTP byte ranges, which a browser needs to seek. A housekeeping thread keeps the whole folder within a byte bound and removes what is not a clip. The deployed workflow's page of the device web UI gains a Clips section that polls the list, shows it in a table and plays the chosen clip in one native `video` element. The change adds four small backend modules, two route functions, one start-up block, one UI panel with a helper module, and two API client functions. It changes no existing route, page, table, recipe, compose file or dependency, and no code of it runs inside a workflow run.
 
-The clip uploader (Part B of the requirements) is designed in section 6 as a fourth module that reads the same folder and is inert until configured. No code of it is written until the owner decides Q1, and nothing in sections 3 to 5 depends on it.
+The clip uploader (Part B of the requirements) is the fourth module (section 6). It reads the same folder and is inert until configured. The owner decided on 2026-12-12 that it is built in this stage. Nothing of sections 3 to 5 needs it: the store, the media response, the housekeeping and the routes do not import it.
 
 **Technology stack (locked once approved).**
 
 - **Backend:** Python, source-compatible with 3.10 and 3.11, in the LocalServer backend container. FastAPI and Starlette as each image carries them: FastAPI 0.109.2 with Starlette 0.36.3 by `src/backend/requirements.txt`, and FastAPI 0.162.5 with Starlette 1.7.0 in the JetPack 6 image. uvicorn 0.23.2. `anyio`, which Starlette already depends on. The standard library otherwise (`os`, `stat`, `json`, `re`, `threading`, `weakref`). No new package.
 - **Frontend:** React 18, TypeScript 4.9, `@cloudscape-design/components`, `@cloudscape-design/collection-hooks`, `@tanstack/react-query` 4 and axios, all in `src/frontend/package.json` today, and the HTML `video` element. No new package.
-- **Part B:** `boto3`, which the image has, with its managed transfer, and the credentials the container already gets from the device's token exchange.
+- **Part B:** `boto3`, which the image has, with its managed transfer run without threads, and the credentials the container already gets from the device's token exchange.
 - **Tests:** pytest, hypothesis and the FastAPI test client for the backend; jest through `react-scripts test` with Testing Library for the frontend; Playwright 1.63 in the task folder for the scripted browser check.
 - **Not used:** no database table or migration, no recipe, compose file, Dockerfile or `requirements.txt` change, no change to `src/backend/app.py`.
 
@@ -131,7 +131,7 @@ One element means one stream from the device per page. The browser's controls gi
 
 ### 1.8 The uploader as a part of its own (R15 to R19, D-11)
 
-Three parties could upload a clip: LocalServer, the optional InferenceUploader component, or the producer. The producer has no AWS credentials by design, and the InferenceUploader is a separate component that the lab's device does not run. LocalServer has the credentials and three uploaders to follow, none of which fits a 30 MB file. The design is therefore a new module in the clip package that reads published clips from the same folder, with its own section of the same configuration key. Whether it is built now is Q1.
+Three parties could upload a clip: LocalServer, the optional InferenceUploader component, or the producer. The producer has no AWS credentials by design, and the InferenceUploader is a separate component that the lab's device does not run. LocalServer has the credentials and three uploaders to follow, none of which fits a 30 MB file. The design is therefore a new module in the clip package that reads published clips from the same folder, with its own section of the same configuration key. The owner decided on 2026-12-12 that it is built in this stage (Q1).
 
 ## 2. Architecture
 
@@ -171,11 +171,12 @@ graph TD
     PANEL -->|video src, Range requests| DL
 ```
 
-Three flows, none of which touches a workflow run.
+Four flows, none of which touches a workflow run.
 
 1. **Publish.** The producer writes into the folder. LocalServer learns of a clip when a list request or a retention pass reads the directory.
 2. **List and play.** The panel polls the list route. The `video` element requests the media route with `Range: bytes=N-` and aborts and re-requests on every seek, which is what Chromium, Firefox and WebKit were seen to do.
 3. **Bound.** Every 60 s the retention thread reads the whole Clip_Root, removes old strays, applies the ceiling and the byte bound, and records the bytes in use for the list answer.
+4. **Upload,** only while it is configured. The uploader thread reads the folders, sends the newest clip that is due, records the outcome beside the clip, and looks again.
 
 ## 3. The clip folder contract (R1, R2)
 
@@ -188,7 +189,7 @@ This section is the text `docs/workflow-clips.md` is written from.
     <workflow id>/                      Clip_Folder: created by the publisher, named exactly as the workflow id
         <clip id>.mp4                   Media_File
         <clip id>.json                  Clip_Record, at most 8,192 bytes
-        <clip id>.upload.json           Upload_State, written by LocalServer (Part B only; a stray in Part A)
+        <clip id>.upload.json           Upload_State, written by the clip uploader; a part of its clip
         .<anything>                     a file being written; never listed, never served
 ```
 
@@ -231,11 +232,11 @@ The fields, their types and limits are the table of Requirement 2.1. An example:
 
 ### 3.4 What LocalServer does with the folder
 
-It lists and serves published clips. It removes, oldest first, what exceeds the bound or the ceiling. It removes anything that is not part of a published clip once neither its content nor its directory entry has changed for 900 s. It writes nothing there in Part A.
+It lists and serves published clips. It removes, oldest first, what exceeds the bound or the ceiling. It removes anything that is not part of a published clip once neither its content nor its directory entry has changed for 900 s. While the upload is configured, the clip uploader writes the upload state of a clip beside it. LocalServer writes nothing else there.
 
 ## 4. Backend
 
-All new code is in the new package `src/backend/workflow_engine/clips/`. `store.py` and `retention.py` import only the standard library. `media.py` adds `starlette` and `anyio`. Every file carries the repository's licence header.
+All new code is in the new package `src/backend/workflow_engine/clips/`. `store.py` and `retention.py` import only the standard library. `media.py` adds `starlette` and `anyio`. `uploader.py` imports the standard library, the store and `workflow_engine.s3_bucket_owner`, and `boto3` only when it uploads. Every file carries the repository's licence header.
 
 ### 4.1 `clips/store.py`: records, safe opens, the view of a folder (R2, R3, R5)
 
@@ -246,13 +247,19 @@ MEDIA_SUFFIX, RECORD_SUFFIX = ".mp4", ".json"
 MAX_RECORD_BYTES = 8192
 MAX_CLIPS_PER_WORKFLOW = 2000
 MAX_TIMESTAMP_MS = 9_999_999_999_999
+STATE_SCHEMA, STATE_SUFFIX = "dda.clip.upload.v1", ".upload.json"
+MAX_STATE_BYTES = 1024
+UPLOAD_STATES = ("pending", "uploaded", "failed", "skipped")
 
 def is_clip_id(value) -> bool
+def is_kind(value) -> bool
 def is_folder_name(value) -> bool
 def parse_record(raw: bytes, workflow_id: str, clip_id: str) -> Tuple[Optional[dict], Optional[str]]
+def upload_state(state, updated_at_ms, reason=None, attempts=0, uploaded_at_ms=None) -> dict
+def parse_upload_state(raw: bytes) -> Optional[dict]
 
 @dataclass(frozen=True)
-class Clip:        clip_id, record, start_ts, record_bytes, media_bytes, published_at_ms
+class Clip:        clip_id, record, start_ts, record_bytes, media_bytes, published_at_ms, upload, upload_bytes
 @dataclass(frozen=True)
 class Stray:       name, bytes, changed_at, is_dir
 @dataclass(frozen=True)
@@ -268,6 +275,7 @@ class ClipStore:
     def root_view(self) -> RootView
     def view(self, workflow_id: str) -> Optional[FolderView]
     def open_media(self, workflow_id: str, clip_id: str) -> Optional[OpenMedia]
+    def write_upload_state(self, workflow_id: str, clip_id: str, document: dict) -> bool
     def remove_clip(self, workflow_id: str, clip: Clip) -> int
     def remove_stray(self, workflow_id: Optional[str], stray: Stray) -> int
     def remove_folder_if_empty(self, workflow_id: str) -> bool
@@ -275,6 +283,8 @@ class ClipStore:
 def get_store() -> ClipStore
 def set_store(store: Optional[ClipStore]) -> None      # tests
 ```
+
+`Clip.upload` is the clip's parsed upload state, or `None`, and `Clip.bytes` the bytes of its two or three files.
 
 **`parse_record`** returns the record reduced to the fields of Requirement 2.1, or a reason code. It never raises. The codes are `too_large`, `not_utf8`, `not_json`, `not_object`, `schema`, `clip_id`, `workflow_id`, `times`, `duration`, `file`, `registration_id`, `kind`, `title`, `face_blur`, `events`, `attributes`, `producer` and `control_character`. Details that matter:
 
@@ -313,7 +323,13 @@ A link at any of the three steps makes `open` fail, and the entry counts as abse
 
 **`open_media(workflow_id, clip_id)`** does not scan. It validates both names, opens the folder, reads and validates this clip's record through the cache, opens `<clip id>.mp4` as above, and requires a regular file with one link whose size equals the record's. It returns the descriptor, the size and the entity tag `"<st_mtime_ns in hex>-<st_size in hex>"`, or `None`. The caller owns the descriptor.
 
-**Removal.** `remove_clip` unlinks the record first, so the clip stops being published at once, and then the media, both relative to the folder descriptor. `remove_stray` unlinks a file or a link, and removes a directory with a small recursive function over descriptors, because `shutil.rmtree` takes `dir_fd` only from Python 3.11. Every function returns the bytes it freed and lets `OSError` reach the retention pass, which counts it.
+**The upload state** (Requirement 18.1) is the third file of a clip, `<clip id>.upload.json`, at most 1,024 bytes: `{"schema": "dda.clip.upload.v1", "state", "reason", "attempts", "uploadedAt", "updatedAt"}`.
+
+- `view` takes it as a part of its clip when it lies beside a published clip and is a regular file with one link of at most 1,024 bytes. Its bytes count with the clip (`Clip.upload_bytes`, `Clip.bytes`), and it is not a stray, whatever it holds and whether or not the uploader is configured. A file of that name that is a link, has a second link, is a directory or is larger stays a stray, and so does one without a published clip.
+- `parse_upload_state` reduces its content to the six fields, typed and bounded as a record's are, or gives `None`: a publisher of the folder's group can write such a file too. The parsed state is `Clip.upload`. It is cached with the record, keyed by the state file's `(st_ino, st_mtime_ns, st_size)`, so a version of the file is read once.
+- `write_upload_state` is the one function that writes under the clip root. It accepts only a document that `parse_upload_state` accepts, writes it to `.<clip id>.upload.json.tmp` through the folder's descriptor with `O_CREAT | O_EXCL | O_NOFOLLOW`, gives the file the folder's owner and group where that is permitted, and renames it. It returns `False` and writes nothing when the clip's record or its folder is gone.
+
+**Removal.** `remove_clip` unlinks the record first, so the clip stops being published at once, then the media, and its upload state last, all relative to the folder descriptor. `remove_stray` unlinks a file or a link, and removes a directory with a small recursive function over descriptors, because `shutil.rmtree` takes `dir_fd` only from Python 3.11. Every function returns the bytes it freed and lets `OSError` reach the retention pass, which counts it.
 
 **`ensure_root`** does nothing when the root already opens as a directory. When no entry of that name exists, it creates the root with `os.mkdir(root, 0o770)`, which creates that one directory and never a parent: `/aws_dda` exists on a device, and on any other machine the feature stays inert and creates nothing. It then imports `utils.dda_user_management_utils` lazily and calls `create_dda_user_directory(root)`, which sets `dda_admin_user:dda_admin_group` and mode 770 on the directory. Where that fails, the directory stays as root made it, a WARNING says so, and the component's start script sets owner and mode at the next start. A path that exists as anything but a directory is left alone. A root that is not available is reported with one ERROR per store, however often the function is called. It returns whether the root can be opened as a directory without following a link.
 
@@ -402,7 +418,7 @@ class ClipRetention:
 2. `store.root_view()`, then `store.view(name)` for every folder.
 3. Remove every stray, in the root and in the folders, whose `changed_at` is more than 900 s before now.
 4. In each folder with more than 2,000 clips, remove the oldest until 2,000 remain.
-5. Add up the bytes that are left. While the sum is above the limit and a clip is left, remove the clip with the lowest `(start_ts, clip_id)` over all folders.
+5. Add up the bytes that are left. While the sum is above the limit and a clip is left, remove the clip with the lowest `(start_ts, clip_id)` over all folders. A clip's upload state counts with the clip and goes with it.
 6. Remove every folder that the pass found empty and unchanged for 900 s. A folder that this pass emptied has just changed, so it waits for a later pass.
 7. Keep the sum for `usage()`. If anything was removed, log one INFO line with the numbers of clips and strays and their bytes. If removals failed, log one ERROR line with their number and the first error.
 
@@ -427,18 +443,20 @@ def list_registration_clips(registration_id: str, limit: int = CLIPS_LIMIT_DEFAU
     view = _clip_folder_view(registration.workflow_id)
     clips = view.clips if view is not None else ()
     bounded_limit = max(CLIPS_LIMIT_MIN, min(limit, CLIPS_LIMIT_MAX))
+    listed = clips[:bounded_limit]
     return {
         "workflowId": registration.workflow_id,
         "total": len(clips),
-        "clips": [clip_to_dict(clip) for clip in clips[:bounded_limit]],
+        "clips": [clip_to_dict(clip, upload)
+                  for clip, upload in zip(listed, _clip_uploads(listed))],
         "skipped": view.skipped if view is not None else 0,
         "storage": _clip_storage(),
     }
 ```
 
-`clip_to_dict` returns the record without `schema` and `workflowId`, plus `publishedAt`. The route is a plain `def`, so it runs in the thread pool like its neighbours. `limit` is clamped as the executions route clamps its own (`api.py:270-272`).
+`clip_to_dict(clip, upload=None)` returns the record without `schema` and `workflowId`, plus `publishedAt`, and `upload` when it is given one. The route is a plain `def`, so it runs in the thread pool like its neighbours. `limit` is clamped as the executions route clamps its own (`api.py:270-272`).
 
-The two reads are contained, so that nothing in a clip folder and no fault of the housekeeping makes the route answer 500. `_clip_folder_view` is `clip_store.get_store().view(...)`, and gives `None`, so an empty list, with an ERROR and the traceback when the store raises. `_clip_storage` is `runtime.clip_storage()`, and gives `None` when that raises. The UI's type allows `storage: null`.
+The three reads are contained, so that nothing in a clip folder, no fault of the housekeeping and no fault of the uploader makes the route answer 500. `_clip_folder_view` is `clip_store.get_store().view(...)`, and gives `None`, so an empty list, with an ERROR and the traceback when the store raises. `_clip_storage` is `runtime.clip_storage()`, and gives `None` when that raises. The UI's type allows `storage: null`. `_clip_uploads` is `runtime.clip_uploads(listed)`: one `upload` object per listed clip while the uploader is configured (section 6), and `None` for each otherwise, also when the uploader raises or answers anything but a list of that length. The route imports no uploader: it asks the runtime, as for the storage.
 
 **`src/backend/endpoints/download_file.py`**, after the node-image route:
 
@@ -488,9 +506,24 @@ def clip_storage() -> dict:
         from workflow_engine.clips import retention as clip_retention
         return {"limitBytes": clip_retention.DEFAULT_RETENTION_BYTES, "usedBytes": None}
     return retention.usage()
+
+_clip_upload_reconciler = None
+
+def _start_clip_upload(overrides_config):      # called last by _start_clip_folder
+    ...                                        # None without a poller; contained
+    from workflow_engine.clips.uploader import ClipUploadReconciler
+    reconciler = ClipUploadReconciler()
+    overrides_config.add_listener(reconciler.on_configuration)
+    _clip_upload_reconciler = reconciler
+
+def clip_uploads(clips):                       # for the list route; None while not configured
+    reconciler = _clip_upload_reconciler
+    return None if reconciler is None else reconciler.describe(clips)
 ```
 
 The block calls `_start_clip_folder` inside its own `try`, as every block of that function does, and logs with the traceback on failure: "Clip folder housekeeping could not start; clips are listed and played, and the folder is not bounded". The listener is added after the poller's first read, so it gets the configuration at the next read, at most 5 s later, and the first pass waits for it. Without a poller the default applies.
+
+`_start_clip_folder` calls `_start_clip_upload` last, after the housekeeping thread has started. That step imports the uploader, makes a `ClipUploadReconciler` and adds it as the poller's second listener. It starts no thread and makes no client: the reconciler has no uploader until a read of the configuration gives it a section that is switched on, complete and valid (section 6). Without a poller nothing could switch the upload on, so there is no reconciler. The step is contained in its own `try`: if the module cannot be imported or the listener cannot be added, one ERROR with the traceback says "The clip uploader could not be set up; no clip is uploaded, and clips are listed and played as before", and the housekeeping runs as it does without it. A second start stops the reconciler of the start before.
 
 Nothing else starts. The routes need no start-up: they read the folder when they are called.
 
@@ -501,6 +534,8 @@ Nothing else starts. The routes need no start-up: they read the folder when they
 ```ts
 export interface WorkflowClipFile { name: string; bytes: number; sha256: string;
   width?: number; height?: number; codec?: string; fps?: number; }
+export interface WorkflowClipUpload {
+  state: "pending" | "uploaded" | "failed" | "skipped"; reason?: string; uploadedAt: number | null; }
 export interface WorkflowClip {
   clipId: string; startTs: number; endTs: number; durationS: number; file: WorkflowClipFile;
   registrationId?: string; kind?: string; title?: string; faceBlur?: boolean | null;
@@ -508,6 +543,7 @@ export interface WorkflowClip {
   attributes?: { label: string; value: string }[];
   producer?: { name?: string; version?: string };
   publishedAt: number;
+  upload?: WorkflowClipUpload;                 // only while the device's uploader is configured
 }
 export interface WorkflowClipList {
   workflowId: string; total: number; clips: WorkflowClip[]; skipped: number;
@@ -534,9 +570,12 @@ export function flaggedText(clip: WorkflowClip): string          // "-", "0", "2
 export function clipKinds(clips: WorkflowClip[]): string[]       // distinct, sorted
 export function filterClips(clips: WorkflowClip[], filter: { kind: string | null; faces: FacesMark | null }): WorkflowClip[]
 export function clipMatchesText(clip: WorkflowClip, text: string): boolean
+export function clipsCarryUpload(clips: WorkflowClip[]): boolean
+export function uploadIndicator(upload: WorkflowClipUpload): { type: "success" | "pending" | "error" | "stopped" | "info"; text: string }
+export function uploadReasonText(upload: WorkflowClipUpload): string
 ```
 
-`facesMark` is `blurred` for `true`, `not-blurred` for `false` and `not-stated` for anything else. The texts are Blurred, Not blurred and Not stated. The module has no React import, as `presentation.ts` and `detections.ts` beside it.
+`facesMark` is `blurred` for `true`, `not-blurred` for `false` and `not-stated` for anything else. The texts are Blurred, Not blurred and Not stated. `uploadIndicator` gives Uploaded, Pending, Failed and Skipped, and shows a state it does not know as the device sent it. `uploadReasonText` spells out the device's own reasons (`too_old`: older than the upload window; `face_blur`: not marked as blurred; `kind`: its kind is not uploaded; `too_large`: larger than the upload limit; `sha256_mismatch`: the file differs from its record) and gives any other reason, such as `AccessDenied (PutObject)`, as it is. The module has no React import, as `presentation.ts` and `detections.ts` beside it.
 
 ### 5.3 `src/frontend/src/components/deployed-workflow/details/ClipsPanel.tsx`
 
@@ -564,7 +603,7 @@ The split matters for the existing tests of the page. They mock the API module, 
 **The section** is a Cloudscape `Container` with the header Clips, a counter and a description.
 
 - **Counter:** `(N)`, or `(matching/N)` while a filter is set.
-- **Description:** "Clips published for this workflow on this device. The device keeps up to *limit* of clips for all workflows and removes the oldest first (*used* in use). Faces shows what a clip's producer recorded. The pictures of this workflow's runs are not blurred." The part in brackets shows when `usedBytes` is known. When `total` is larger than the number of clips returned, a sentence gives both numbers.
+- **Description:** "Clips published for this workflow on this device. The device keeps up to *limit* of clips for all workflows and removes the oldest first (*used* in use). Faces shows what a clip's producer recorded. The pictures of this workflow's runs are not blurred." The part in brackets shows when `usedBytes` is known. When `total` is larger than the number of clips returned, a sentence gives both numbers. While the list has the Cloud column, a last sentence says "Cloud shows whether this device uploaded a clip."
 - **Player:** shown while a clip is selected (below).
 - **Table:** `variant="embedded"`, `trackBy="clipId"`, `selectionType="single"`. The selected item is the clip in the player, `onSelectionChange` and `onRowClick` set it. Items come from `filterClips` and then `useCollection` with `filtering.filteringFunction = clipMatchesText`, `pagination.pageSize = CLIPS_PAGE_SIZE` and a default sorting on Started, descending.
 - **Filter slot:** a `TextFilter`, a `Select` of kinds (Any kind, then `clipKinds`) and a `Select` of faces marks (Any faces mark, Blurred, Not blurred, Not stated).
@@ -578,11 +617,20 @@ The split matters for the existing tests of the page. They mock the API module, 
 | Length | `formatClipLength(durationS)` | yes |
 | Flagged | `flaggedText` | no |
 | Faces | `StatusIndicator` from `facesIndicator` | no |
+| Cloud, only while an entry of the list has `upload` (Requirement 18.3) | a `StatusIndicator` from `uploadIndicator` that does not wrap, with `uploadReasonText` on a line of its own under it when there is a reason; `-` for a clip without `upload` | no |
 | Version | `clipVersion` | no |
 | Size | `formatClipBytes(file.bytes)` | yes |
 | Actions | a `Link` Download to `registrationClipMediaUrl(..., { token, download: true })`, in a `span` that stops the click, so that saving a clip does not choose its row | no |
 
 Faces and Size have a minimum width, 120 and 95 px, because a status indicator breaks inside a word in a narrower column. The other columns have none: with a minimum width on every column the table scrolled sideways in a window of 1440 px.
+
+**The Cloud column** stands beside Faces: the two marks that say how a clip of people is handled. Its indicator has `wrapText={false}`, so a state is never broken inside a word.
+
+**The table's width,** measured in Chromium, Firefox and WebKit with the navigation open (section 16):
+
+- **1440 px.** The nine columns of a device without uploads fit. The ten columns are 89 to 98 px wider than their place. The table then scrolls sideways inside the section, as a Cloudscape table does, and the page does not. While the Cloud column shows, the table has `stickyColumns={{ last: 1 }}`, so the Actions column with the Download links stays in view and the Size column is the one that scrolls.
+- **1920 px.** All ten columns fit.
+- **1280 px.** The ten columns are 249 to 258 px wider than their place, with the Actions column still in view. The nine columns of a device without uploads are 137 to 144 px wider, and their Actions column is not sticky: there the Download links scroll with the table, and the player has its own Download button. The section of a device without uploads is left as it was reviewed before Part B.
 
 **`ClipPlayer`** renders:
 
@@ -600,7 +648,7 @@ Faces and Size have a minimum width, 120 and 95 px, because a status indicator b
 - **The component starts the clip, not the `autoplay` attribute.** `startClip` calls `play()` when the element reports `loadedmetadata`, and ignores a refusal, which leaves the start to the browser's play control. The element is muted, so a script may start it. Tested with the built media route, six ways of starting a clip in the three engines: Chromium and Firefox play with all six. The WebKit build of the test plays only when `play()` is called after the metadata has loaded and the element has no `autoplay` attribute. With the attribute it begins before it has the metadata and stops after the first frames (§16).
 - **The picture is brought into view.** The player opens above the table in which the clip was chosen. Measured in Chromium, Firefox and WebKit, in windows of 1440x900 and 1280x720: without help, 131 to 361 px of the picture's height lie outside the window after a row is chosen. So an effect that follows the chosen clip calls `scrollIntoView({ block: "nearest" })` on the element, which moves the page by the least amount, and the element's scroll margins leave room for the player's heading above it. A refresh of the list does not move the page.
 - **The box has the picture's shape from the start:** `aspect-ratio: auto <width> / <height>` from the record, and `auto 16 / 9` for a record without a picture size. Otherwise the box grows when the browser has read the file, after the page was moved, and the picture's lower edge slips out of the window again. `auto` lets the file's own shape take over once it is known.
-- Under the video a `ColumnLayout` shows started, length, kind, faces, version, picture size with codec and frame rate, file size, flagged labels, the producer, and the attributes as label and value. Every string is a React text child.
+- Under the video a `ColumnLayout` shows started, length, kind, faces, version, picture size with codec and frame rate, file size, flagged labels, the producer, the state of the upload when the clip has `upload`, and the attributes as label and value. Every string is a React text child.
 - Two buttons: Download, a `Button` whose `href` is the address of the table's link, and Close, which clears the selection.
 - When `onError` fires, an `Alert` takes the place of the `video` element, which Requirement 9.5 asks for (revision 1 put it above the element): "This clip is no longer on the device. It was removed to keep the clip folder within its bound." when the clip id is not in the current list, and otherwise "This clip cannot be played in this browser. You can download it instead." Choosing the clip in the table again renders the element again, so it loads again.
 - The section keeps the selected clip object, so the player still has its details after a refresh no longer lists it.
@@ -611,37 +659,104 @@ One import and one element, between the continuous status panel and the `Table` 
 
 ## 6. Part B: the clip uploader (R15 to R19)
 
-Not built until the owner decides Q1. The design is complete enough to build without further decisions, and Part A is the same with or without it.
+Built in this stage by the owner's decision of 2026-12-12 (Q1). Part A is the same with it absent, off, on or failing.
 
-**Module** `src/backend/workflow_engine/clips/uploader.py`, standard library at import, `boto3` imported lazily by the default client factory, as `tuning/sample_export.py` does.
+**Module** `src/backend/workflow_engine/clips/uploader.py`. At import it needs the standard library, the clip store and `workflow_engine.s3_bucket_owner`. `boto3` and `botocore` are imported by the two default factories, so at the first upload, as `tuning/sample_export.py` imports them.
+
+```python
+CONFIG_KEY, UPLOAD_KEY = "workflowClips", "upload"
+THREAD_NAME = "clip-uploader"
+SCAN_INTERVAL_S = 30.0
+ATTEMPT_WAITS_S = (5.0, 30.0, 120.0)
+RETRY_INTERVAL_S = 900.0
+SUMMARY_INTERVAL_S = 600.0
+PART_BYTES = 8 * 1024 ** 2
+BANDWIDTH_SHARE = 0.9
+
+@dataclass(frozen=True)
+class UploadConfig:  bucket, prefix, bucket_owner, kinds, require_face_blur, max_age_hours, max_clip_bytes, max_bytes_per_second
+    def from_component_configuration(cls, configuration) -> Optional["UploadConfig"]
+    def owner_args(self) -> Dict[str, str]
+    def unselected_reason(self, record, now_ms) -> Optional[str]
+
+def parse_upload_section(configuration) -> Tuple[Optional[UploadConfig], Optional[str]]
+def is_thing_name(value) -> bool
+def object_keys(prefix, thing_name, workflow_id, record) -> Tuple[str, str]
+def describe_upload(config, clip, now_ms) -> dict
+def failure_reason(error) -> str
+def redacted(text, limit) -> str
+def transfer_bandwidth(max_bytes_per_second) -> Optional[int]
+
+class ClipUploader:
+    def __init__(self, config, thing_name, store=None, s3_factory=None, transfer_config_factory=None,
+                 clock=time.time, gate=None, scan_interval_s=SCAN_INTERVAL_S,
+                 attempt_waits_s=ATTEMPT_WAITS_S, retry_interval_s=RETRY_INTERVAL_S,
+                 summary_interval_s=SUMMARY_INTERVAL_S, wait=None)
+    def start(self) -> None
+    def stop(self, timeout=None) -> None
+    def is_alive(self) -> bool
+    def step(self) -> bool
+    def counts(self) -> dict
+    def log_summary(self) -> None
+
+class ClipUploadReconciler:
+    def __init__(self, store=None, s3_factory=None, transfer_config_factory=None, thing_name=None,
+                 clock=time.time, uploader_factory=None)
+    def on_configuration(self, configuration) -> None
+    def describe(self, clips, now_ms=None) -> Optional[List[dict]]
+    def stop(self, timeout=None) -> None
+```
 
 **Configuration**, the `upload` object of the same `workflowClips` section:
 
 | Key | Required | Type and limits | Default |
 |---|---|---|---|
-| `enabled` | yes | `true`, or the string `"true"` | off |
-| `bucket` | yes | a bucket name | none |
-| `prefix` | yes | a string that ends in `/`, for the Portal's layout `dda-telemetry/clips/<usecase id>/` | none |
-| `bucketOwner` | no | twelve digits | none |
-| `kinds` | no | at most 16 kind labels | every kind |
-| `requireFaceBlur` | no | boolean | `false` |
+| `enabled` | yes | `true` or `false`, also as the strings `"true"` and `"false"` | off |
+| `bucket` | yes | a bucket name: 3 to 63 lower-case letters, digits, dots and hyphens | none |
+| `prefix` | yes | a string of at most 256 bytes that ends in `/`, does not begin with `/`, and has no `//` and no control character. For the Portal's layout: `dda-telemetry/clips/<usecase id>/` | none |
+| `bucketOwner` | no | a string of twelve digits | none; for a bucket named `dda-inference-results-<account id>`, the account in the name |
+| `kinds` | no | a list of 1 to 16 kind labels | every kind |
+| `requireFaceBlur` | no | boolean, also as the strings | `false` |
 | `maxAgeHours` | no | whole number, 1 to 720 | 24 |
 | `maxClipBytes` | no | whole number, 1,048,576 to 2,147,483,648 | 268,435,456 |
 | `maxBytesPerSecond` | no | whole number of at least 65,536 | no limit |
 
-`UploadConfig.from_component_configuration` returns `None` for anything that is not complete and valid, as `ExportConfig` does (`sample_export.py:211-244`), and then nothing is created. A `ClipUploadReconciler.on_configuration` is a second listener of the poller. It starts, replaces or stops the one `ClipUploader` when the parsed configuration changes.
+A whole number is accepted as an `int`, a `float` with a whole value or a string of digits, as the bound is (4.3).
 
-**The worker** is one daemon thread, `clip-uploader`. Every 30 s:
+`parse_upload_section` returns the configuration, or `None` with what is wrong.
 
-1. For each folder, `store.view`, then the clips without an upload state that the configuration selects (R16.4), newest first over all folders.
-2. For each, until the stop flag is set: open the media with `store.open_media`, hash it, and compare with the record. Upload it with `upload_fileobj` and a `TransferConfig` of 8 MiB parts, one thread and the bandwidth limit, with `ContentType`, the hash as metadata and `ExpectedBucketOwner` when configured. Then `put_object` of the record with `deviceId`, from `AWS_IOT_THING_NAME`, and `uploadedAt`. The media goes first, so a reader of the bucket never finds a record without its media.
-3. Write the upload state: `{"schema": "dda.clip.upload.v1", "state", "reason", "attempts", "uploadedAt"}`, under a name that begins with `.` and then renamed, through the folder descriptor. This is the one place where LocalServer writes into a clip folder.
+- **Off without a word:** the section is absent, or `enabled` is `false`. That is the state of every device that has not turned the upload on.
+- **Off with one WARNING** per distinct problem, which names the key: the section is not an object, `enabled` is anything but a boolean, a required key is missing, a value is outside its limits, `bucketOwner` contradicts the account in the bucket's name, or **the section holds a key this table does not name.** `ExportConfig` ignores unknown keys. Here they switch the upload off, because the section holds privacy controls: a `requireFaceBlur` that is misspelt must not upload the clips it was meant to keep on the device.
+- `UploadConfig.from_component_configuration` is the first half of that pair, as `ExportConfig` has it (`sample_export.py:211-244`).
 
-Attempts, waits and the retry every 15 minutes are Requirement 17.2. A clip that fails for good keeps `state: "failed"` with a reason of at most 200 characters that has passed `workflow_core.stream_url.redact`.
+**The reconciler.** `ClipUploadReconciler.on_configuration` is the second listener of the poller, which calls it after every good read, so every 5 s. It parses the section and compares the result with the configuration in force. When they differ, it tells the uploader of the old configuration to stop, without waiting for it, because this is the poller's thread, and starts one for the new configuration. With no configuration there is no uploader, no thread and no client. A configuration is not in force either while the device's thing name (`AWS_IOT_THING_NAME`) is absent or is not one key segment (`[A-Za-z0-9:_-]{1,128}`).
 
-**What Part B adds to Part A's files:** `store.view` treats `<clip id>.upload.json` beside a published clip as part of that clip, counts its bytes with it, and `remove_clip` removes it last. `clip_to_dict` adds `upload` when a reconciler is installed and configured. The panel adds the Cloud column when an entry has `upload`. `runtime._start_clip_folder` adds the second listener.
+**The worker** is one daemon thread, `clip-uploader`, per configuration. It holds a lock of the reconciler while it runs, so the worker of a new configuration sends its first object only when the one before has ended. Its loop is `step`, and a wait of 30 s when `step` found nothing:
 
-**What it needs outside the device,** which this specification does not change: the Device_Role may put objects under the prefix, which the dashboards design records as granted on the default results bucket (section 12.5 there), and the bucket expires objects under `dda-telemetry/clips/` (section 12.4 there) and aborts incomplete multipart uploads. A runbook checks these before the switch is turned on.
+1. Read every clip folder through `store.view`. A clip whose upload state says `uploaded` or `failed` has its outcome. Of the others, the ones Requirement 16.4 selects are due, unless their state says `pending` and is younger than 15 minutes. A selected clip larger than `maxClipBytes` gets the state `skipped`, `too_large`, once. A clip whose state says `pending` and that is no longer selected gets `failed` with the reason it had, and one ERROR.
+2. Take the newest clip that is due, over all folders, by `(startTs, clipId)`. Open its media with `store.open_media` and compute the SHA-256 of that descriptor. If it differs from the record's, the state is `failed`, `sha256_mismatch`, and nothing is sent.
+3. Send the media with `upload_fileobj` to `<prefix><thing name>/<workflow id>/<yyyy-mm-dd>/<clip id>.mp4`, with `ContentType`, the hash as the metadata `sha256`, and `ExpectedBucketOwner` when the owner is known. Then `put_object` the record at the same key ending in `.json`: the validated record with `deviceId` and `uploadedAt`. The media goes first, so a reader of the bucket never finds a record without its media.
+4. Write the upload state through `store.write_upload_state`: `uploaded` with the time, or `pending` with the reason and the number of tries so far. Then look again at once, so a clip that was published meanwhile goes before older ones.
+
+**Tries** (Requirement 17.2). Each object is tried three times. The worker waits 5 s after the first failure and 30 s after the second. After the third it writes `pending` and waits 120 s before it takes another clip. A `pending` clip is due again 15 minutes after its state was written (`updatedAt`), which also holds across a restart of LocalServer.
+
+**The transfer** (Requirements 17.1, 17.4, 17.6). The managed transfer gets a `TransferConfig` with parts of 8 MiB, `use_threads=False` and, where the image's `boto3` knows more than one transfer client, the classic one.
+
+- Without threads it reads a part only when it sends it. With threads the library may hold ten parts of a file object at once (its setting `max_in_memory_upload_chunks`), which would be 80 MiB. That figure is the library's default and was not measured. Measured without threads, with the S3 client of three backend images: an upload of 96 MiB held 10.6 to 10.7 MiB (section 16).
+- `max_bandwidth` is nine tenths of `maxBytesPerSecond`. The transfer's limiter holds an average and lets the first bytes of an object go at once: with the whole limit a single object of 8 MiB came out 6 % above it (section 16).
+- The media is read through `_MediaReader`, which reads the descriptor that `open_media` checked and refuses to read once the worker is told to stop. An upload in flight therefore ends at its next part, the transfer aborts the upload in parts, and no state is written.
+- The default client is `boto3.client("s3")` with a connect timeout of 10 s and a read timeout of 60 s. It takes the credentials the container gets from the device's token exchange: the factory passes none. When the owner is known, a handler on the client's `provide-client-params.s3` event adds `ExpectedBucketOwner` to every request. The transfer's own abort of an upload in parts does not pass the caller's extra arguments, so without the handler that one request would not carry the owner.
+
+**What is recorded and shown** (Requirements 18.2, 19.3).
+
+- The reason of a failed upload is `failure_reason(error)`: S3's error code with the operation, such as `AccessDenied (PutObject)`, taken from the error's `response` or from the text of an error that wraps it, and else the class of the error. It is at most 200 characters and has passed `redacted`, which is `workflow_core.stream_url.redact` with the credential store's values. The error's message is never stored: it names the bucket and the key. It goes to the log, through `redacted` too, with one WARNING per try.
+- `describe(clips)` is what the list route gets through `runtime.clip_uploads`: for each clip `{state, uploadedAt}` and `reason` when there is one. A clip with an upload state shows it. A clip without one shows `pending` when the configuration selects it, and `skipped` with `kind`, `face_blur`, `too_old` or `too_large` when it does not. Without that, a clip the section never uploads would show as pending for ever.
+- A state that cannot be written, and a clip whose upload fails in a way the worker did not foresee, leave the clip alone for 15 minutes. The design of revision 2 had "the next scan uploads again", which would send a clip every 30 s while a state cannot be written.
+- While it runs, the worker logs one INFO line every 10 minutes with the clips uploaded, failed and skipped since the line before, the bytes sent, and the clips pending.
+
+**What Part B adds to Part A's files:** the upload state in `store.py` (4.1), one line of `retention.py` that counts it, `upload` in `clip_to_dict` and `_clip_uploads` in `api.py` (4.4), `_start_clip_upload` and `clip_uploads` in `runtime.py` (4.5), and the Cloud column in the panel (5.3).
+
+**What it needs outside the device,** which this specification does not change: the Device_Role may put objects under the prefix, which the dashboards design records as granted on the default results bucket (section 12.5 there), and may abort an upload in parts there; the bucket expires objects under `dda-telemetry/clips/` (section 12.4 there) and aborts incomplete multipart uploads. `docs/workflow-clips.md` names these for whoever turns the upload on, and says that an upload puts footage of people into the cloud, with the controls.
 
 ## 7. Error handling
 
@@ -669,10 +784,17 @@ Attempts, waits and the retry every 15 minutes are Requirement 17.2. A clip that
 | Retention: anything else in a pass | any exception | the next pass | nothing | ERROR with the traceback |
 | UI: the list request | network error, 401, 404 from an older backend | the next poll | the section keeps its last list, or stays hidden | console |
 | UI: the `video` element | 404, 401, 503, a format the browser cannot decode | the user chooses the clip again or downloads it | the alert of 5.3 in place of the element | none |
-| Part B: configuration | incomplete or invalid | when it is corrected | nothing is uploaded | WARNING once per change, as `workflowTuning` |
+| Engine start: set up the clip uploader | the module cannot be imported, the listener cannot be added | no, until LocalServer restarts | list and media work, the folder is bounded; no clip is uploaded | ERROR with the traceback |
+| Part B: configuration | incomplete, not valid, or with a key the section does not know; no thing name | when it is corrected | nothing is uploaded; the entries of the list carry no `upload` | WARNING once per distinct problem, naming the key |
+| Part B: the list asks for the upload states | any exception of the uploader | on the next request | the list as without an uploader: no `upload` in its entries | ERROR with the traceback |
 | Part B: hash | differs from the record | no | upload state `failed`, `sha256_mismatch` | WARNING |
-| Part B: S3 | denied, throttled, network, the bucket of another owner | 3 attempts, then every 15 minutes within `maxAgeHours` | upload state `pending`, then `failed` with the redacted reason | WARNING per attempt, ERROR when given up |
-| Part B: write the upload state | any `OSError` | the next scan uploads again, which overwrites the same key | nothing | WARNING |
+| Part B: size | larger than `maxClipBytes` | when the setting allows the size | upload state `skipped`, `too_large` | none |
+| Part B: S3 | denied, throttled, network, the bucket of another owner, no client | 3 tries, then every 15 minutes while the configuration selects the clip | upload state `pending` with S3's code or the error's class, then `failed` with the same reason | WARNING per try with the redacted message, ERROR when given up |
+| Part B: the clip is removed before or while it is sent | not a failure | n/a | no upload state; the object may already be in the bucket | none |
+| Part B: write the upload state | any `OSError` | the clip is looked at again after 15 minutes | nothing | WARNING |
+| Part B: anything else in the upload of one clip | any exception | the clip is looked at again after 15 minutes; the other clips go on | nothing | ERROR with the traceback |
+| Part B: anything else in a pass | any exception | the next pass, 30 s later | nothing | ERROR with the traceback |
+| Part B: switched off or replaced while an object is in flight | not a failure | n/a | the upload ends at its next part and is aborted; no upload state | INFO "Clip upload is off" |
 
 No failure in this table reaches a workflow run, and none stops LocalServer.
 
@@ -688,12 +810,15 @@ No failure in this table reaches a workflow run, and none stops LocalServer.
 | `Range` (header) | no | one of the three forms of 4.2, numbers of at most 18 digits | ignored, or 416 |
 | `If-Range` (header) | no | compared as a string with the entity tag | the range is ignored |
 | Clip folder name | n/a | the workflow id of a database row: not empty, not `.` or `..`, at most 255 bytes, no `/`, no NUL | no folder |
-| File names in a folder | n/a | `<clip id>.mp4` and `<clip id>.json`; with Part B also `<clip id>.upload.json` | a stray |
+| File names in a folder | n/a | `<clip id>.mp4`, `<clip id>.json`, and `<clip id>.upload.json` beside a published clip | a stray |
 | File types in a folder | n/a | regular, one link, never through a link | absent for the routes, a stray for the pass |
 | Clip record | n/a | at most 8,192 bytes, UTF-8, a JSON object, the fields of Requirement 2.1 | not listed, counted in `skipped` |
 | Media file | n/a | its size equals the record's `file.bytes` | not listed, not served |
 | `workflowClips.retentionBytes` | no | whole number, 67,108,864 to 1,099,511,627,776 | the default, 8,589,934,592 |
-| `workflowClips.upload` (Part B) | no | the table of section 6 | the uploader stays off |
+| Upload state file | n/a | a regular file with one link of at most 1,024 bytes, UTF-8, a JSON object with the fields of 4.1, each typed and bounded | not a state: the clip has none; a file that is not regular, has a second link or is larger is a stray |
+| `workflowClips.upload` (Part B) | no | the table of section 6; no key it does not name | the uploader stays off, with a WARNING that names the key |
+| The device's thing name (Part B) | while the upload is on | `[A-Za-z0-9:_-]{1,128}`, from `AWS_IOT_THING_NAME` | the uploader stays off, with a WARNING |
+| An error of the S3 client (Part B) | n/a | its `response["Error"]["Code"]` and operation, or else its class; at most 200 characters after redaction | the class of the error |
 
 The content of a media file is not validated. It is served as `video/mp4` with `nosniff`, and a browser that cannot decode it shows the player's error message.
 
@@ -717,7 +842,14 @@ The content of a media file is not validated. It is served as `video/mp4` with `
 | The page of a workflow without clips is as it is today | `ClipsPanel` renders nothing without data and mounts `ClipsSection` only with data. |
 | One stream per page | `ClipsSection`: one selected clip, one `video` element, keyed by the clip id. |
 | The token goes only where the image routes already send it, a `token` query parameter of a media address | `registrationClipMediaUrl`, called only for the `video` source and the download links. |
-| Part A does not depend on Part B | No import of `uploader.py` in `store.py`, `media.py`, `retention.py` or the routes. A test asserts it. |
+| Part A does not depend on Part B | No import of `uploader.py` in `store.py`, `media.py`, `retention.py` or the routes. The engine's start imports it inside a contained step, and the list route asks the runtime for the upload states and takes "none" for any failure. Tests assert each. |
+| Off means nothing | `parse_upload_section` and `ClipUploadReconciler`: without a configuration there is no uploader object, so no thread, no client, no request and no file. `boto3` is imported inside the two default factories only. |
+| A setting that is not understood never uploads more than a valid one | `parse_upload_section`: anything that is not valid, also an unknown key, gives no configuration. |
+| Every object key lies under `<prefix><thing name>/` | `object_keys`: the configured prefix, the validated thing name, the folder's name (one path component) and the validated clip id. No value of a record but `startTs`, as a date, reaches a key. |
+| What is uploaded is the file the record describes | The worker hashes the descriptor that `open_media` opened and checked, and sends from the same descriptor. |
+| One object at a time, also across a change of the configuration | One worker thread per configuration, and the reconciler's lock that a worker holds while it runs. |
+| Neither the list nor an upload state names the bucket or a key | `failure_reason` stores S3's code and the operation, or the error's class, never its message; `describe_upload` returns `state`, `reason` and `uploadedAt` only. |
+| LocalServer writes one kind of file under the clip root | `ClipStore.write_upload_state`: only a document `parse_upload_state` accepts, only beside a record that is there, through the folder's descriptor, never through a link. |
 
 ## 10. Edge cases
 
@@ -742,6 +874,14 @@ The content of a media file is not validated. It is served as `video/mp4` with `
 - **The browser cannot decode the clip,** for example H.265 or a 10-bit format. The player shows its message and the download link.
 - **The download link in WebKit.** In the Linux WebKit build of the test, the link opened the clip instead of saving it. Safari was not tested.
 - **A method other than `GET`.** 405.
+- **The upload is switched off, or its section changes, while a clip is being sent.** The worker stops reading the file, so the upload ends at its next part of 8 MiB and is aborted. The clip keeps no upload state and is taken again when a configuration selects it.
+- **A clip is removed while it is uploaded.** The upload ends with the clip's bytes. No upload state is written, because the record is gone, and the object stays in the bucket until the bucket's rule removes it.
+- **The upload state cannot be written,** for example on a file system that became read-only. The clip is left alone for 15 minutes and is then uploaded again, to the same key.
+- **A publisher writes an upload state itself.** It is read as input: typed and bounded, never part of a path or a key. A state that says `uploaded` keeps the clip from being uploaded, which a publisher could also do by not publishing the clip.
+- **A clip is not selected today and is selected tomorrow,** because `kinds`, `requireFaceBlur` or `maxClipBytes` changed. It has no outcome, so it is uploaded. A clip that was uploaded is not uploaded again, also to another bucket.
+- **The bucket belongs to another account than the one expected.** S3 refuses every request. The clips stay `pending` with `AccessDenied` and become `failed` when they are older than `maxAgeHours`.
+- **The uplink is down for a day.** Each clip is tried three times every 15 minutes at most, one clip after another with 155 s of waits per round, so the device sends a few requests a minute. Clips older than `maxAgeHours` become `failed`.
+- **The device has no thing name,** for example a backend that was started outside Greengrass. The upload stays off, with one WARNING.
 - **A UI and a backend of different versions.** Both images ship in one component version. If the list route answers 404, the section stays hidden.
 
 ## 11. Correctness properties
@@ -784,9 +924,15 @@ For any sequence of answers that complete, are abandoned by the client or are ne
 
 ### Property 7: Isolation
 
-With a failure injected into the store or the retention, the list route answers 200 with an empty list or 404, the media route answers 404, and the engine's start returns as before.
+With a failure injected into the store, the retention or the uploader, the list route answers 200 with an empty list or 404, the media route answers 404, and the engine's start returns as before.
 
 **Validates: Requirements 1.2, 7.9, 11.3**
+
+### Property 8: Upload keys stay under the device's prefix
+
+For any workflow id that can name a clip folder, any clip id and any start time, the two object keys are the configured prefix, the thing name, the workflow id, a date and the clip id, in that order, and nothing else.
+
+**Validates: Requirements 16.1, 19.2**
 
 ## 12. Testing strategy
 
@@ -797,30 +943,32 @@ With a failure injected into the store or the retention, the list route answers 
 | File | Covers |
 |---|---|
 | `test_clip_record.py` | `parse_record`: one case per field rule and reason code; a hypothesis test of Property 4 |
-| `test_clip_store.py` | `view`: order, `skipped`, strays; the publish sequence step by step; the cache, by counting reads; a linked folder, a linked record, a linked media file, a hard-linked media file, a FIFO and a directory named like a clip; `open_media`; removal |
+| `test_clip_store.py` | `view`: order, `skipped`, strays; the publish sequence step by step; the cache, by counting reads; a linked folder, a linked record, a linked media file, a hard-linked media file, a FIFO and a directory named like a clip; `open_media`; removal; `parse_upload_state`; the upload state as a part of its clip, as a stray when it is a link, a directory or too large, read once per version; `write_upload_state`: what it writes, the rename, a clip that is gone, a link in its way, every open inside the folder; Property 1 with upload states beside the clips |
 | `test_clip_media.py` | `parse_range` by table and by hypothesis (Property 2); `media_response` through the test client: 200, 206, 416, `If-Range`, `download`, the headers; a whole read with the record's SHA-256; parts joined; an abandoned read closes the file; the 17th stream gets 503; a response that is never called is cleaned up |
 | `test_clip_routes.py` | The list route in an application with the engine's router, as `test_workflow_engine_api.py`; the media route lifted from `download_file.py` with `ast`, as `test_overlay_image_serving.py`, against the real `authorize_credential`: open access, sign-in on without a token, with a valid token; requests for another workflow's clip, `..`, encoded separators and NUL, with a recording of every `os.open` (Property 3); answers that are returned and not yet sent hold no database connection |
-| `test_clip_retention.py` | The setting, value by value; that the first pass waits for the configuration and for at most 60 s; the bound's order; the ceiling; strays by content time and by inode change time; a clip removed while a descriptor is open; a failing removal; Property 5 by hypothesis; `usage` |
-| `test_clip_engine_wiring.py` | `_start_clip_folder` with a fake poller and a temporary root; `clip_storage` without a retention; a store that raises (Property 7); that the Part A modules do not import the uploader |
+| `test_clip_retention.py` | The setting, value by value; that the first pass waits for the configuration and for at most 60 s; the bound's order; the ceiling; strays by content time and by inode change time; a clip removed while a descriptor is open; a failing removal; an upload state counts with its clip and goes with it; Property 5 by hypothesis, with upload states; `usage` |
+| `test_clip_engine_wiring.py` | `_start_clip_folder` with a fake poller and a temporary root; `clip_storage` without a retention; `_start_clip_upload`: the second listener, nothing started until a read switches the upload on, no reconciler without a poller, a set-up that fails is contained; a store, a retention or an uploader that raises (Property 7); that the store, the media response, the housekeeping and the routes import no uploader, that the start imports it only in its own step, and that the uploader imports the cloud client only in its two factories |
+| `test_clip_uploader.py` | `parse_upload_section`: what is off without a word, each problem by key, an unknown key, the number forms, the owner; the selection; the keys, with Property 8; the worker with a stand-in for S3 and a clock of its own: media then record, the uploaded record, newest first also for a clip published meanwhile, one object at a time, parts of at most 8 MiB, no descriptor left open; what is not uploaded; three tries with their waits, the later rounds, the clip that stays `failed`; the reasons; the two default factories against modules that stand in for `boto3`: no credential, the owner on every request, the transfer's settings; stopping; the summary; `describe_upload`; the reconciler with real threads: off, on, the same section again, a change, switched off, problems reported once, no thing name, one worker at a time; and, in a process of its own, that nothing is started, written or imported while the section is absent, off or not valid |
 
-**Both framework generations.** The six files are run twice: in an image with `fastapi==0.109.2`, and in the JetPack 6 image with FastAPI 0.162. The second run also proves the code on Python 3.10.
+**Both framework generations.** The seven files are run twice: in an image with `fastapi==0.109.2`, and in the JetPack 6 image with FastAPI 0.162. The second run also proves the code on Python 3.10.
 
 **Frontend unit tests,** jest.
 
 | File | Covers |
 |---|---|
-| `clips.test.ts` | Every helper of 5.2, the three faces marks, lengths and sizes at their edges |
-| `details/ClipsPanel.test.tsx` | Nothing rendered without data and with an empty list; each column; the counter and the description with and without `usedBytes`; the kind and faces filters and the text filter; ten rows a page; a selection renders one `video` with the expected address, without the `autoplay` attribute, started by `play()` on `loadedmetadata`: without a token, with the token of the token sign-in, with the local login's; the picture is brought into view when a clip is chosen and not on a refresh, and its box has the record's shape; another selection replaces it; Close removes it; the download links carry `download=true`; `onError` shows each of the two messages in place of the element, and choosing again loads again; the empty state while a clip is open; the poll interval |
+| `clips.test.ts` | Every helper of 5.2, the three faces marks, lengths and sizes at their edges, the four upload states and their reasons |
+| `details/ClipsPanel.test.tsx` | Nothing rendered without data and with an empty list; each column; the counter and the description with and without `usedBytes`; the kind and faces filters and the text filter; ten rows a page; a selection renders one `video` with the expected address, without the `autoplay` attribute, started by `play()` on `loadedmetadata`: without a token, with the token of the token sign-in, with the local login's; the picture is brought into view when a clip is chosen and not on a refresh, and its box has the record's shape; another selection replaces it; Close removes it; the download links carry `download=true`; `onError` shows each of the two messages in place of the element, and choosing again loads again; the empty state while a clip is open; the poll interval; the Cloud column: absent without `upload`, each state with its reason, its place, its sentence, in the player's details, a reason rendered as text |
 | `details/DeployedWorkflowDetails.clips.test.tsx` | The section sits between the continuous panel and the Executions table when the list has clips, and is absent when it has none |
 
 The five existing test files of the page are not changed. jsdom does not play media, so the test of the start replaces `play` with a mock.
 
 **Integration, on this machine, scripts in the task folder.**
 
-- **Protocol over HTTP.** The two routes as they are shipped, in a stand-in application with the device API's middleware and exception handlers, under both framework generations, over a clip folder with first-stage clips: the list against the folder, whole reads against the records' hashes, the range forms, the requests for what is not a clip, abandoned reads, and the seventeenth answer with the list route beside it.
-- **Scripted browser.** The built UI and the backend routes, started against a stand-in for the rest of the device API and a clip folder with first-stage clips. A script opens the workflow's page, chooses a clip in the section, and asserts Requirement 13.4 in Chromium, Firefox and WebKit. It records the screen.
+- **Protocol over HTTP.** The two routes as they are shipped, in a stand-in application with the device API's middleware and exception handlers, under both framework generations, over a clip folder with first-stage clips: the list against the folder, whole reads against the records' hashes, the range forms, the requests for what is not a clip, abandoned reads, and the seventeenth answer with the list route beside it. Each run is made twice: with the upload section absent, and with the uploader on against a stand-in for the cloud, where the list carries each clip's `upload` and names no bucket and no key.
+- **The uploader with the S3 client of the backend images.** The shipped uploader, with its own client factory and transfer settings, inside a backend image without a network, against a stand-in for S3 over HTTP on the loopback address: first-stage clips arrive with the SHA-256 of their records, in parts of at most 8 MiB, each request with the expected owner, one object at a time; the memory an upload of 96 MiB holds; the bandwidth limit; the upload switched off in flight; failures as the client reports them; and the rate of a thread that stands in for the engine's Python work while the uploader sends.
+- **Scripted browser.** The built UI and the backend routes, started against a stand-in for the rest of the device API and a clip folder with first-stage clips. A script opens the workflow's page, chooses a clip in the section, and asserts Requirement 13.4 in Chromium, Firefox and WebKit. It judges the answers to the media requests by the device API's own count, keeps screenshots, and measures how the table lies in windows of 1280, 1440 and 1920 px. With the uploader on in the stand-in, it reads the Cloud column. A recording of one run in Chromium is made for the owner.
 - **Publisher rehearsal.** The producer publishes, the list is read, and every listed clip read over HTTP has the bytes the producer wrote.
-- **Cost.** The stand-in load test of section 16, as a guard against a regression, not as a unit test, because a timing test fails by chance on a busy machine.
+- **Cost.** The stand-in load test of section 16, as a guard against a regression, not as a unit test, because a timing test fails by chance on a busy machine. It is run with the upload section absent, and with the uploader configured and at rest.
 
 **Only on a device, after the owner's go-ahead,** and reported as pending until then:
 
@@ -829,6 +977,7 @@ The five existing test files of the page are not changed. jsdom does not play me
 - Requirement 11.5: the run rate of the continuous workflow with ten whole reads of a 30 MB clip.
 - The bound over a soak, with `workflowClips.retentionBytes` merged to a low value for its length. This also shows in which form the nucleus hands the number to the listener.
 - The token path on a device with sign-in on. The lab's device has open access, so this is checked there only if the owner turns sign-in on for the check.
+- The upload from a device to a bucket: the section switched on by a configuration revision for a bounded test, the objects read back with their hashes, the section reset. This also shows the device's credentials, the role's grant and the bucket's region, which no test on a development machine can.
 - Any variant other than JetPack 6 (Q4).
 
 ## 13. Build, compatibility and delivery boundary
@@ -841,11 +990,11 @@ The five existing test files of the page are not changed. jsdom does not play me
 
 ## 14. Files
 
-**New, backend:** `src/backend/workflow_engine/clips/__init__.py`, `store.py`, `media.py`, `retention.py`. Part B, when decided: `uploader.py`.
+**New, backend:** `src/backend/workflow_engine/clips/__init__.py`, `store.py`, `media.py`, `retention.py`, `uploader.py`.
 
-**Changed, backend:** `src/backend/workflow_engine/api.py` (one import, three constants, `clip_to_dict`, one route), `src/backend/endpoints/download_file.py` (three imports, one route), `src/backend/workflow_engine/runtime.py` (one module variable, `_start_clip_folder`, `clip_storage`, one block in `start_workflow_engine`).
+**Changed, backend:** `src/backend/workflow_engine/api.py` (one import, three constants, `clip_to_dict`, three contained reads, one route), `src/backend/endpoints/download_file.py` (three imports, one route), `src/backend/workflow_engine/runtime.py` (two module variables, `_start_clip_folder`, `_start_clip_upload`, `clip_storage`, `clip_uploads`, one block in `start_workflow_engine`).
 
-**New, backend tests:** the six files of section 12 under `test/backend-test/workflow_engine/`.
+**New, backend tests:** the seven files of section 12 under `test/backend-test/workflow_engine/`.
 
 **New, frontend:** `src/frontend/src/components/deployed-workflow/clips.ts`, `clips.test.ts`, `details/ClipsPanel.tsx`, `details/ClipsPanel.test.tsx`, `details/DeployedWorkflowDetails.clips.test.tsx`.
 
@@ -857,11 +1006,11 @@ The five existing test files of the page are not changed. jsdom does not play me
 
 ## 15. Open questions for the owner gate
 
-They are the six of the requirements, each with its proposal there: Q1 whether Part B is built into this stage's LocalServer build; Q2 which first-stage clips are published on the lab's device; Q3 the state that device is left in; Q4 which other variants get a build and a device check before a pull request; Q5 who submits the build; Q6 when the build and the device change happen.
+They are the six of the requirements: Q1 whether Part B is built into this stage's LocalServer build; Q2 which first-stage clips are published on the lab's device; Q3 the state that device is left in; Q4 which other variants get a build and a device check before a pull request; Q5 who submits the build; Q6 when the build and the device change happen. The owner answered all six as proposed on 2026-12-12, so Part B is built. The go-ahead for the changes outside the development machine is asked for apart.
 
-Decisions of this design that the owner may want different, none of which blocks the work: the folder `/aws_dda/clips`; writing by the group `dda_admin_group` and no upload route; the bound of 8 GiB for all workflows together, with no rule by age; the removal of anything in the folder that is not a clip after 15 minutes; clips listed per workflow and not per version; the section above the Executions table and hidden without clips; `Cache-Control: no-store` on clips; in Part B, `requireFaceBlur` off by default and uploads limited to clips of the last 24 hours.
+Decisions of this design that the owner may want different, none of which blocks the work: the folder `/aws_dda/clips`; writing by the group `dda_admin_group` and no upload route; the bound of 8 GiB for all workflows together, with no rule by age; the removal of anything in the folder that is not a clip after 15 minutes; clips listed per workflow and not per version; the section above the Executions table and hidden without clips; `Cache-Control: no-store` on clips; in Part B, `requireFaceBlur` off by default, uploads limited to clips of the last 24 hours, and an unknown key of the section switching the upload off.
 
-## 16. Evidence (2026-12-12)
+## 16. Evidence (2026-12-12 and 2026-12-13)
 
 Read-only checks of the lab's JetPack 6 device, and tests on a development machine with a prototype of `media.py`. Nothing was changed on the device.
 
@@ -888,10 +1037,25 @@ Found while building, with the built code on the same development machine:
 | The built routes with 16 answers held open, the database session left to the framework | FastAPI 0.109.2: the list route answers 200. FastAPI 0.162.5: the list route answers 500 after 30 s, `QueuePool limit of size 5 overflow 10 reached`. With the session closed before the answer starts (4.4): 200 under both. |
 | Six ways of starting a clip through the built media route, elements made as React makes them: the `autoplay` attribute with `preload` as `metadata`, as `auto` and absent; `play()` on `loadedmetadata`, with and without the attribute; `play()` at once | Chromium 153 and Firefox 155 play and seek with all six. WebKit 26.6 (Linux build) plays and seeks only with `play()` on `loadedmetadata` and no `autoplay` attribute. With the other five it stops at 0.17 s and reports `stalled`. |
 | Where the player opens when a row is chosen: Chromium, Firefox and WebKit, windows of 1440x900, 1280x720 and 1920x1080, a row chosen from the top of the page and one chosen from the table | Without help a part of the picture lies outside the window in all 18 cases, 131 to 361 px of its height. With the page moved and the box shaped from the record (5.3), the whole picture is inside the window in all 18. |
+| How far the table is wider than its place: Chromium, Firefox and WebKit, windows 1280, 1440 and 1920 px wide, the navigation open | Nine columns, a device without uploads: 137 to 144 px at 1280, where the Download links are outside the part that shows; 0 px at 1440 and at 1920. Ten columns, with Cloud: 249 to 258 px at 1280 and 89 to 98 px at 1440, the Actions column sticky and the Download links in view; 0 px at 1920. The page itself is never wider than the window, and no state word is broken. |
+
+Part B, with the built uploader, in three backend images that the development machine holds, each without a network and against a stand-in for S3 over HTTP on the loopback address:
+
+| What | Result |
+|---|---|
+| The S3 client the images carry | JetPack 6: Python 3.10.12, boto3 1.44.19, s3transfer 0.19.3. JetPack 5: Python 3.11.9, boto3 1.43.40, s3transfer 0.19.0, with FastAPI 0.109.2. JetPack 7: Python 3.11.17, boto3 1.43.114, s3transfer 0.19.2. All three know the `preferred_transfer_client` setting and carry `awscrt`: 0.36.1 in the JetPack 6 and 7 images, 0.14.7 in the JetPack 5 image. |
+| 51 first-stage clips, 332 MB, 7 of them larger than 8 MiB | Each object has the SHA-256 of its record, `video/mp4` and the hash as metadata. The larger ones went in parts of at most 8 MiB. Each record followed its media. Every request was signed and carried the expected owner. At most one request was in flight. The same in all three images. |
+| Memory held while 96 MiB of random bytes are uploaded, by `tracemalloc` | 10.6 to 10.7 MiB above the value before the upload, in each image. One part is 8 MiB. |
+| The bandwidth limit, 4 MiB/s, in the JetPack 6 image, with two files of random bytes | With the whole limit given to the transfer: 3.99 MiB/s for 28.8 MiB in parts, and 4.24 MiB/s for one object of 8 MiB, which is 6 % above the limit. With nine tenths: 3.60 and 3.82 MiB/s. |
+| The same limit with the nine tenths, first-stage clips, in the three images | 3.55 to 3.56 MiB/s for a clip of 28.8 MiB in parts, 3.78 to 3.80 MiB/s for a clip of 8.0 MiB as one object. |
+| Switched off while a clip of 28.8 MiB is sent at 2 MiB/s | The worker ended after 4.3 s, within the part it was sending. The upload in parts was aborted, the abort carried the expected owner, nothing further was started, and the clip has no upload state. |
+| The transfer's abort of an upload in parts | `s3transfer` calls it with the bucket, the key and the upload id only. The handler on `provide-client-params.s3` adds the owner (seen in the request above). |
+| A bucket of another owner; a record refused with `SlowDown` | Three tries, each refused, state `pending` with `AccessDenied (CreateMultipartUpload)`. `pending` with `SlowDown (PutObject)`, then `uploaded` at the next round. The upload state names neither the bucket nor a key. |
+| Beside a thread that stands in for the engine's Python work, as in the cost test above: every clip and the 96 MiB file uploaded again, 433 MB, with no limit set | The uploads ran at 66 to 83 MB/s, and the thread kept 0.81 to 0.89 of its rate at rest in the three images. The stand-in for S3 runs in the same process, so the work of receiving is in that figure. A guard, not a pass mark. |
 
 The results of the tests of the built code are in `tasks.md`.
 
-Not tested: Safari, a browser on a phone, any device other than the lab's JetPack 6 device, and the cost on a device beside a running workflow.
+Not tested: Safari, a browser on a phone, any device other than the lab's JetPack 6 device, the cost on a device beside a running workflow, and an upload to a real bucket: the device's credentials, the role's grant, the bucket's region and the uplink.
 
 ## 17. Traceability
 
@@ -916,9 +1080,18 @@ Not tested: Safari, a browser on a phone, any device other than the lab's JetPac
 | 11.1 to 11.4 | §4.2, §4.3, §4.5 | `test_clip_media.py`, `test_clip_engine_wiring.py` |
 | 11.5 | §12 | on a device |
 | 12.1 to 12.6 | §13, §14 | the baselines of §12; review |
-| 13.1 to 13.5 | §12 | they are the tests |
+| 13.1 to 13.6 | §12 | they are the tests |
 | 14.1, 14.2 | §14 | review |
-| 15 to 19 | §6 | with Part B |
+| 15.1, 15.2 | §4.5, §6 | `test_clip_uploader.py`, `test_clip_engine_wiring.py`; the uploader check of §12 |
+| 15.3 | §4.4, §4.5, §9 | `test_clip_engine_wiring.py`, `test_clip_routes.py`; the protocol check of §12, with the uploader off and on |
+| 16.1 to 16.4 | §6 | `test_clip_uploader.py`; the uploader check of §12 |
+| 17.1 to 17.7 | §6 | `test_clip_uploader.py`; the uploader check of §12 for 17.1, 17.4 and 17.6 |
+| 18.1 | §4.1, §4.3 | `test_clip_store.py`, `test_clip_retention.py` |
+| 18.2 | §4.4, §6 | `test_clip_routes.py`, `test_clip_uploader.py` |
+| 18.3 | §5.2, §5.3 | `clips.test.ts`, `ClipsPanel.test.tsx`; the scripted browser |
+| 19.1 | §6 | `test_clip_uploader.py`: the client is given no credential; on a device |
+| 19.2, 19.3 | §6 | `test_clip_uploader.py` |
+| 19.4, 19.5 | §6, §14 | review of `docs/workflow-clips.md` |
 
 ## 18. Changes against revision 1, made while building
 
@@ -941,3 +1114,26 @@ Revision 1 is the design the implementation plan was written from. Each change i
 | On an error the alert takes the place of the `video` element, and choosing the clip again loads it again | R9.5, §5.3 | R9.5: in place of a broken picture. Revision 1 put the alert above the element. |
 | The page moves so that the picture is in view, and the element's box has the record's shape | R9.1, §5.3 | Without it a part of the picture, with the browser's controls, lay outside the window after a row was chosen (§16). |
 | Smaller points of the section: the exports `CLIP_REMOVED_MESSAGE`, `CLIP_NOT_PLAYABLE_MESSAGE` and `ClipPlayer`; the test ids; a minimum width on Faces and Size only; "Any kind" and "Any faces mark"; the "No clips" empty state; Download in the player as a `Button` with `href`; the row's link in a `span` that stops the click | R8.7, §5.3 | Found while building and testing the section. |
+
+## 19. Changes in Part B against the design of revision 2, made while building
+
+Revision 2 held Part B as a design that was complete enough to build. These are the points where the built uploader differs from it, each with its reason. The requirements were brought in step.
+
+| Change | Where | Why |
+|---|---|---|
+| A key the section does not know switches the upload off | R15.1, §6, §8 | The section holds privacy controls. A misspelt `requireFaceBlur` would otherwise upload the clips it was meant to keep on the device. `ExportConfig`, the pattern, ignores unknown keys. |
+| The device's thing name is checked, and without one nothing is uploaded | R15.1, §6 | It is one segment of every key. |
+| `pending` is a recorded state, and the upload state has `updatedAt` | R16.4, R17.2, §4.1, §6 | A failed round has to outlast a restart: the next round is 15 minutes after the state was written. The list can then show the reason while the clip is still being tried. |
+| No state is written for a clip the section does not select, and `skipped` is not an outcome | R16.4, R17.3, §6 | Another configuration can still select the clip. The list computes `skipped` with its reason for such a clip. |
+| The stored reason is S3's error code with the operation, or the error's class, never its message | R18.2, R19.3, §6 | The message of an S3 error names the bucket and the key, which the list must not carry. |
+| The transfer runs without threads and with the classic transfer client | R17.1, §6 | With threads the managed transfer may hold ten parts at once, by the library's default. The images carry a second transfer client, and `boto3` says of it that these settings may be ignored. |
+| The client adds the expected bucket owner to every request by an event handler | R17.6, §6 | The transfer's own abort of an upload in parts does not pass the caller's extra arguments. |
+| A bucket named `dda-inference-results-<account id>` is expected to belong to that account | R17.6, §6 | The product's rule for every device-side upload (`workflow_engine/s3_bucket_owner.py`). |
+| The transfer gets nine tenths of `maxBytesPerSecond` | R17.4, §6 | With the whole limit a single object came out 6 % above it (§16). |
+| The media is read through a reader that refuses to read after a stop | R15.2, §6 | Switched off, an upload in flight ends at its next part and not at its end, which at the lowest limit can be an hour away. |
+| The worker looks at the folders again after each clip | R16.4, §6 | "The newest first" also for a clip that was published while a backlog is uploaded. |
+| A state that cannot be written leaves the clip alone for 15 minutes | §6, §7 | "The next scan uploads again" would send the clip every 30 s. |
+| `runtime._start_clip_upload` and `runtime.clip_uploads`; `_clip_uploads` in `api.py` | §4.4, §4.5 | The uploader's set-up is contained apart from the housekeeping's, and the list route imports no uploader. |
+| The Cloud column shows the reason under the state, the player shows the state too, and the section's description gains a sentence | R18.3, §5.3 | A state such as Skipped needs its reason to be understood. |
+| While the Cloud column shows, the Actions column is sticky | §5.3 | Ten columns are wider than a window of 1440 px, and the Download links should not be the part that scrolls out of view. |
+| `Property 8` | §11 | The keys are the one place where Part B could write outside what the owner configured. |

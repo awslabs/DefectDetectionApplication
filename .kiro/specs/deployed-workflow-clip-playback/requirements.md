@@ -13,7 +13,7 @@ On 2026-12-12 the owner agreed to this recommendation: the helper keeps making t
 This specification has two parts.
 
 - **Part A, playback on the device.** LocalServer owns a clip folder per workflow, lists a workflow's clips, serves a clip with byte ranges, and keeps the folder within a bound. The deployed workflow's page of the device web UI gains a Clips section with a list and a player. This part is built in this stage.
-- **Part B, the clip uploader.** LocalServer uploads published clips to the use case's results bucket, so that a later Portal change can list and play them. This part is specified here and is not built until the owner decides (Q1). Part A does not depend on it.
+- **Part B, the clip uploader.** LocalServer uploads published clips to the use case's results bucket, so that a later Portal change can list and play them. The owner decided on 2026-12-12 that this part is built in this stage too (Q1). It is off until it is configured, and Part A does not depend on it.
 
 Listing and playing clips in the Portal is a later specification. Producing clips stays with the producer.
 
@@ -46,19 +46,19 @@ These are the points this specification settles. The design gives the alternativ
 - **D-8. The faces mark.** Each listed clip shows Blurred, Not blurred or Not stated, from the clip's record. The section says that the mark is the producer's statement and that the pictures of the runs are not blurred. Reason: the owner's decision of 2026-12-12.
 - **D-9. Byte ranges are written once in the product.** The media route does not rely on the framework's file response, because only one of the two framework generations handles ranges.
 - **D-10. The record's hash is carried, not checked, when a clip is served.** LocalServer checks that the file's size equals the record's. Hashing 30 MB on every request would cost more than the request. Part B hashes each file once before it uploads it.
-- **D-11. Part B stays off until it is configured,** and no code of it is written until the owner decides (Q1).
+- **D-11. Part B stays off until it is configured.** A device that has not turned the upload on starts nothing for it, sends nothing and writes nothing. A setting of the upload that is not valid, or that LocalServer does not know, switches the upload off: a misspelt privacy control must not upload what the control would have kept on the device.
 - **Assumptions.** A producer chooses a clip id that no other clip of the workflow has. A producer publishes files a browser can play: MP4 with H.264 video in yuv420p and the index at the front. LocalServer does not inspect or convert them. A producer states times on the device's clock.
 
-### Open questions carried to the owner gate
+### Questions for the owner, and the answers of 2026-12-12
 
-The owner decides these. Each has a proposal, and none is settled here.
+The owner decides these. Each had a proposal. On 2026-12-12 the owner answered all six as proposed. The answers are choices: the go-ahead for each change outside the development machine is asked for apart, before the first of them.
 
-- **Q1. Is the clip uploader (Part B) built into this stage's LocalServer build?** Proposal: yes, off until it is configured. Then the Portal part needs no second LocalServer build. Until the owner says so, no uploader code is written and Part A is complete without it.
-- **Q2. Which clips of the first stage are published on the lab's JetPack 6 device?** It holds 250, of which 123 were made with the face blur on. Proposal: the 123 made with the blur on.
-- **Q3. In which state is that device left?** Proposal: it keeps the build with playback, the published clips and the first stage's folder. The demo workflow stays deployed and paused. The stream and the producer are stopped. A later build of the same variant from a branch without this change has no Clips section, so the device loses the section if it is moved to such a build.
-- **Q4. Which other LocalServer variants get a build and a device check before a pull request?** Proposal: none in this run, which opens no pull request. For another on-device change the owner asked for builds of the JetPack 5, JetPack 7 and CPU x86 images and a device check where a device is online before the pull request. Whether that applies here is the owner's call. The tests of Requirement 13.2 already run the routes under both framework generations.
-- **Q5. Who submits the build?** Proposal: a temporary Portal user that the build step creates and removes, as in the first stage.
-- **Q6. When do the build and the device change happen?** Proposal: in the first slot in which the build server for JetPack 6 and the lab device are free of the other runs, and not across the build servers' weekly reboot. The gate message names the time.
+- **Q1. Is the clip uploader (Part B) built into this stage's LocalServer build?** Proposal: yes, off until it is configured. Then the Portal part needs no second LocalServer build. **Decided: yes.** Part B is built in this stage, and Part A is complete without it.
+- **Q2. Which clips of the first stage are published on the lab's JetPack 6 device?** It holds 250, of which 123 were made with the face blur on. Proposal: the 123 made with the blur on. **Decided: as proposed.**
+- **Q3. In which state is that device left?** Proposal: it keeps the build with playback, the published clips and the first stage's folder. The demo workflow stays deployed and paused. The stream and the producer are stopped. A later build of the same variant from a branch without this change has no Clips section, so the device loses the section if it is moved to such a build. **Decided: as proposed.** The owner knew its cost: a registered workflow with a stream camera keeps its stream session whether it is paused or not, so while the stream is stopped LocalServer tries to reconnect every 30 seconds.
+- **Q4. Which other LocalServer variants get a build and a device check before a pull request?** Proposal: none in this run, which opens no pull request. For another on-device change the owner asked for builds of the JetPack 5, JetPack 7 and CPU x86 images and a device check where a device is online before the pull request. Whether that applies here is the owner's call. The tests of Requirement 13.2 already run the routes under both framework generations. **Decided: as proposed.**
+- **Q5. Who submits the build?** Proposal: a temporary Portal user that the build step creates and removes, as in the first stage. **Decided: as proposed.**
+- **Q6. When do the build and the device change happen?** Proposal: in the first slot in which the build server for JetPack 6 and the lab device are free of the other runs, and not across the build servers' weekly reboot. The gate message names the time. **Decided: as proposed.**
 
 ### Out of scope
 
@@ -94,7 +94,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 - **Clips_Section**: the part of the deployed workflow's page in the device web UI that lists and plays Clips.
 - **Faces_Mark**: what a Clip_Record states about the face blur: Blurred, Not blurred or Not stated.
 - **Clip_Uploader**: the LocalServer service of Part B that copies Published_Clips to the Results_Bucket.
-- **Upload_State**: the file `<Clip_Id>.upload.json` that the Clip_Uploader writes beside a Published_Clip.
+- **Upload_State**: the file `<Clip_Id>.upload.json` that the Clip_Uploader writes beside a Published_Clip, a small JSON object of the schema `dda.clip.upload.v1` with the state of the Clip's upload. It is a part of its Published_Clip.
 
 ## Requirements
 
@@ -111,7 +111,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 3. A Published_Clip SHALL consist of two regular files in its Workflow's Clip_Folder: the Media_File `<Clip_Id>.mp4` and the Clip_Record `<Clip_Id>.json`.
 4. THE publishing contract SHALL be: the Publisher creates the Clip_Folder if it is absent, writes each file in that folder under a name that begins with `.`, renames the Media_File to its final name, and renames the Clip_Record to its final name last. A Clip SHALL count as published from the moment its Clip_Record has its final name. LocalServer SHALL never list or serve a file whose name begins with `.`.
 5. THE writers of a Clip_Folder SHALL be processes on the device that run as root or with the group `dda_admin_group`. THE documentation SHALL say how a Publisher in a container is given that group.
-6. No route of the device API SHALL create, replace or change a file under the Clip_Root. In Part A LocalServer SHALL write nothing under the Clip_Root and SHALL only remove entries from it (Requirement 7).
+6. No route of the device API SHALL create, replace or change a file under the Clip_Root. LocalServer SHALL write nothing under the Clip_Root but the Upload_State of a Published_Clip (Requirement 18.1), and SHALL otherwise only remove entries from it (Requirement 7).
 7. WHEN a version of a Workflow is replaced or the Workflow is removed from the device, its Clips SHALL stay in its Clip_Folder. Only Requirement 7 removes them.
 
 ### Requirement 2: The clip record
@@ -299,6 +299,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 3. THE frontend tests SHALL cover when the Clips_Section shows, each column, the three Faces_Marks, the filters, the address of the `video` element with and without a token, the download link and the error message.
 4. A browser driven by a script SHALL play a Clip through the Clip_Media_Route and the Clips_Section and SHALL seek in it: the `video` element reaches `readyState` 3, its `duration` is within 0.1 s of the record's, its picture has the record's width and height, a seek to 75 % of the length lands within 0.25 s of the target, and its `error` is `null`. The script lives in the task folder.
 5. THE existing backend suite under `test/backend-test/workflow_engine`, the build's guard suites, and the device web UI's tests and production build SHALL pass.
+6. THE backend tests SHALL cover the Clip_Uploader with a stand-in for the storage service: the configuration, the selection, the keys, the three tries of an object and the later rounds, every state of an Upload_State, and that nothing is started, sent or written and the storage client is not imported while the upload is not configured (Requirements 15 to 19).
 
 ### Requirement 14: Documentation
 
@@ -311,7 +312,7 @@ Terms from `deployed-workflow-run-observability` keep their meaning: LocalServer
 
 ### Part B: the clip uploader
 
-Part B is specified so that Part A's folder and record already fit it. It is built only after the owner's decision on Q1.
+Part B reads the folder and the record of Part A. The owner decided on 2026-12-12 that it is built in this stage (Q1).
 
 ### Requirement 15: Off until configured
 
@@ -319,8 +320,8 @@ Part B is specified so that Part A's folder and record already fit it. It is bui
 
 #### Acceptance Criteria
 
-1. THE Clip_Uploader SHALL run only while `workflowClips.upload` in the LocalServer component configuration has `enabled` true, a `bucket` and a `prefix` that ends in `/`. In every other case it SHALL start no thread, create no S3 client, send no request and write no Upload_State.
-2. WHEN the section changes, THE Clip_Uploader SHALL follow within 10 s, without a restart of LocalServer. WHEN it is switched off, it SHALL start no further object.
+1. THE Clip_Uploader SHALL run only while `workflowClips.upload` in the LocalServer component configuration has `enabled` true, a `bucket` and a `prefix` that ends in `/`, every other setting of the section is valid, the section holds no key this specification does not name, and the device's thing name is known. In every other case it SHALL start no thread, create no S3 client, send no request and write no Upload_State. FOR a section that asks for an upload and cannot have one, LocalServer SHALL log one WARNING per distinct problem, naming the key.
+2. WHEN the section changes, THE Clip_Uploader SHALL follow within 10 s, without a restart of LocalServer. WHEN it is switched off, it SHALL start no further object, and an upload in flight SHALL end at its next part.
 3. Part A SHALL behave the same whether the Clip_Uploader is absent, off, on or failing.
 
 ### Requirement 16: What is uploaded, and where to
@@ -332,7 +333,7 @@ Part B is specified so that Part A's folder and record already fit it. It is bui
 1. FOR each Published_Clip it selects, THE Clip_Uploader SHALL put the Media_File at `<prefix><thing name>/<workflow id>/<yyyy-mm-dd>/<Clip_Id>.mp4` and then its record at the same key ending in `.json`, with the UTC date of `startTs`. With `prefix` set to `dda-telemetry/clips/<usecase id>/` this is the layout of the `workflow-telemetry-dashboards` design, section 12.1.
 2. THE Media_File SHALL be uploaded with the content type `video/mp4` and its SHA-256 as object metadata. THE uploaded record SHALL be the validated Clip_Record with `deviceId` and `uploadedAt` added.
 3. BEFORE it uploads a Media_File, THE Clip_Uploader SHALL compute its SHA-256. IF it differs from `file.sha256`, THEN the Clip SHALL NOT be uploaded and its Upload_State SHALL say `failed` with the reason `sha256_mismatch`.
-4. THE Clip_Uploader SHALL select the Published_Clips without an Upload_State whose `startTs` is at most `maxAgeHours` old (1 to 720, default 24), whose `kind` is in `kinds` when that list is given, and whose `faceBlur` is `true` when `requireFaceBlur` is `true` (default `false`). It SHALL take the newest first and upload one object at a time.
+4. THE Clip_Uploader SHALL select the Published_Clips whose Upload_State does not say `uploaded` or `failed`, whose `startTs` is at most `maxAgeHours` old (1 to 720, default 24), whose `kind` is in `kinds` when that list is given, and whose `faceBlur` is `true` when `requireFaceBlur` is `true` (default `false`). It SHALL take the newest first and upload one object at a time. FOR a Clip it does not select it SHALL send nothing and write no Upload_State, so that a later configuration can still select the Clip.
 
 ### Requirement 17: Reliability and limits
 
@@ -341,11 +342,11 @@ Part B is specified so that Part A's folder and record already fit it. It is bui
 #### Acceptance Criteria
 
 1. THE Clip_Uploader SHALL upload a Media_File in parts and SHALL hold at most 16 MiB of it in memory.
-2. THE Clip_Uploader SHALL try an object 3 times with waits of 5 s, 30 s and 120 s. A Clip that still fails SHALL be tried again every 15 minutes while criterion 16.4 selects it, and SHALL then stay `failed`.
-3. A Media_File larger than `maxClipBytes` (default 268,435,456) SHALL NOT be uploaded and its Upload_State SHALL say `skipped` with the reason `too_large`.
+2. THE Clip_Uploader SHALL try an object 3 times with waits of 5 s, 30 s and 120 s. A Clip that still fails SHALL be tried again every 15 minutes while criterion 16.4 selects it, and SHALL then stay `failed`. BETWEEN those rounds its Upload_State SHALL say `pending` with the reason of the last failure.
+3. A Media_File larger than `maxClipBytes` (default 268,435,456) SHALL NOT be uploaded and its Upload_State SHALL say `skipped` with the reason `too_large`. WHEN a later `maxClipBytes` allows its size, the Clip SHALL be selected again.
 4. WHEN `maxBytesPerSecond` is given (at least 65,536), THE Clip_Uploader SHALL stay within it.
 5. THE Clip_Uploader SHALL never delay the Clip_List_Route, the Clip_Media_Route or a Retention_Pass. A Clip that a Retention_Pass removes before its upload SHALL simply not be uploaded.
-6. WHEN `bucketOwner` is given, every S3 request SHALL carry it as the expected bucket owner.
+6. WHEN `bucketOwner` is given, every S3 request SHALL carry it as the expected bucket owner. A bucket named `dda-inference-results-<account id>` SHALL be expected to belong to the account in its name, as for the product's other uploads, and a `bucketOwner` that names another account SHALL make the section not valid.
 7. WHILE it is on, THE Clip_Uploader SHALL log one INFO line every 10 minutes with the Clips uploaded, failed, skipped and pending and the bytes sent.
 
 ### Requirement 18: State and visibility
@@ -355,7 +356,7 @@ Part B is specified so that Part A's folder and record already fit it. It is bui
 #### Acceptance Criteria
 
 1. THE Clip_Uploader SHALL record the outcome for a Clip in its Upload_State. An Upload_State SHALL count as part of its Published_Clip for Requirement 7 and SHALL be removed with it.
-2. WHILE the Clip_Uploader is configured, each entry of the Clip_List_Route SHALL carry `upload` with `state` (`pending`, `uploaded`, `failed` or `skipped`), a `reason` when there is one, and `uploadedAt`. It SHALL NOT carry the bucket or the key.
+2. WHILE the Clip_Uploader is configured, each entry of the Clip_List_Route SHALL carry `upload` with `state` (`pending`, `uploaded`, `failed` or `skipped`), a `reason` when there is one, and `uploadedAt`. It SHALL NOT carry the bucket or the key. A Clip without an Upload_State SHALL show `pending` when criterion 16.4 selects it, and `skipped` with the reason (`kind`, `face_blur`, `too_old` or `too_large`) when it does not.
 3. WHILE entries carry `upload`, THE Clips_Section SHALL show a **Cloud** column with the state.
 
 ### Requirement 19: Security and privacy of uploads
@@ -366,6 +367,6 @@ Part B is specified so that Part A's folder and record already fit it. It is bui
 
 1. THE Clip_Uploader SHALL use the credentials the backend container already receives from the device's token exchange. It SHALL store no credential and log none.
 2. THE Clip_Uploader SHALL write only to the configured bucket and under `<prefix><thing name>/`. Every key SHALL be built from the configured prefix, the thing name, the workflow id of the Clip_Folder and the validated Clip_Id.
-3. An error text that is stored in an Upload_State or shown SHALL be at most 200 characters and SHALL pass the product's redaction of credentials and signed addresses.
+3. An error text that is stored in an Upload_State or shown SHALL be at most 200 characters and SHALL pass the product's redaction of credentials and signed addresses. THE reason of a failed upload SHALL be the storage service's error code with the operation, or else the class of the error, and never the error's message, which can name the bucket and the key. THE message SHALL go to the LocalServer log, through the same redaction.
 4. THE documentation SHALL name what the upload needs from the account: that the Device_Role may put objects under the prefix in the bucket, and that the bucket expires them. This specification SHALL change no IAM policy and no bucket.
 5. THE documentation SHALL state that an upload puts footage of people into the cloud, and SHALL name the controls: the switch, `kinds`, `requireFaceBlur` and the bucket's expiry rule.

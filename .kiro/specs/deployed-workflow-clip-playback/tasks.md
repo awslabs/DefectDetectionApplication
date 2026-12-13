@@ -2,7 +2,10 @@
 
 ## Overview
 
-This plan carries out Part A of `design.md`: LocalServer lists and serves the clips that a producer publishes for a deployed workflow, keeps the clip folder within a bound, and the deployed workflow's page of the device web UI lists and plays them.
+This plan carries out `design.md`.
+
+- **Part A:** LocalServer lists and serves the clips that a producer publishes for a deployed workflow, keeps the clip folder within a bound, and the deployed workflow's page of the device web UI lists and plays them.
+- **Part B:** the clip uploader, task 16. The owner decided on 2026-12-12 that it is built in this stage (Q1 of `requirements.md`), so that the ref that is pushed and built holds it. It is off until a device's configuration turns it on.
 
 Order of work:
 
@@ -11,9 +14,10 @@ Order of work:
 3. The device web UI: the API client and the pure helpers, then the Clips section, then a UI checkpoint.
 4. Documentation.
 5. Integration on a development machine: the protocol over HTTP under both framework generations, a browser driven by a script, a cost guard, and a rehearsal with the first producer.
-6. After the owner's go-ahead: the branch pushed without a pull request, a JetPack 6 build of it, and the check on a device from that build (`.kiro/steering/builds.md`).
+6. The clip uploader: the module, its additions to Part A's files, its tests, its documentation and its checks on a development machine.
+7. After the owner's go-ahead: the branch pushed without a pull request, a JetPack 6 build of it, and the check on a device from that build (`.kiro/steering/builds.md`).
 
-Part B, the clip uploader, is task 16. It is not started: it waits for the owner's decision on Q1 of `requirements.md`. Nothing in tasks 1 to 15 depends on it.
+**State on 2026-12-13.** Tasks 1 to 10, 11.1 and 16.1 to 16.5 are done on a development machine. Their results are in "Results on the branch" and under the tasks. Nothing has left that machine: the branch is not pushed, no component is built from it, and no device, account or bucket was changed. Tasks 11.2, 12 to 15, 16.6 and 17 are open: they need the review, the owner's go-ahead or a device.
 
 **No task is optional.** The tests are part of each task, so the `*` marker of other plans is not used.
 
@@ -75,9 +79,38 @@ Tests that fail at the base. A task neither fixes nor hides them, and "passes" b
 
 | Test | What happens |
 |---|---|
-| `src/frontend/src/components/deployed-workflow/details/DeployedWorkflowDetails.exploration.test.tsx`, "renders a "Name" field for any non-empty name (property, 2.4)" | It fails when fast-check draws a name with a leading or trailing space, and passes otherwise. A failure of this test with such a counterexample is the base's failure. |
+| `src/frontend/src/components/deployed-workflow/details/DeployedWorkflowDetails.exploration.test.tsx`, "renders any non-empty name as the primary identity (property, 2.3)" and "renders a "Name" field for any non-empty name (property, 2.4)" | Each fails when fast-check draws a name with a leading or trailing space, and passes otherwise: 8 of 12 runs of the file at the base had such a failure. A failure of these tests with such a counterexample is the base's failure. |
 | `test/backend-test/api-endpoints/test_workflows_api.py::TestWorkflows::test_load_input_image_for_triton` | It fails in the JetPack 6 image on the development machine. |
 | The stream camera components gate of `build-custom.sh` | It does not finish in the JetPack 6 image on a machine with 48 CPUs. It is not run there, and runs in the build. |
+
+### Results on the branch
+
+On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch holds: `src/backend` `20f9f7d3`, `test/backend-test` `f598a2ed`, `src/frontend` `7e593d7b` (`git rev-parse HEAD:<path>`). Each output names the tree it ran on.
+
+| Check | Result |
+|---|---|
+| The seven new backend test files with `HYPOTHESIS_PROFILE=ci`, in an image with FastAPI 0.109.2 and Starlette 0.36.3 (Python 3.11.16) | 860 passed |
+| The same in the JetPack 6 image (Python 3.10.12, FastAPI 0.162.5, Starlette 1.7.0) | 860 passed |
+| `BACKEND_JP6_PYTEST test/backend-test/workflow_engine` | 4341 passed, 3 skipped: the base's 3481 and the 860 new tests |
+| The real application in the JetPack 6 image: `test_workflows_api.py` and `test_authorize_request.py`, and a probe of the two routes | 56 passed, 1 failed, which is the base's failure above; the probe passes 24 of 24 checks |
+| The ten unit-test files of the build gate, in the JetPack 6 image | 139 passed |
+| The preservation suite in the build's form, in the JetPack 6 image | 174 passed, 13 skipped |
+| `GUARD_SUITE` | 4 passed, 3 skipped |
+| `GATE_SUITES`, with `test/backend-test/test_py310_compat.py` | each of the 13 commands exits 0 |
+| The three catalog tests of `test/backend-test/mcp_edge` | 216 passed |
+| `DEVICE_FRONTEND_TEST`, the three new test files | 3 suites, 110 tests passed |
+| `DEVICE_FRONTEND_TEST`, all tests | 55 suites passed, 511 tests passed, 1 skipped, none failed |
+| `npx tsc --noEmit`, `npx eslint --max-warnings 0` on the new and the changed files, Prettier 3 on the new files | clean |
+| `DEVICE_FRONTEND_BUILD` | compiles |
+| The protocol over HTTP, 50 clips of the first producer, under each framework generation (10.1) | 32 of 32 checks under each |
+| The same with the clip uploader on, against a stand-in for the cloud (16.5) | 36 of 36 checks under each |
+| The uploader with the S3 client of a backend image, without a network, in the JetPack 6, 5 and 7 images (16.5) | 38 of 38 checks in each |
+| The scripted browser (10.2 and 16.5) | Chromium 153, Firefox 155 and WebKit 26.6 on the JetPack 6 image's generation: 69 of 69 checks, and 75 of 75 with the uploader on. Chromium on FastAPI 0.109.2: 24 of 24 |
+| The cost guard (10.3) | 5 of 5 pass marks under each generation, and the same with the uploader configured and at rest |
+| The publisher rehearsal (10.4) | 33 of 33 checks, the three browsers on the helper's newest clip among them |
+| The specification against the branch, the identifier scan and the tracked-paths check (11.1) | 17 of 17 checks; no identifier, with the scan's control at 6 of 6, and no media or model file; every tracked path passes |
+
+**Not verified:** anything on a device, an upload to a real bucket, Safari, a browser on a phone, any variant other than JetPack 6, and CodeQL. The Notes say more.
 
 ## Task Dependency Graph
 
@@ -92,12 +125,12 @@ Tests that fail at the base. A task neither fixes nor hides them, and "passes" b
     { "wave": 6, "tasks": ["7"], "description": "Device web UI: the Clips section on the deployed workflow's page." },
     { "wave": 7, "tasks": ["8", "9"], "description": "Checkpoint: the UI's tests, types, lint and production build. Documentation." },
     { "wave": 8, "tasks": ["10"], "description": "Integration on a development machine: protocol over HTTP, scripted browser, cost guard, publisher rehearsal." },
-    { "wave": 9, "tasks": ["11"], "description": "Checkpoint before anything leaves the development machine: the specification against what was built, the public-branch rules, the review." },
-    { "wave": 10, "tasks": ["12"], "description": "USER ACTION, on the owner's go-ahead: push the branch without a pull request and build the JetPack 6 component from it." },
-    { "wave": 11, "tasks": ["13"], "description": "USER ACTION: on a JetPack 6 device from that build, published clips are listed, read and played, and what ran before still works." },
-    { "wave": 12, "tasks": ["14"], "description": "USER ACTION: clips published while a producer runs, the cost beside a running workflow, the bound over a soak." },
-    { "wave": 13, "tasks": ["15"], "description": "USER ACTION: the device's end state, and the results recorded here." },
-    { "wave": 14, "tasks": ["16"], "description": "NOT STARTED, waits for the owner's decision on Q1: the clip uploader (Part B)." },
+    { "wave": 9, "tasks": ["16"], "description": "The clip uploader (Part B), by the owner's decision on Q1: 16.1 to 16.5 on a development machine, so that the pushed ref holds it. 16.6, its upload test on a device, is a USER ACTION after task 13." },
+    { "wave": 10, "tasks": ["11"], "description": "Checkpoint before anything leaves the development machine: the specification against what was built, the public-branch rules, the review." },
+    { "wave": 11, "tasks": ["12"], "description": "USER ACTION, on the owner's go-ahead: push the branch without a pull request and build the JetPack 6 component from it." },
+    { "wave": 12, "tasks": ["13"], "description": "USER ACTION: on a JetPack 6 device from that build, published clips are listed, read and played, and what ran before still works." },
+    { "wave": 13, "tasks": ["14"], "description": "USER ACTION: clips published while a producer runs, the cost beside a running workflow, the bound over a soak." },
+    { "wave": 14, "tasks": ["15"], "description": "USER ACTION: the device's end state, and the results recorded here." },
     { "wave": 15, "tasks": ["17"], "description": "At the pull request, not before task 13 has passed: the change log entry, the other variants as the owner decides on Q4, the repository's checks." }
   ]
 }
@@ -105,147 +138,168 @@ Tests that fail at the base. A task neither fixes nor hides them, and "passes" b
 
 ## Tasks
 
-- [ ] 1. Backend: the clip store
-  - [ ] 1.1 Add the package `src/backend/workflow_engine/clips/` with `__init__.py` and `store.py` (design 4.1)
+- [x] 1. Backend: the clip store
+  - [x] 1.1 Add the package `src/backend/workflow_engine/clips/` with `__init__.py` and `store.py` (design 4.1)
     - `is_clip_id`, `is_folder_name` and `parse_record`, which returns the record reduced to the fields of Requirement 2.1 or a reason code and never raises.
     - The dataclasses `Clip`, `Stray`, `FolderView`, `RootView`, `OpenMedia`, and `ClipStore` with `ensure_root`, `root_view`, `view`, `open_media`, `remove_clip`, `remove_stray`, `remove_folder_if_empty`; `get_store` and `set_store`.
     - Every open goes through directory descriptors with `O_NOFOLLOW`, and the regular-file and single-link checks are made on the descriptor that is then read.
     - The record cache is keyed by `(st_ino, st_mtime_ns, st_size)`; one WARNING per version of a bad record.
     - Standard library only. The repository's licence header.
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.6, 1.7, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 3.7, 5.1, 5.2, 5.3, 5.5_
-  - [ ] 1.2 `test/backend-test/workflow_engine/test_clip_record.py`
+  - [x] 1.2 `test/backend-test/workflow_engine/test_clip_record.py`
     - One case per field rule and reason code of `parse_record`.
     - **Feature: deployed-workflow-clip-playback, Property 4: Record validation is total**
     - **Validates: Requirements 2.1, 2.2, 2.3, 5.5**
+    - Done: 228 tests.
     - _Requirements: 2.1, 2.2, 2.3, 2.5, 5.5_
-  - [ ] 1.3 `test/backend-test/workflow_engine/test_clip_store.py`
+  - [x] 1.3 `test/backend-test/workflow_engine/test_clip_store.py`
     - `view`: order, `skipped`, strays; the publishing sequence step by step; the cache, by counting reads.
     - A linked folder, a linked record, a linked media file, a hard-linked media file, a FIFO and a directory named like a clip; `open_media`; removal.
     - **Feature: deployed-workflow-clip-playback, Property 1: The list equals the folder**
     - **Validates: Requirements 2.3, 2.4, 3.1, 3.5**
+    - Done: 148 tests, with the upload state of task 16.2.
     - _Requirements: 1.3, 1.4, 2.4, 3.1, 3.5, 3.6, 3.7, 5.2, 5.3_
 
-- [ ] 2. Backend: the media response
-  - [ ] 2.1 Add `src/backend/workflow_engine/clips/media.py` (design 4.2)
+- [x] 2. Backend: the media response
+  - [x] 2.1 Add `src/backend/workflow_engine/clips/media.py` (design 4.2)
     - `parse_range`, `media_response`, `active_streams`, and `_ClipStream` on `StreamingResponse`, which reads with `os.pread` on a worker thread in pieces of at most 262,144 bytes and gives the descriptor and the stream slot back exactly once.
     - 416 and 503 are returned, not raised: the application's handler for `HTTPException` drops an exception's headers.
     - The framework's file response is not used.
     - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.8, 4.9, 4.10, 5.6, 11.1_
-  - [ ] 2.2 `test/backend-test/workflow_engine/test_clip_media.py`
+  - [x] 2.2 `test/backend-test/workflow_engine/test_clip_media.py`
     - `parse_range` by table; `media_response` through the test client: 200, 206, 416, `If-Range`, `download`, the headers; a whole read with the record's SHA-256; parts joined; an abandoned read closes the file; the 17th answer gets 503; a response that is never called is cleaned up.
     - **Feature: deployed-workflow-clip-playback, Property 2: Range arithmetic**
     - **Validates: Requirements 4.2, 4.3, 4.4**
     - **Feature: deployed-workflow-clip-playback, Property 6: Nothing leaks**
     - **Validates: Requirements 4.9, 4.10**
+    - Done: 102 tests.
     - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.9, 4.10, 13.1_
 
-- [ ] 3. Backend: the bound on the clip folder
-  - [ ] 3.1 Add `src/backend/workflow_engine/clips/retention.py` (design 4.3)
+- [x] 3. Backend: the bound on the clip folder
+  - [x] 3.1 Add `src/backend/workflow_engine/clips/retention.py` (design 4.3)
     - `retention_bytes_from`, which accepts an int, a whole float or a string of digits within the range and gives the default for anything else; `SweepResult`; `ClipRetention` with `on_configuration`, `sweep_once`, `usage`, `start`, `stop`.
     - The first pass waits for the configuration, 60 s at most. A pass every 60 s. Strays go after 900 s without a change of content or of directory entry.
     - Every removal is contained; the loop catches everything else.
     - _Requirements: 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 11.4_
-  - [ ] 3.2 `test/backend-test/workflow_engine/test_clip_retention.py`
+  - [x] 3.2 `test/backend-test/workflow_engine/test_clip_retention.py`
     - The setting, value by value; the wait for the configuration; the order of removal; the ceiling of 2,000; strays by content time and by inode change time; a clip removed while a descriptor is open; a failing removal; `usage`. All on a fake clock.
     - **Feature: deployed-workflow-clip-playback, Property 5: The bound**
     - **Validates: Requirements 7.1, 7.5, 7.6, 7.7**
+    - Done: 82 tests, with the upload state of task 16.2.
     - _Requirements: 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9_
 
-- [ ] 4. Backend: the routes and the start-up wiring
-  - [ ] 4.1 Add `GET /workflows/registrations/{registration_id}/clips` to `src/backend/workflow_engine/api.py`, after the executions route (design 4.4)
+- [x] 4. Backend: the routes and the start-up wiring
+  - [x] 4.1 Add `GET /workflows/registrations/{registration_id}/clips` to `src/backend/workflow_engine/api.py`, after the executions route (design 4.4)
     - `CLIPS_LIMIT_MIN`, `CLIPS_LIMIT_MAX`, `CLIPS_LIMIT_DEFAULT`, `clip_to_dict`, `list_registration_clips`. The limit is clamped as the executions route clamps its own.
     - The workflow id that becomes a path component is the registration row's.
+    - A store that raises gives an empty list, and a housekeeping that raises gives `storage: null`: never a 500.
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.8, 5.1, 6.1, 10.4_
-  - [ ] 4.2 Add `GET /workflows/registrations/{registration_id}/clips/{clip_id}/media` to `src/backend/endpoints/download_file.py`, after the node-image route (design 4.4)
+  - [x] 4.2 Add `GET /workflows/registrations/{registration_id}/clips/{clip_id}/media` to `src/backend/endpoints/download_file.py`, after the node-image route (design 4.4)
     - On `unauthenticated_router`, with `validate_token_in_query_param(token)` as its first statement. One 404 message for an unknown registration, a bad clip id and a clip that is not published.
+    - The route closes its database session before the answer starts, so that an answer in flight holds no connection of the pool.
     - `src/backend/app.py` does not change: both routers are registered there already.
-    - _Requirements: 4.7, 4.11, 5.1, 5.4, 6.2, 6.3_
-  - [ ] 4.3 Start the clip folder's housekeeping in `src/backend/workflow_engine/runtime.py` (design 4.5)
+    - _Requirements: 4.7, 4.11, 4.12, 5.1, 5.4, 6.2, 6.3_
+  - [x] 4.3 Start the clip folder's housekeeping in `src/backend/workflow_engine/runtime.py` (design 4.5)
     - `_start_clip_folder`, `clip_storage`, and one contained block in `start_workflow_engine` after the configuration poller's block.
     - _Requirements: 1.2, 7.3, 7.4, 11.2, 11.3_
-  - [ ] 4.4 `test/backend-test/workflow_engine/test_clip_routes.py`
+  - [x] 4.4 `test/backend-test/workflow_engine/test_clip_routes.py`
     - The list route in an application with the engine's router, as `test_workflow_engine_api.py` builds it.
     - The media route lifted from `download_file.py` with `ast`, as `test_overlay_image_serving.py` does, against the real `authorize_credential`: open access, sign-in on without a token, sign-in on with a valid token.
     - Requests for another workflow's clip, `..`, encoded separators and NUL, with a record of every `os.open`.
+    - Answers that are returned and not yet sent hold no database connection.
     - **Feature: deployed-workflow-clip-playback, Property 3: Containment**
     - **Validates: Requirements 5.1, 5.2, 5.3, 5.4**
-    - _Requirements: 3.1, 3.2, 3.3, 3.5, 4.7, 4.11, 5.1, 5.4, 6.1, 6.2, 10.4, 13.1_
-  - [ ] 4.5 `test/backend-test/workflow_engine/test_clip_engine_wiring.py`
+    - Done: 91 tests, with the `upload` field of task 16.2.
+    - _Requirements: 3.1, 3.2, 3.3, 3.5, 4.7, 4.11, 4.12, 5.1, 5.4, 6.1, 6.2, 10.4, 13.1_
+  - [x] 4.5 `test/backend-test/workflow_engine/test_clip_engine_wiring.py`
     - `_start_clip_folder` with a fake poller and a temporary root; `clip_storage` without a retention; that `store.py`, `media.py`, `retention.py` and the routes import no uploader.
     - **Feature: deployed-workflow-clip-playback, Property 7: Isolation**
     - **Validates: Requirements 1.2, 7.9, 11.3**
+    - Done: 23 tests, with the uploader's start of task 16.2.
     - _Requirements: 1.2, 7.4, 11.2, 11.3_
 
-- [ ] 5. Checkpoint: backend
-  - The six new test files pass under `BACKEND_HOST_PYTEST` and under `BACKEND_JP6_PYTEST`, with `HYPOTHESIS_PROFILE=ci`.
-  - `BACKEND_JP6_PYTEST test/backend-test/workflow_engine` passes: the base's count plus the new tests, 3 skipped.
-  - In the JetPack 6 image, `test/backend-test/api-endpoints/test_workflows_api.py` and `test_authorize_request.py` pass, and the real application answers the two new routes.
-  - The build gate's ten unit-test files, the preservation suite, `GUARD_SUITE`, `GATE_SUITES`, `test/backend-test/test_py310_compat.py` and the three catalog tests of `test/backend-test/mcp_edge` pass.
-  - `git diff --stat origin/main -- src/backend/app.py src/docker-compose.yaml src/backend/requirements.txt station_install recipe*.yaml` and the same for every Dockerfile print nothing.
+- [x] 5. Checkpoint: backend
+  - The seven new test files, the six of tasks 1 to 4 and `test_clip_uploader.py` of task 16.3, pass under FastAPI 0.109.2 and in the JetPack 6 image, with `HYPOTHESIS_PROFILE=ci`. Done: 860 passed in each.
+  - `BACKEND_JP6_PYTEST test/backend-test/workflow_engine` passes: the base's count plus the new tests, 3 skipped. Done: 4341 passed, 3 skipped.
+  - In the JetPack 6 image, `test/backend-test/api-endpoints/test_workflows_api.py` and `test_authorize_request.py` pass, and the real application answers the two new routes. Done: 56 passed and the base's one failure; 24 of 24 probe checks, among them the token in the query with sign-in on.
+  - The build gate's ten unit-test files, the preservation suite, `GUARD_SUITE`, `GATE_SUITES`, `test/backend-test/test_py310_compat.py` and the three catalog tests of `test/backend-test/mcp_edge` pass. Done: the numbers of "Results on the branch", each equal to the base's.
+  - `git diff --stat origin/main -- src/backend/app.py src/docker-compose.yaml src/backend/requirements.txt station_install recipe*.yaml` and the same for every Dockerfile print nothing. Done, by the script of task 11.1.
   - _Requirements: 4.8, 12.1, 12.2, 12.3, 13.1, 13.2, 13.5_
 
-- [ ] 6. Device web UI: the API client and the helpers
-  - [ ] 6.1 Add to `src/frontend/src/api/WorkflowRegistrationAPI.ts` the types `WorkflowClipFile`, `WorkflowClip`, `WorkflowClipList` and the functions `listRegistrationClips` and `registrationClipMediaUrl` (design 5.1)
+- [x] 6. Device web UI: the API client and the helpers
+  - [x] 6.1 Add to `src/frontend/src/api/WorkflowRegistrationAPI.ts` the types `WorkflowClipFile`, `WorkflowClip`, `WorkflowClipList` and the functions `listRegistrationClips` and `registrationClipMediaUrl` (design 5.1)
     - The media address carries `download=true` and `token` as query parameters, built with `URLSearchParams` as `workflowExecutionNodeImageUrl` builds its own.
+    - Lines are only added: the file is not Prettier-clean at the base.
     - _Requirements: 9.1, 9.4_
-  - [ ] 6.2 Add `src/frontend/src/components/deployed-workflow/clips.ts` (design 5.2)
+  - [x] 6.2 Add `src/frontend/src/components/deployed-workflow/clips.ts` (design 5.2)
     - `facesMark`, `facesIndicator`, `formatClipLength`, `formatClipBytes`, `clipLabel`, `clipVersion`, `flaggedText`, `clipKinds`, `filterClips`, `clipMatchesText`. No React import.
     - _Requirements: 8.2, 8.4, 10.1_
-  - [ ] 6.3 `src/frontend/src/components/deployed-workflow/clips.test.ts`
+  - [x] 6.3 `src/frontend/src/components/deployed-workflow/clips.test.ts`
     - Every helper; the three faces marks; lengths and sizes at their edges.
+    - Done: 57 tests, with the upload states of task 16.2.
     - _Requirements: 8.2, 10.1, 13.3_
 
-- [ ] 7. Device web UI: the Clips section
-  - [ ] 7.1 Add `src/frontend/src/components/deployed-workflow/details/ClipsPanel.tsx` (design 5.3)
+- [x] 7. Device web UI: the Clips section
+  - [x] 7.1 Add `src/frontend/src/components/deployed-workflow/details/ClipsPanel.tsx` (design 5.3)
     - `ClipsPanel` runs the query every 10 s and renders nothing without data, also when the request throws. `ClipsSection` holds the selection and the filters and reads the token. `ClipPlayer` renders the one `video` element, keyed by the clip id, with the two messages for an error.
+    - The clip is started by `play()` once its metadata has loaded, not by the `autoplay` attribute, and the page moves so that the picture is in view (design 5.3, 16).
     - The table: the nine columns, ten rows a page, the text, kind and faces filters, sorting by Started, Length and Size.
     - Every string of a record is rendered as text.
     - _Requirements: 5.5, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 10.1, 10.2, 10.3_
-  - [ ] 7.2 Render `<ClipsPanel registrationId={registrationId} />` in `DeployedWorkflowDetails.tsx`, between the continuous status panel and the Executions table (design 5.4)
+  - [x] 7.2 Render `<ClipsPanel registrationId={registrationId} />` in `DeployedWorkflowDetails.tsx`, between the continuous status panel and the Executions table (design 5.4)
     - One import and one element. Nothing else in the file changes.
     - _Requirements: 8.1, 12.1_
-  - [ ] 7.3 `details/ClipsPanel.test.tsx` and `details/DeployedWorkflowDetails.clips.test.tsx`
-    - Nothing rendered without data and with an empty list; each column; the counter and the description with and without `usedBytes`; the three filters; ten rows a page; a selection renders one `video` with the expected address, with and without a token; another selection replaces it; Close removes it; the download links carry `download=true`; `onError` shows each of the two messages; the poll interval.
+  - [x] 7.3 `details/ClipsPanel.test.tsx` and `details/DeployedWorkflowDetails.clips.test.tsx`
+    - Nothing rendered without data and with an empty list; each column; the counter and the description with and without `usedBytes`; the three filters; ten rows a page; a selection renders one `video` with the expected address, without a token, with the token of the token sign-in and with the local login's; another selection replaces it; Close removes it; the download links carry `download=true`; `onError` shows each of the two messages in place of the element; the poll interval.
     - The section sits between the continuous panel and the Executions table when the list has clips, and is absent when it has none.
-    - No test calls `play()`: jsdom does not play media.
+    - jsdom does not play media, so the test of the start replaces `play` with a mock and checks that it is called when the metadata has loaded.
+    - Done: 48 and 5 tests, with the Cloud column of task 16.2.
     - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 9.1, 9.2, 9.4, 9.5, 10.2, 10.3, 13.3_
 
-- [ ] 8. Checkpoint: device web UI
-  - `DEVICE_FRONTEND_TEST` passes for the three new files and for the whole suite.
-  - The five existing test files of the page and `deployedWorkflowSurface.exploration.test.tsx` are unchanged against `origin/main`.
-  - In `src/frontend`: `npx tsc --noEmit -p tsconfig.json` is clean, and `npx eslint --max-warnings 0` is clean on the new and the changed files.
-  - `DEVICE_FRONTEND_BUILD` compiles. `src/frontend/package.json` and `package-lock.json` are unchanged.
+- [x] 8. Checkpoint: device web UI
+  - `DEVICE_FRONTEND_TEST` passes for the three new files and for the whole suite. Done: 110 tests in 3 suites; 55 suites, 511 tests passed, 1 skipped, none failed.
+  - The five existing test files of the page and `deployedWorkflowSurface.exploration.test.tsx` are unchanged against `origin/main`. Done.
+  - In `src/frontend`: `npx tsc --noEmit -p tsconfig.json` is clean, and `npx eslint --max-warnings 0` is clean on the new and the changed files. Done, and Prettier 3 is clean on the new files.
+  - `DEVICE_FRONTEND_BUILD` compiles. `src/frontend/package.json` and `package-lock.json` are unchanged. Done.
   - _Requirements: 12.1, 12.2, 13.3, 13.5_
 
-- [ ] 9. Documentation
-  - [ ] 9.1 Add `docs/workflow-clips.md`: the publishing contract, the record, who may write and how a publisher in a container is given the group, the bound and how to change it, what LocalServer removes, and that on a device with open access anyone who reaches the device API can list and play clips.
+- [x] 9. Documentation
+  - [x] 9.1 Add `docs/workflow-clips.md`: the publishing contract, the record, who may write and how a publisher in a container is given the group, the bound and how to change it, what LocalServer removes, and that on a device with open access anyone who reaches the device API can list and play clips.
     - _Requirements: 1.5, 6.4, 14.2_
-  - [ ] 9.2 Section 22.7 of `docs/user-guide/22-device-web-ui.md`: the Clips section, the faces mark, the bound and the two routes.
+  - [x] 9.2 Section 22.7 of `docs/user-guide/22-device-web-ui.md`: the Clips section, the faces mark, the bound and the two routes.
     - _Requirements: 14.1_
 
-- [ ] 10. Integration on a development machine
-  - [ ] 10.1 The protocol over HTTP, under both framework generations
+- [x] 10. Integration on a development machine
+  - [x] 10.1 The protocol over HTTP, under both framework generations
     - A stand-in device API with the middleware stack and the exception handlers of `src/backend/app.py`, the engine's router and the shipped media route.
     - Clips of the first producer in a clip folder: every picture size, frame rate and kind it made, with the face blur on, off and not stated.
-    - The list equals the folder; a whole read has the record's SHA-256; the range forms, 416, `If-Range`, the download header; the parts joined equal the file; the requests for what is not a clip answer 404; 40 abandoned reads leave no file open; the 17th answer gets 503.
-    - _Requirements: 3.1, 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.8, 4.9, 4.10, 5.4, 13.1, 13.2_
-  - [ ] 10.2 A browser driven by a script, through the built UI and the routes
+    - The list equals the folder; a whole read has the record's SHA-256; the range forms, 416, `If-Range`, the download header; the parts joined equal the file; the requests for what is not a clip answer 404; 40 abandoned reads leave no file open; the 17th answer gets 503, and the list route beside 16 answers in flight answers 200.
+    - Done: 32 of 32 checks over 50 clips, under FastAPI 0.109.2 with Starlette 0.36.3 and under FastAPI 0.162.5 with Starlette 1.7.0.
+    - _Requirements: 3.1, 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.8, 4.9, 4.10, 4.12, 5.4, 13.1, 13.2_
+  - [x] 10.2 A browser driven by a script, through the built UI and the routes
     - Chromium, Firefox and WebKit open the deployed workflow's page, find the Clips section, choose a clip and assert Requirement 13.4. The script also seeks back to 10 % and plays on, reads the faces marks, saves a clip through the download link, and opens the page of a workflow without clips.
-    - It records the screen.
+    - The answers to the media requests are judged by the device API's own count of them. The WebKit build of the test makes one request that gets no HTTP answer before its reads, and the script lists it apart.
+    - It keeps screenshots, and a recording of one run in Chromium is made for the owner.
+    - Done: 69 of 69 checks in Chromium 153, Firefox 155 and WebKit 26.6 on the JetPack 6 image's generation, and 24 of 24 in Chromium on FastAPI 0.109.2. In each engine 14 clips play and are sought in: every combination of picture size, frame rate and kind, the largest clip, and the clip whose faces mark is not stated. Chromium and Firefox save a clip with the SHA-256 of its record. The WebKit build of the test opens the clip instead, which is not a pass mark there (design 16).
     - _Requirements: 8.1, 9.1, 9.4, 9.6, 10.2, 13.4_
-  - [ ] 10.3 Cost guard
+  - [x] 10.3 Cost guard
     - One, four and sixteen readers of a 30 MB clip against the stand-in: the event loop's delay, the health route's p95, a stand-in thread's rate, a client that stops reading. A guard against a regression, not a pass mark.
+    - Done: 5 of 5 pass marks under each generation. One reader gets 166 MB/s under FastAPI 0.109.2 and 131 MB/s in the JetPack 6 image, with the stand-in thread at 0.97 and 0.96 of its idle rate. With sixteen readers it is at 0.84 and 0.86. A client that stops reading makes the backend read 9.7 MB of the 30.2 MB clip, and after 40 abandoned reads the process holds as many open files as before.
     - _Requirements: 4.9, 11.1_
-  - [ ] 10.4 Publisher rehearsal
+  - [x] 10.4 Publisher rehearsal
     - The first producer publishes into a clip root that LocalServer's own code created, as a user that is not root and has the group. The list holds every clip it wrote, and each clip read over HTTP has the bytes the producer wrote. Owner and mode are then reset as the component's start script resets them, and the producer publishes again.
+    - Done: 33 of 33 checks. The helper published 12 clips over two starts and the session tool 12 more. Every clip read over HTTP has the bytes that were written. Chromium, Firefox and WebKit then play the clip that was published last, through the Clips section of the branch's UI: 15 of 15 checks in each.
     - _Requirements: 1.2, 1.4, 1.5, 3.6_
 
 - [ ] 11. Checkpoint before anything leaves the development machine
-  - A script compares the specification with what was built: the files of design 14, new, changed and not changed, against `git diff --name-status origin/main...HEAD`; the names of the design's signature blocks against the code; every acceptance criterion of Part A against a ticked task; every test file of design 12.
-  - A script scans the branch's added lines and file names: no footage, clip or model file, and no device name, account id, address, bucket name or user name of a lab.
-  - `python3 .github/scripts/check_windows_paths.py` passes.
-  - The change is reviewed, and the review's verdict goes to the owner with the request for the go-ahead.
-  - _Requirements: 12.2, 12.4, 12.5, 13.5_
+  - [x] 11.1 The scripts
+    - A script compares the specification with what was built: the files of design 14, new, changed and not changed, against `git diff --name-status origin/main...HEAD`; the names of the design's signature blocks against the code; every acceptance criterion against a ticked task, apart from the two that only a device can show (11.5 and 12.6); every test file of design 12, and a tagged test for each of the eight properties; that the uploader imports the cloud client only where it uploads, and that Part A's modules do not import the uploader.
+    - A script scans the branch's added lines, file names and commit messages: no footage, clip or model file, and no device name, account id, address, bucket name or user name of a lab.
+    - `python3 .github/scripts/check_windows_paths.py` passes.
+    - Done: the specification check passes 17 of 17. The scan finds no identifier in the lines, the file names and the commit messages that the branch adds, its control finds 6 of 6 made-up identifiers, no added file is of a media or model type, and the largest added file is the design, about 120 KB. The tracked-paths check passes.
+    - _Requirements: 12.2, 12.4, 12.5, 13.5_
+  - [ ] 11.2 The change is reviewed, and the review's verdict goes to the owner with the request for the go-ahead.
+    - _Requirements: 12.6_
 
 - [ ] 12. USER ACTION, on the owner's go-ahead: push and build
   - Pre-build checks of `.kiro/steering/builds.md`: no build running, no Portal deploy in flight, no `cdk.out`, `GUARD_SUITE` and the preservation suite green on the head that is built. No preservation-tracked file changes, so no baseline changes.
@@ -261,6 +315,7 @@ Tests that fail at the base. A task neither fixes nor hides them, and "passes" b
   - The files of this change in the running backend container equal the commit's.
   - The protocol script of 10.1 passes against the device, and the browser script of 10.2 plays a clip from the device.
   - What ran on the device before still works: its registrations, models and components read as before, and the backend's restart count is unchanged over 30 minutes.
+  - The upload is not configured on the device, and the backend has started no uploader thread and has not imported the cloud client for it.
   - Not checked unless sign-in is switched on for the check: the token path of the media route on a device.
   - _Requirements: 1.2, 1.5, 3.1, 4.1, 4.2, 9.1, 9.6, 10.2, 12.1, 12.6_
 
@@ -272,20 +327,43 @@ Tests that fail at the base. A task neither fixes nor hides them, and "passes" b
 
 - [ ] 15. USER ACTION: the end state, and the record
   - The device is left in the state the owner agreed to, with the way back to the earlier LocalServer version written down.
-  - The results of tasks 12 to 14 are recorded here, with the build's version and without a device name, account or address.
+  - The results of tasks 12 to 14 and 16.6 are recorded here, with the build's version and without a device name, account or address.
   - _Requirements: 12.5, 12.6_
 
-- [ ] 16. NOT STARTED, waits for the owner's decision on Q1: the clip uploader (Part B)
-  - [ ] 16.1 `src/backend/workflow_engine/clips/uploader.py` (design 6): `UploadConfig`, `ClipUploadReconciler`, `ClipUploader`; off until the section is complete and valid; `boto3` imported lazily.
+- [ ] 16. The clip uploader (Part B), built by the owner's decision on Q1
+  - [x] 16.1 `src/backend/workflow_engine/clips/uploader.py` (design 6)
+    - `parse_upload_section` and `UploadConfig`: the `upload` object of `workflowClips`. Off without a word while the section is absent or `enabled` is false. Off with one WARNING per distinct problem, which names the key, for anything that is not valid, a key the section does not know included.
+    - `ClipUploadReconciler`, a second listener of the configuration poller: it starts, replaces or stops the one `ClipUploader` without a restart, and nothing is uploaded without the device's thing name.
+    - `ClipUploader`, one daemon thread: the newest selected clip first, one object at a time; the SHA-256 of the media before it is sent; the media in parts of 8 MiB by the managed transfer without threads, then the record with `deviceId` and `uploadedAt`; three tries of an object and a round every 15 minutes; a summary line every 10 minutes.
+    - The expected bucket owner on every request, the transfer's own abort included. The stored reason of a failure is S3's error code with the operation, never the message.
+    - `boto3` is imported by the two default factories, so at the first upload.
     - _Requirements: 15.1, 15.2, 16.1, 16.2, 16.3, 16.4, 17.1, 17.2, 17.3, 17.4, 17.6, 17.7, 19.1, 19.2, 19.3_
-  - [ ] 16.2 The additions to Part A's files: the upload state as part of a published clip in `store.py`, `upload` in the list's entries, the Cloud column, the second listener in `runtime.py`.
+  - [x] 16.2 The additions to Part A's files
+    - `store.py`: the upload state `<clip id>.upload.json` (`dda.clip.upload.v1`) is a part of its published clip, counts with it and is removed with it; `write_upload_state` is the one function that writes under the clip root. `retention.py`: one line that counts the state.
+    - `api.py`: `upload` in the list's entries while the uploader is configured, never the bucket or a key; a failing uploader leaves the list as without one.
+    - `runtime.py`: `_start_clip_upload`, a contained step after the housekeeping has started, and `clip_uploads` for the list route.
+    - The device web UI: `WorkflowClipUpload`, the helpers `clipsCarryUpload`, `uploadIndicator` and `uploadReasonText`, the Cloud column beside Faces with the reason under the state, the state among the player's details, a sentence in the description, and a sticky Actions column while the Cloud column shows.
     - _Requirements: 15.3, 17.5, 18.1, 18.2, 18.3_
-  - [ ] 16.3 Tests with a stand-in S3 client, and a test that nothing starts and nothing is imported while the section is absent.
-    - _Requirements: 15.1, 15.3, 16.3, 17.2, 17.5_
-  - [ ] 16.4 Documentation: what the upload needs from the account, and that it puts footage of people into the cloud, with its controls.
+  - [x] 16.3 Tests with a stand-in for S3
+    - `test/backend-test/workflow_engine/test_clip_uploader.py`: the section, key by key; the selection; the keys; the worker with a clock of its own: media then record, newest first, one object at a time, parts of at most 8 MiB, no descriptor left open; what is not uploaded; three tries with their waits and the later rounds; every state of an upload state; the reasons; the two default factories against modules that stand in for `boto3`; stopping; the summary; the reconciler with real threads; and, in a process of its own, that nothing is started, sent, written or imported while the section is absent, off or not valid.
+    - **Feature: deployed-workflow-clip-playback, Property 8: Upload keys stay under the device's prefix**
+    - **Validates: Requirements 16.1, 19.2**
+    - Additions to `test_clip_store.py`, `test_clip_retention.py`, `test_clip_routes.py` and `test_clip_engine_wiring.py`, and to `clips.test.ts` and `details/ClipsPanel.test.tsx`.
+    - Done: 186 tests in `test_clip_uploader.py`. The counts of the other files are under tasks 1 to 7, and the runs under tasks 5 and 8.
+    - _Requirements: 13.6, 15.1, 15.2, 15.3, 16.1, 16.2, 16.3, 16.4, 17.1, 17.2, 17.3, 17.5, 17.6, 17.7, 18.1, 18.2, 18.3, 19.1, 19.2, 19.3_
+  - [x] 16.4 Documentation
+    - `docs/workflow-clips.md`, section "Uploading clips": that an upload puts footage of people into the cloud, with its controls; how to turn it on, key by key; the two objects of a clip and their keys; the upload state; what the upload needs from the account. Section 22.7 of the user guide: the Cloud column.
     - _Requirements: 19.4, 19.5_
-  - [ ] 16.5 USER ACTION: on a device, the upload switched on by a configuration revision for a bounded test, the objects read back, the switch turned off.
-    - _Requirements: 15.2, 16.1, 16.2, 19.2_
+  - [x] 16.5 Integration on a development machine
+    - The protocol of 10.1 with the uploader switched on in the stand-in device API, against a stand-in for the cloud that refuses one clip: every check of Part A again, and the list carries each clip's `upload` and names no bucket and no key. Done: 36 of 36 checks under each framework generation.
+    - The shipped uploader, with its own client factory and transfer settings, inside a backend image without a network, against a stand-in for S3 over HTTP on the loopback address, in the JetPack 6, 5 and 7 backend images. Done: 38 of 38 checks in each. 51 clips of the first producer, 332 MB, arrived with the SHA-256 of their records, 7 of them in parts of at most 8 MiB; every request was signed and carried the expected owner; at most one request was in flight; an upload of 96 MiB held 10.6 to 10.7 MiB; under a limit of 4 MiB/s the uploads ran at 3.55 to 3.80 MiB/s; switched off in flight, the worker ended after 4.3 s and the upload in parts was aborted; a refused upload left `pending` with S3's code.
+    - The same check beside a thread that stands in for the engine's Python work: while 433 MB were uploaded without a limit, at 66 to 83 MB/s, that thread kept 0.81 to 0.89 of its rate at rest. A guard, not a pass mark.
+    - The scripted browser of 10.2 with the uploader on: the Cloud column beside Faces, each clip's state and reason as the list gives them, no state word broken, the Download links in view. Done: 75 of 75 checks in Chromium, Firefox and WebKit.
+    - The cost guard of 10.3 with the uploader configured and at rest. Done: 5 of 5 pass marks under each generation, with the figures of 10.3 within a few percent: one reader 165 and 132 MB/s, the stand-in thread at 0.97 and 0.96.
+    - _Requirements: 15.1, 15.2, 15.3, 16.1, 16.2, 16.4, 17.1, 17.4, 17.6, 18.2, 18.3, 19.3_
+  - [ ] 16.6 USER ACTION, after task 13: on a device, the upload switched on by a configuration revision for a bounded test, the objects read back with their hashes, and the section reset.
+    - This also shows what no test on a development machine can: the device's credentials from the token exchange, the role's grant, the bucket's region and the uplink.
+    - _Requirements: 15.2, 16.1, 16.2, 19.1, 19.2_
 
 - [ ] 17. At the pull request, not before task 13 has passed
   - The entry in `edge-cv-portal/CHANGELOG.md`, where device features are entered too. It is left out of this branch until then, because the design lists `edge-cv-portal/` as not changed.
@@ -296,9 +374,11 @@ Tests that fail at the base. A task neither fixes nor hides them, and "passes" b
 ## Notes
 
 - No preservation-tracked file changes, so no baseline is updated. The build gate still runs, and its suites are replayed before the build (task 12).
-- The change adds no dependency, no database migration and no feature floor. A device with an earlier LocalServer has no Clips section and no clip routes.
+- The change adds no dependency, no database migration and no feature floor. A device with an earlier LocalServer has no Clips section and no clip routes. The uploader uses the `boto3` that the backend images already carry.
 - The clip folder is keyed by the workflow id, so every version of a workflow shows the same clips, and the clips stay when a version is replaced or the workflow is removed. Only the bound removes them.
 - A registration that was removed keeps its page: `GET /workflows/registrations` lists only registered and invalid registrations, but `GET /workflows/registrations/{registration_id}` and the details page answer for any row. The clips of a removed workflow can still be opened by the page's address, not from the list.
 - A deployed workflow with a stream camera holds its stream session while it is registered, paused or not (`src/backend/workflow_engine/stream_leases.py`). Playback does not need the stream. Whether a device is left with such a workflow registered, and its stream stopped, is part of the end state of task 15.
-- The token path of the media route is covered by task 4.4 on a development machine. On a device it is checked only if sign-in is switched on for the check.
-- Not verified by this plan: Safari and a browser on a phone; any variant other than JetPack 6 (Q4); CodeQL on the branch, which runs at the pull request.
+- The token path of the media route is covered by task 4.4 on a development machine, and by the probe of the real application in task 5. On a device it is checked only if sign-in is switched on for the check.
+- **The upload is off on every device until its configuration turns it on.** A build from this branch uploads nothing by itself. Three of its rules are decisions the owner may want different (design 15): a key the section does not know switches the upload off, `requireFaceBlur` is off by default, and only clips of the last 24 hours are uploaded by default.
+- No clip was uploaded to a real bucket. Every test and every check of task 16 uses a stand-in for S3. The device's credentials, the role's grant, the bucket's region and the uplink are shown by task 16.6 only.
+- Not verified by this plan: Safari and a browser on a phone; any variant other than JetPack 6 (Q4), apart from the uploader's S3 client, which was run in the JetPack 5 and 7 backend images; CodeQL on the branch, which runs at the pull request.
