@@ -175,3 +175,11 @@ def backend_imported_from_checkout():
             % (_CHECKOUT_ROOT, "; ".join("%s imported from %s" % item for item in outside)),
             pytrace=False,
         )
+
+
+# The Triton model templates in src/backend/dda_triton/resources_for_copy put
+# DDA_APP_ROOT, default "/", first on sys.path when they are loaded, and some
+# tests load them by path. In a backend image "/" holds the image's copy of
+# the backend. Unless the caller set the variable, point it at the checkout's
+# backend, so that loading a template does not put the image's copy first.
+os.environ.setdefault("DDA_APP_ROOT", os.path.join(_CHECKOUT_ROOT, "src", "backend"))
