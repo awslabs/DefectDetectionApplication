@@ -247,7 +247,7 @@ deployment revision that merges it, as for the bound:
 | `requireFaceBlur` | no | `true`: only clips whose record has `faceBlur: true` are uploaded | `false` |
 | `maxAgeHours` | no | a whole number from 1 to 720: only clips that began at most this long ago are uploaded | 24 |
 | `maxClipBytes` | no | a whole number from 1,048,576 to 2,147,483,648: a larger clip is not uploaded | 268,435,456 |
-| `maxBytesPerSecond` | no | a whole number of at least 65,536: the upload stays within it | no limit |
+| `maxBytesPerSecond` | no | a whole number of at least 65,536: the most bytes a second the upload sends, as an average from one clip to the next (below) | no limit |
 
 - LocalServer reads the configuration every 5 seconds and follows a change
   without a restart. Switched off, it starts no further object, and an upload
@@ -258,6 +258,14 @@ deployment revision that merges it, as for the bound:
   value outside its limits, and also a key the table does not name. A misspelt
   `requireFaceBlur` therefore uploads nothing.
 - The device needs its thing name, which Greengrass gives the component.
+- **`maxBytesPerSecond` bounds an average, not every moment.** LocalServer
+  begins the next clip only when the bytes of the clip before, counted once
+  for every try, divided by the time since they began to leave, are within
+  the limit. It aims at nine tenths of the limit, so a backlog goes at about
+  that rate. It does not smooth the traffic: a clip leaves in pieces of about
+  1 MiB, each as fast as the line carries it, with pauses between them, and
+  a clip of less than 1.25 MiB leaves in one piece. At the lowest limit that
+  is one piece about every 18 seconds.
 
 ### What is uploaded, and where to
 
