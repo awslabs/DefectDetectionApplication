@@ -1995,6 +1995,7 @@ defect-detection-application/
 ├── build-custom.sh              # Custom build logic
 ├── gdk-component-build-and-publish.sh
 ├── publish-ecr-only.sh          # Publish already-built images (no rebuild)
+├── scripts/localserver-build-transfer/  # Copy a published LocalServer build to another account (no rebuild)
 └── setup-build-server.sh
 ```
 
@@ -2014,6 +2015,7 @@ and [Portal assistant](edge-cv-portal/ADMIN_GUIDE.md#portal-assistant) sections,
 | [docs/user-guide/README.md](docs/user-guide/README.md) | User guide: one page per Portal section, the device web UI and the station HMI, with screenshots and every field explained |
 | [edge-cv-portal/ADMIN_GUIDE.md](edge-cv-portal/ADMIN_GUIDE.md) | Portal administration guide |
 | [docs/edge-mcp-server.md](docs/edge-mcp-server.md) | Edge MCP server: enabling, connecting, role gating and tools |
+| [docs/localserver-build-export-import.md](docs/localserver-build-export-import.md) | Copy a published LocalServer build to another AWS account without rebuilding: the export and import tools |
 | [INFERENCE_UPLOADER_SETUP.md](INFERENCE_UPLOADER_SETUP.md) | Inference Uploader setup |
 | [datasets/README.md](datasets/README.md) | Sample datasets guide |
 | [Video Tutorials](#video-tutorials) | Video tutorial series: an overview and Modules 0-14 |

@@ -1,0 +1,759 @@
+#!/usr/bin/env python3
+# Copyright 2026 Amazon Web Services, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Import a LocalServer build that export_localserver_build.py exported.
+
+The export is read from a copy in an S3 bucket of the destination account.
+The import creates the same component version, under the same name and
+version, in the account of the credentials and the Region given: the images
+go to the account's private ECR registry under the same repositories and tags
+and keep their digests, the S3 artifact goes to the account's component
+bucket, and the recipe is created with the registry and the bucket of the
+destination in place of those of the source. No rebuild and no Docker.
+See docs/localserver-build-export-import.md.
+
+    import_localserver_build.py --region REGION --account ACCOUNT_ID \\
+        --source s3://BUCKET/PREFIX/NAME-N.N.N [--dry-run]
+
+Nothing is written until every check has passed:
+
+* the credentials belong to ACCOUNT_ID, and that account owns the staging
+  bucket and the component bucket (every S3 call asserts the bucket owner);
+* the component version does not exist, and no higher version exists unless
+  `--accept-higher-version` is given;
+* neither image tag and no S3 artifact of the build exists;
+* every staged file has the size and the sha256 the export recorded.
+
+A failed check ends the run with exit status 3 and a list of what failed.
+The import never overwrites or deletes anything. `--dry-run` stops after the
+checks.
+
+Then, in this order: missing repositories are created, the blobs are copied
+from S3 to ECR (blobs a repository already has are skipped) and the manifests
+below the tagged one are put, and only then the two tags, the S3 artifact, the
+component version and the Portal tag on the component. A run that stops before
+the tags can be started again as it is.
+
+Runs on Python 3.9 or later with boto3. Exit status: 0 imported (or, with
+`--dry-run`, every check passed), 1 stopped on an error (what was written
+until then is listed), 2 usage error, 3 refused by a check, nothing written.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import sys
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+
+from localserver_build_transfer import (
+    ACCOUNT_RE,
+    BUCKET_RE,
+    DESCRIPTION_FILE,
+    PORTAL_TAG_KEY,
+    PORTAL_TAG_VALUE,
+    READ_CHUNK,
+    REGION_RE,
+    Blob,
+    Clients,
+    ExportContent,
+    ImageExport,
+    Manifest,
+    Refused,
+    TransferError,
+    aws_error_code,
+    aws_error_text,
+    blob_path,
+    caller_identity,
+    component_arn,
+    component_bucket_name,
+    digest_hex,
+    error_line,
+    format_size,
+    is_safe_relative_path,
+    log,
+    make_clients,
+    parse_description,
+    parse_recipe,
+    read_export,
+    registry_host,
+    rewrite_recipe,
+    version_key,
+)
+
+DEFAULT_JOBS = 4
+MAX_JOBS = 16
+# How long a new component version may take to become DEPLOYABLE.
+DEPLOYABLE_POLL_SECONDS = 2
+DEPLOYABLE_POLLS = 90
+# BatchCheckLayerAvailability takes at most this many digests.
+LAYER_CHECK_BATCH = 100
+
+_NOT_FOUND = ("404", "NoSuchBucket", "NoSuchKey", "NotFound")
+_FORBIDDEN = ("403", "AccessDenied", "Forbidden")
+
+
+class StagedExport:
+    """The copy of an export under `s3://<bucket>/<prefix>`. Every call
+    asserts that `account` owns the bucket."""
+
+    def __init__(self, s3: Any, bucket: str, prefix: str, account: str) -> None:
+        self.s3 = s3
+        self.bucket = bucket
+        self.prefix = prefix
+        self.account = account
+
+    def uri(self, path: str = "") -> str:
+        return f"s3://{self.bucket}/{self.prefix}{path}"
+
+    def read(self, path: str) -> bytes:
+        response = self.s3.get_object(
+            Bucket=self.bucket, Key=self.prefix + path, ExpectedBucketOwner=self.account
+        )
+        return response["Body"].read()
+
+    def read_range(self, path: str, first: int, last: int) -> bytes:
+        response = self.s3.get_object(
+            Bucket=self.bucket,
+            Key=self.prefix + path,
+            Range=f"bytes={first}-{last}",
+            ExpectedBucketOwner=self.account,
+        )
+        content = response["Body"].read()
+        if len(content) != last - first + 1:
+            raise TransferError(f"{self.uri(path)} returned a short read")
+        return content
+
+    def size_and_sha256(self, path: str) -> Tuple[int, str]:
+        response = self.s3.get_object(
+            Bucket=self.bucket, Key=self.prefix + path, ExpectedBucketOwner=self.account
+        )
+        hasher = hashlib.sha256()
+        size = 0
+        while True:
+            chunk = response["Body"].read(READ_CHUNK)
+            if not chunk:
+                return size, hasher.hexdigest()
+            hasher.update(chunk)
+            size += len(chunk)
+
+    def sizes(self) -> Dict[str, int]:
+        """The size of every object under the prefix, by path below it."""
+        found: Dict[str, int] = {}
+        request = {
+            "Bucket": self.bucket,
+            "Prefix": self.prefix,
+            "ExpectedBucketOwner": self.account,
+        }
+        while True:
+            page = self.s3.list_objects_v2(**request)
+            for entry in page.get("Contents", []):
+                found[entry["Key"][len(self.prefix) :]] = entry["Size"]
+            if not page.get("IsTruncated"):
+                return found
+            request["ContinuationToken"] = page["NextContinuationToken"]
+
+
+class Plan(NamedTuple):
+    """What an import will write, settled before the first write."""
+
+    content: ExportContent
+    staged: StagedExport
+    account: str
+    registry: str
+    bucket: str
+    recipe: bytes
+    component_arn: str
+    # repository name -> whether it exists already
+    repositories: Dict[str, bool]
+
+
+def parse_source(source: str) -> Tuple[str, str]:
+    """`s3://bucket/prefix` -> the bucket and the key prefix, which ends in
+    `/` unless it is empty."""
+    bucket, _, prefix = source[len("s3://") :].partition("/")
+    prefix = prefix.strip("/")
+    if not source.startswith("s3://") or not BUCKET_RE.fullmatch(bucket):
+        raise TransferError(f"--source must be s3://<bucket>/<prefix>, not {source!r}")
+    if prefix and not is_safe_relative_path(prefix):
+        raise TransferError(f"--source has a prefix this tool does not read: {prefix!r}")
+    return bucket, f"{prefix}/" if prefix else ""
+
+
+def _bucket_problem(s3: Any, bucket: str, account: str, what: str) -> Optional[str]:
+    """None when `account` owns the bucket, else the reason to refuse.
+    HeadBucket with ExpectedBucketOwner answers 403 for a bucket of that name
+    in any other account, which is never taken for the account's own."""
+    try:
+        s3.head_bucket(Bucket=bucket, ExpectedBucketOwner=account)
+    except Exception as error:
+        code = aws_error_code(error)
+        if code in _NOT_FOUND:
+            return f"{what} s3://{bucket} does not exist"
+        if code in _FORBIDDEN:
+            return (
+                f"{what} s3://{bucket} is not owned by account {account}, "
+                "or these credentials cannot read it"
+            )
+        raise
+    return None
+
+
+def _object_exists(s3: Any, bucket: str, key: str, account: str) -> bool:
+    try:
+        s3.head_object(Bucket=bucket, Key=key, ExpectedBucketOwner=account)
+    except Exception as error:
+        if aws_error_code(error) in _NOT_FOUND:
+            return False
+        raise
+    return True
+
+
+def _repository_uri(ecr: Any, repository: str) -> Optional[str]:
+    try:
+        found = ecr.describe_repositories(repositoryNames=[repository])["repositories"]
+    except Exception as error:
+        if aws_error_code(error) == "RepositoryNotFoundException":
+            return None
+        raise
+    return str(found[0]["repositoryUri"])
+
+
+def _tag_digest(ecr: Any, repository: str, tag: str) -> Optional[str]:
+    """The digest a tag points at, or None when the tag does not exist."""
+    try:
+        details = ecr.describe_images(repositoryName=repository, imageIds=[{"imageTag": tag}])
+    except Exception as error:
+        if aws_error_code(error) in ("ImageNotFoundException", "RepositoryNotFoundException"):
+            return None
+        raise
+    return str(details["imageDetails"][0]["imageDigest"])
+
+
+def _component_versions(greengrass: Any, arn: str) -> List[str]:
+    versions: List[str] = []
+    request = {"arn": arn}
+    while True:
+        try:
+            page = greengrass.list_component_versions(**request)
+        except Exception as error:
+            if aws_error_code(error) == "ResourceNotFoundException":
+                return versions
+            raise
+        versions += [entry["componentVersion"] for entry in page.get("componentVersions", [])]
+        if not page.get("nextToken"):
+            return versions
+        request["nextToken"] = page["nextToken"]
+
+
+def _higher_versions(existing: List[str], version: str) -> List[str]:
+    """The existing versions above `version`. One that is not N.N.N cannot be
+    compared and is counted as higher."""
+    wanted = version_key(version)
+    higher = []
+    for found in existing:
+        key = version_key(found)
+        if found != version and (key is None or wanted is None or key > wanted):
+            higher.append(found)
+    return higher
+
+
+def _target_recipe(content: ExportContent, registry: str, bucket: str, account: str) -> bytes:
+    """The recipe to create in the destination: the exported recipe with the
+    registry and the bucket replaced, and nothing else changed."""
+    recipe, registries, buckets = rewrite_recipe(
+        content.recipe, content.source_registry, content.source_bucket, registry, bucket
+    )
+    encoded = json.dumps(recipe, indent=2).encode("utf-8")
+    _, found = parse_recipe(encoded)
+    images = sorted((registry, image.repository, image.tag) for image in content.images)
+    objects = sorted((bucket, artifact.key) for artifact in content.artifacts)
+    if sorted(tuple(image) for image in found.images) != images or objects != sorted(
+        (found_object.bucket, found_object.key) for found_object in found.objects
+    ):
+        raise TransferError(
+            "the recipe does not name the destination's images and bucket after the rewrite"
+        )
+    text = encoded.decode("utf-8")
+    leftovers = [
+        name
+        for name, replaced in (
+            (content.source_registry, registry),
+            (content.source_bucket, bucket),
+            (content.source_account, account),
+        )
+        if name != replaced and name in text
+    ]
+    if leftovers:
+        raise TransferError(
+            f"the recipe still names {' and '.join(leftovers)} of the source after its registry "
+            "and bucket were replaced, so it would not be self-contained in the destination"
+        )
+    log(f"Recipe: {registries} references to the registry and {buckets} to the bucket replaced")
+    return encoded
+
+
+def _prepare(
+    clients: Clients, region: str, account: str, source: str, accept_higher_version: bool, jobs: int
+) -> Plan:
+    """Run every check, the cheap ones first. Raises Refused with every
+    reason the failing step found: the credentials, the staged copy against
+    its description, the destination, then the sha256 of every staged file."""
+    bucket, prefix = parse_source(source)
+    caller, partition = caller_identity(clients.sts)
+    if caller != account:
+        raise Refused([f"these credentials belong to account {caller}, not to account {account}"])
+    staged = StagedExport(clients.s3, bucket, prefix, account)
+    problem = _bucket_problem(clients.s3, bucket, account, "the staging bucket")
+    if problem:
+        raise Refused([problem])
+    try:
+        description = parse_description(staged.read(DESCRIPTION_FILE))
+    except Exception as error:
+        if aws_error_code(error) not in _NOT_FOUND:
+            raise
+        raise Refused(
+            [
+                f"{staged.uri(DESCRIPTION_FILE)} does not exist. "
+                "--source must be the folder of one exported build"
+            ]
+        ) from None
+    sizes = staged.sizes()
+    problems = []
+    for entry in description["files"]:
+        if entry["path"] not in sizes:
+            problems.append(f"{entry['path']} is missing from the staged copy")
+        elif sizes[entry["path"]] != entry["size"]:
+            problems.append(
+                f"{entry['path']} has {sizes[entry['path']]} bytes, not {entry['size']}"
+            )
+    if problems:
+        raise Refused(problems)
+    content = read_export(description, staged.read)
+    log(
+        f"Staged export of {content.component} {content.version} "
+        f"from account {content.source_account}, Region {content.source_region}: "
+        f"{len(content.files)} files, "
+        f"{format_size(sum(size for size, _ in content.files.values()))}"
+    )
+
+    registry = registry_host(account, region, partition)
+    target_bucket = component_bucket_name(region, account)
+    target_arn = component_arn(partition, region, account, content.component)
+    recipe = _target_recipe(content, registry, target_bucket, account)
+    where = f"account {account}, Region {region}"
+    reasons = []
+    problem = _bucket_problem(clients.s3, target_bucket, account, "the component bucket")
+    if problem:
+        reasons.append(f"{problem}. A Portal deploy in {where} creates it")
+    else:
+        for artifact in content.artifacts:
+            if _object_exists(clients.s3, target_bucket, artifact.key, account):
+                reasons.append(
+                    f"s3://{target_bucket}/{artifact.key} already exists and is not overwritten"
+                )
+    existing = _component_versions(clients.greengrass, target_arn)
+    higher = _higher_versions(existing, content.version)
+    if content.version in existing:
+        reasons.append(
+            f"{content.component} {content.version} already exists in {where}: "
+            "a component version is not overwritten"
+        )
+    elif higher and not accept_higher_version:
+        reasons.append(
+            f"{where} already has {content.component} {', '.join(higher[:5])}, higher than "
+            f"{content.version}, and the Portal offers the highest version as the latest. "
+            "Pass --accept-higher-version to import beside it"
+        )
+    repositories = {}
+    for image in content.images:
+        uri = _repository_uri(clients.ecr, image.repository)
+        repositories[image.repository] = uri is not None
+        if uri is None:
+            continue
+        if uri != f"{registry}/{image.repository}":
+            reasons.append(
+                f"repository {image.repository} is at {uri}, not at {registry}/{image.repository}"
+            )
+        elif _tag_digest(clients.ecr, image.repository, image.tag) is not None:
+            reasons.append(
+                f"{registry}/{image.repository}:{image.tag} already exists: "
+                "an image tag is not overwritten"
+            )
+    if reasons:
+        raise Refused(reasons)
+
+    log(f"Checks of {where} passed. The import writes:")
+    for image in content.images:
+        state = "exists" if repositories[image.repository] else "is created"
+        log(f"  {registry}/{image.repository}:{image.tag} {image.digest} (the repository {state})")
+    for artifact in content.artifacts:
+        log(f"  s3://{target_bucket}/{artifact.key}")
+    log(f"  {target_arn}:versions:{content.version}, tagged {PORTAL_TAG_KEY}={PORTAL_TAG_VALUE}")
+
+    log(f"Checking the sha256 of every staged file ({jobs} at a time)")
+    paths = sorted(content.files, key=lambda path: -content.files[path][0])
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for path, found in zip(paths, pool.map(staged.size_and_sha256, paths)):
+            if found != content.files[path]:
+                problems.append(f"{path} does not have the recorded size and sha256")
+    if problems:
+        raise Refused(problems)
+    return Plan(content, staged, account, registry, target_bucket, recipe, target_arn, repositories)
+
+
+def _create_repository(ecr: Any, repository: str, registry: str) -> bool:
+    """Create a repository with the default settings, as the publish scripts
+    do. False when it turned out to exist by now."""
+    created = True
+    try:
+        uri = ecr.create_repository(repositoryName=repository)["repository"]["repositoryUri"]
+    except Exception as error:
+        if aws_error_code(error) != "RepositoryAlreadyExistsException":
+            raise
+        created, uri = False, _repository_uri(ecr, repository)
+    if uri != f"{registry}/{repository}":
+        raise TransferError(f"repository {repository} is at {uri}, not at {registry}/{repository}")
+    return created
+
+
+def _missing_blobs(ecr: Any, image: ImageExport) -> List[Blob]:
+    """The blobs of the image that its repository does not have yet."""
+    available = set()
+    digests = [blob.digest for blob in image.graph.blobs]
+    for start in range(0, len(digests), LAYER_CHECK_BATCH):
+        response = ecr.batch_check_layer_availability(
+            repositoryName=image.repository, layerDigests=digests[start : start + LAYER_CHECK_BATCH]
+        )
+        for layer in response.get("layers", []):
+            if layer.get("layerAvailability") == "AVAILABLE":
+                available.add(layer.get("layerDigest"))
+    return [blob for blob in image.graph.blobs if blob.digest not in available]
+
+
+def _upload_blob(
+    ecr: Any, staged: StagedExport, image: ImageExport, blob: Blob, stop: threading.Event
+) -> None:
+    """Copy one blob from the staged copy to ECR. ECR takes a layer in parts
+    of the size it names, in order, and checks the sha256 of the whole when
+    the upload is completed. The sha256 is also computed here, and an upload
+    whose bytes do not hash to the digest is not completed."""
+    path = blob_path(image.layout, blob.digest)
+    upload = ecr.initiate_layer_upload(repositoryName=image.repository)
+    part_size = upload.get("partSize")
+    if not isinstance(part_size, int) or part_size < 1:
+        raise TransferError(f"ECR named no part size for an upload to {image.repository}")
+    hasher = hashlib.sha256()
+    first = 0
+    while first < blob.size:
+        if stop.is_set():
+            raise TransferError(
+                f"the upload of blob {blob.digest} was abandoned after another upload failed"
+            )
+        last = min(first + part_size, blob.size) - 1
+        part = staged.read_range(path, first, last)
+        hasher.update(part)
+        ecr.upload_layer_part(
+            repositoryName=image.repository,
+            uploadId=upload["uploadId"],
+            partFirstByte=first,
+            partLastByte=last,
+            layerPartBlob=part,
+        )
+        first = last + 1
+    if hasher.hexdigest() != digest_hex(blob.digest):
+        raise TransferError(
+            f"{staged.uri(path)} changed after it was checked; blob {blob.digest} was not completed"
+        )
+    try:
+        ecr.complete_layer_upload(
+            repositoryName=image.repository, uploadId=upload["uploadId"], layerDigests=[blob.digest]
+        )
+    except Exception as error:
+        if aws_error_code(error) != "LayerAlreadyExistsException":
+            raise
+
+
+def _upload_blobs(
+    ecr: Any, staged: StagedExport, image: ImageExport, jobs: int, journal: List[str]
+) -> None:
+    missing = sorted(_missing_blobs(ecr, image), key=lambda blob: -blob.size)
+    total = sum(blob.size for blob in missing)
+    present = len(image.graph.blobs) - len(missing)
+    log(
+        f"Repository {image.repository}: {len(missing)} blobs to copy, {format_size(total)}"
+        + (f" ({present} are there already)" if present else "")
+    )
+    stop = threading.Event()
+    uploads: Dict[Future, Blob] = {}
+    try:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            for blob in missing:
+                uploads[pool.submit(_upload_blob, ecr, staged, image, blob, stop)] = blob
+            try:
+                for number, upload in enumerate(as_completed(uploads), start=1):
+                    upload.result()
+                    blob = uploads[upload]
+                    log(f"  [{number}/{len(missing)}] {blob.digest[:19]} {format_size(blob.size)}")
+            except BaseException:
+                stop.set()
+                for upload in uploads:
+                    upload.cancel()
+                raise
+    finally:
+        # The pool has shut down here, so every upload has ended or was never
+        # started. Count the ones that arrived, whatever stopped the others.
+        copied = [
+            upload
+            for upload in uploads
+            if upload.done() and not upload.cancelled() and upload.exception() is None
+        ]
+        if copied:
+            journal.append(
+                f"copied {len(copied)} of {len(missing)} missing blobs "
+                f"to repository {image.repository}"
+            )
+
+
+def _put_manifest(ecr: Any, repository: str, manifest: Manifest, tag: Optional[str]) -> bool:
+    """Put one manifest, with its digest so that ECR checks it. A manifest put
+    without a tag may be there already (two builds can share an image
+    manifest): that is the same content, and False is returned."""
+    request = {
+        "repositoryName": repository,
+        "imageManifest": manifest.content.decode("utf-8"),
+        "imageManifestMediaType": manifest.media_type,
+        "imageDigest": manifest.digest,
+    }
+    if tag is not None:
+        request["imageTag"] = tag
+    name = f"{manifest.role} manifest {manifest.digest}" + (f" with tag {tag}" if tag else "")
+    try:
+        response = ecr.put_image(**request)
+    except Exception as error:
+        code = aws_error_code(error)
+        if code == "ImageAlreadyExistsException" and tag is None:
+            return False
+        if code is None:
+            raise
+        raise TransferError(
+            f"ECR did not accept the {name} in {repository}: {aws_error_text(error)}"
+        ) from None
+    stored = response.get("image", {}).get("imageId", {}).get("imageDigest")
+    if stored != manifest.digest:
+        raise TransferError(f"ECR stored the {name} in {repository} as {stored}")
+    return True
+
+
+def _wait_until_deployable(greengrass: Any, arn: str, sleep: Callable[[float], None]) -> None:
+    state = None
+    for _ in range(DEPLOYABLE_POLLS):
+        status = greengrass.describe_component(arn=arn).get("status", {})
+        state = status.get("componentState")
+        if state == "DEPLOYABLE":
+            return
+        if state == "FAILED":
+            raise TransferError(
+                f"{arn} was created but is FAILED: {status.get('message')} "
+                f"{status.get('errors') or ''}".rstrip()
+            )
+        sleep(DEPLOYABLE_POLL_SECONDS)
+    raise TransferError(
+        f"{arn} was created but is still {state} "
+        f"after {DEPLOYABLE_POLLS * DEPLOYABLE_POLL_SECONDS} seconds"
+    )
+
+
+def _write(
+    clients: Clients, plan: Plan, jobs: int, journal: List[str], sleep: Callable[[float], None]
+) -> None:
+    """Everything the import writes, in an order that keeps a stopped run
+    harmless: no tag and no component version exists before every blob and
+    every manifest below the tagged one is in place."""
+    ecr, content = clients.ecr, plan.content
+    for image in content.images:
+        if not plan.repositories[image.repository] and _create_repository(
+            ecr, image.repository, plan.registry
+        ):
+            journal.append(f"created repository {image.repository}")
+    for image in content.images:
+        _upload_blobs(ecr, plan.staged, image, jobs, journal)
+        for manifest in image.graph.manifests[:-1]:
+            if _put_manifest(ecr, image.repository, manifest, None):
+                journal.append(
+                    f"put {manifest.role} manifest {manifest.digest} "
+                    f"in repository {image.repository}, untagged"
+                )
+    for image in content.images:
+        name = f"{plan.registry}/{image.repository}:{image.tag}"
+        if _tag_digest(ecr, image.repository, image.tag) is not None:
+            raise TransferError(f"{name} appeared during the import and was not overwritten")
+        _put_manifest(ecr, image.repository, image.graph.manifests[-1], image.tag)
+        journal.append(f"put {name} ({image.digest})")
+    for artifact in content.artifacts:
+        uri = f"s3://{plan.bucket}/{artifact.key}"
+        if _object_exists(clients.s3, plan.bucket, artifact.key, plan.account):
+            raise TransferError(f"{uri} appeared during the import and was not overwritten")
+        body = plan.staged.read(artifact.path)
+        sha256 = hashlib.sha256(body)
+        if (len(body), sha256.hexdigest()) != content.files[artifact.path]:
+            raise TransferError(f"{plan.staged.uri(artifact.path)} changed after it was checked")
+        clients.s3.put_object(
+            Bucket=plan.bucket,
+            Key=artifact.key,
+            Body=body,
+            ChecksumSHA256=base64.b64encode(sha256.digest()).decode("ascii"),
+            ExpectedBucketOwner=plan.account,
+        )
+        journal.append(f"put {uri}")
+    arn = clients.greengrass.create_component_version(inlineRecipe=plan.recipe)["arn"]
+    journal.append(f"created component version {arn}")
+    _wait_until_deployable(clients.greengrass, arn, sleep)
+    clients.greengrass.tag_resource(
+        resourceArn=plan.component_arn, tags={PORTAL_TAG_KEY: PORTAL_TAG_VALUE}
+    )
+    journal.append(f"tagged {plan.component_arn} with {PORTAL_TAG_KEY}={PORTAL_TAG_VALUE}")
+    for image in content.images:
+        name = f"{plan.registry}/{image.repository}:{image.tag}"
+        if _tag_digest(ecr, image.repository, image.tag) != image.digest:
+            raise TransferError(f"{name} does not point at {image.digest} after the import")
+    log(f"Import complete: {arn} is DEPLOYABLE, and every image tag has the digest of the export")
+
+
+def import_build(
+    clients: Clients,
+    region: str,
+    account: str,
+    source: str,
+    accept_higher_version: bool = False,
+    dry_run: bool = False,
+    jobs: int = DEFAULT_JOBS,
+    journal: Optional[List[str]] = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Import the export staged at `source` into `account` in `region`.
+    Raises Refused when a check fails; nothing has been written then. Every
+    write is noted in `journal` as it is made."""
+    if not REGION_RE.fullmatch(region) or not ACCOUNT_RE.fullmatch(account):
+        raise TransferError(
+            f"'{region}' and '{account}' are not a Region name and a 12-digit account ID"
+        )
+    try:
+        plan = _prepare(clients, region, account, source, accept_higher_version, jobs)
+    except Refused:
+        raise
+    except TransferError as error:
+        raise Refused([str(error)]) from None
+    if dry_run:
+        log("Dry run: every check passed. Nothing was written.")
+        return
+    _write(clients, plan, jobs, journal if journal is not None else [], sleep)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Import an exported LocalServer build from S3 into the account of the "
+        "credentials, under the same component name and version, without a rebuild.",
+        epilog="See docs/localserver-build-export-import.md.",
+    )
+    parser.add_argument(
+        "--region",
+        required=True,
+        help="the Region to import into, which must be the Region of the devices; "
+        "always given, never taken from the profile",
+    )
+    parser.add_argument(
+        "--account",
+        required=True,
+        help="the 12-digit ID of the destination account; the import stops if the credentials "
+        "belong to another account",
+    )
+    parser.add_argument(
+        "--source",
+        required=True,
+        metavar="S3_URI",
+        help="where the folder of one exported build was uploaded, s3://<bucket>/<prefix>, "
+        "in a bucket the destination account owns",
+    )
+    parser.add_argument(
+        "--accept-higher-version",
+        action="store_true",
+        help="import although the destination has a higher version of the component, "
+        "which the Portal keeps offering as the latest",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="run every check and write nothing")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        choices=range(1, MAX_JOBS + 1),
+        default=DEFAULT_JOBS,
+        metavar="N",
+        help="how many files are checked or copied at a time, "
+        f"1 to {MAX_JOBS} (default {DEFAULT_JOBS})",
+    )
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    journal: List[str] = []
+
+    def report_writes() -> None:
+        if not journal:
+            print("Nothing was written.", file=sys.stderr)
+            return
+        print("Written before the import stopped:", file=sys.stderr)
+        for line in journal:
+            print(f"  {line}", file=sys.stderr)
+
+    try:
+        import_build(
+            make_clients(args.region, pool_size=max(10, 2 * args.jobs)),
+            args.region,
+            args.account,
+            args.source,
+            accept_higher_version=args.accept_higher_version,
+            dry_run=args.dry_run,
+            jobs=args.jobs,
+            journal=journal,
+        )
+    except Refused as refusal:
+        print("REFUSED. Nothing was written.", file=sys.stderr)
+        for reason in refusal.reasons:
+            print(f"  {reason}", file=sys.stderr)
+        return 3
+    except KeyboardInterrupt:
+        print("Interrupted.", file=sys.stderr)
+        report_writes()
+        return 130
+    except Exception as error:
+        line = error_line(error)
+        print(f"ERROR: {line or 'the import stopped on an unexpected error'}", file=sys.stderr)
+        report_writes()
+        if line is None:
+            raise
+        return 1
+    if journal:
+        log("Written:")
+        for line in journal:
+            log(f"  {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

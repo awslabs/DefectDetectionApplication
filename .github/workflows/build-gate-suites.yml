@@ -1,6 +1,7 @@
 # Run the LocalServer build gate's test suites that need no built image, the
-# station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites
-# and the amd64Nvidia lifecycle parity test.
+# station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites,
+# the amd64Nvidia lifecycle parity test and the LocalServer build export and
+# import tool suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -8,8 +9,8 @@
 # whose sha256 the IAM preservation baseline pins, and every check passed. This
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
 # interpreter on every target but JP6), then the station setup suites, the
-# llama.cpp runtime suites, the vLLM HF cache suites and the amd64Nvidia
-# lifecycle parity test.
+# llama.cpp runtime suites, the vLLM HF cache suites, the amd64Nvidia lifecycle
+# parity test and the LocalServer build export and import tool suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -54,10 +55,13 @@ jobs:
       # suite reads the recipes with PyYAML, which the image ships, and 13 of
       # its tests skip without jq. The vLLM HF cache suite imports
       # vllm_model_prep.py, which imports Requests, which the image also ships.
-      - name: Install pytest, Hypothesis, PyYAML, Requests, bats and jq
+      # The LocalServer build export and import suite compares the tools' AWS
+      # requests with the service models in botocore, which boto3 brings, and
+      # skips those tests without it. No other suite of this job imports boto3.
+      - name: Install pytest, Hypothesis, PyYAML, Requests, boto3, bats and jq
         id: install
         run: |
-          python -m pip install --quiet pytest hypothesis pyyaml requests
+          python -m pip install --quiet pytest hypothesis pyyaml requests boto3
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends bats jq
 
@@ -175,3 +179,14 @@ jobs:
         run: |
           python -m pytest --noconftest -p no:cacheprovider -v \
             test/backend-test/deploy_reliability/test_amd64_nvidia_lifecycle_parity.py
+
+      # The tests in test/backend-test/localserver_build_export_import, by
+      # directory: the tools in scripts/localserver-build-transfer, which copy
+      # a published LocalServer build to another AWS account, and which no
+      # build runs. They run against an in-memory AWS, so they need no
+      # credentials and make no AWS call.
+      - name: LocalServer build export and import tool suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -v \
+            test/backend-test/localserver_build_export_import

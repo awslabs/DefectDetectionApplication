@@ -1,0 +1,362 @@
+# Copyright 2026 Amazon Web Services, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The LocalServer build export and import tools against the AWS API models.
+
+The other tests of this folder run the tools against the in-memory AWS of
+localserver_transfer_fakes.py. A fake accepts what its author wrote, so these
+tests compare both sides with the service models that botocore ships, which
+are the definition of the real APIs:
+
+* every request the tools made during an export, an import and a refused
+  second import names an operation of the service and passes botocore's own
+  parameter validation (names, types, required members);
+* every response the fakes gave has only members the operation returns, of
+  the right type, so the tools read nothing the real service does not send;
+* every error code the tools tell apart is an error of ECR or Greengrass, and
+  every one the fakes raise is too;
+* the clients the tools create are all for the Region given;
+* the helpers that tell "not there" from "not yours" read the errors and
+  the streamed bodies of a real botocore client correctly.
+
+No AWS call is made: the models are read from the installed botocore,
+creating a client needs neither credentials nor network, and the responses of
+the real clients are canned with botocore's Stubber. The tests skip when
+botocore is not installed.
+
+Run from the repository root:
+
+    python3 -m pytest --noconftest test/backend-test/localserver_build_export_import
+"""
+import hashlib
+import io
+import os
+import re
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.abspath(os.path.join(HERE, os.pardir, os.pardir, os.pardir))
+TOOLS = os.path.join(REPO_ROOT, "scripts", "localserver-build-transfer")
+for directory in (TOOLS, HERE):
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+
+botocore = pytest.importorskip("botocore")
+
+import botocore.session  # noqa: E402
+import export_localserver_build as exporter  # noqa: E402
+import import_localserver_build as importer  # noqa: E402
+import localserver_build_transfer as transfer  # noqa: E402
+import localserver_transfer_fakes as fakes  # noqa: E402
+from botocore import xform_name  # noqa: E402
+from botocore.validate import ParamValidator  # noqa: E402
+from localserver_transfer_fakes import (  # noqa: E402
+    DESTINATION,
+    DESTINATION_REGION,
+    LAB,
+    LAB_REGION,
+)
+
+COMPONENT = "aws.edgeml.dda.LocalServer.arm64JP7"
+VERSION = "1.0.60"
+STAGING = "staging-of-the-destination"
+SERVICES = ("sts", "s3", "ecr", "greengrassv2")
+# What S3 answers to HeadBucket, HeadObject and GetObject without an error
+# shape in its model: the HTTP status, or one of its documented error codes.
+S3_ERROR_CODES = {
+    "403",
+    "404",
+    "AccessDenied",
+    "NoSuchBucket",
+    "NoSuchKey",
+    "InvalidRange",
+    "BadDigest",
+}
+
+
+@pytest.fixture(scope="module")
+def models():
+    session = botocore.session.get_session()
+    return {service: session.get_service_model(service) for service in SERVICES}
+
+
+@pytest.fixture(scope="module")
+def calls(tmp_path_factory):
+    """Every call of an export, an import and a second, refused import."""
+    world = fakes.FakeWorld()
+    fakes.publish_build(world, LAB, LAB_REGION, COMPONENT, VERSION)
+    export_dir = exporter.export_build(
+        world.clients(LAB, LAB_REGION),
+        LAB_REGION,
+        COMPONENT,
+        VERSION,
+        str(tmp_path_factory.mktemp("export")),
+        open_url=world.open_layer_url,
+    )
+    prefix = f"builds/{COMPONENT}-{VERSION}/"
+    fakes.stage_export(world, export_dir, STAGING, prefix, DESTINATION, DESTINATION_REGION)
+    world.add_bucket(
+        f"dda-component-{DESTINATION_REGION}-{DESTINATION}", DESTINATION, DESTINATION_REGION
+    )
+    clients = world.clients(DESTINATION, DESTINATION_REGION)
+    arguments = (clients, DESTINATION_REGION, DESTINATION, f"s3://{STAGING}/{prefix}")
+    importer.import_build(*arguments, sleep=lambda seconds: None)
+    with pytest.raises(transfer.Refused):
+        importer.import_build(*arguments, sleep=lambda seconds: None)
+    return world.calls
+
+
+def operation_model(models, call):
+    model = models[call.service]
+    names = {xform_name(name): name for name in model.operation_names}
+    assert call.operation in names, f"{call.service} has no operation {call.operation}"
+    return model.operation_model(names[call.operation])
+
+
+def test_the_run_covers_every_operation_the_tools_call(calls):
+    assert {(call.service, call.operation) for call in calls} == {
+        ("sts", "get_caller_identity"),
+        ("greengrassv2", "get_component"),
+        ("greengrassv2", "list_component_versions"),
+        ("greengrassv2", "create_component_version"),
+        ("greengrassv2", "describe_component"),
+        ("greengrassv2", "tag_resource"),
+        ("s3", "head_bucket"),
+        ("s3", "head_object"),
+        ("s3", "get_object"),
+        ("s3", "list_objects_v2"),
+        ("s3", "put_object"),
+        ("ecr", "describe_images"),
+        ("ecr", "batch_get_image"),
+        ("ecr", "get_download_url_for_layer"),
+        ("ecr", "describe_repositories"),
+        ("ecr", "create_repository"),
+        ("ecr", "batch_check_layer_availability"),
+        ("ecr", "initiate_layer_upload"),
+        ("ecr", "upload_layer_part"),
+        ("ecr", "complete_layer_upload"),
+        ("ecr", "put_image"),
+    }
+
+
+def test_every_request_is_valid_for_the_operation_it_calls(models, calls):
+    problems = []
+    for call in calls:
+        shape = operation_model(models, call).input_shape
+        if shape is None:
+            assert call.request == {}
+            continue
+        report = ParamValidator().validate(call.request, shape)
+        if report.has_errors():
+            problems.append(f"{call.service}.{call.operation}: {report.generate_report()}")
+    assert not problems, "\n".join(sorted(set(problems)))
+
+
+def test_every_response_of_the_fakes_is_one_the_operation_can_give(models, calls):
+    problems = []
+    for call in calls:
+        if call.response is None:
+            continue
+        shape = operation_model(models, call).output_shape
+        if shape is None:
+            assert call.response == {}, f"{call.service}.{call.operation} returns nothing"
+            continue
+        report = ParamValidator().validate(call.response, shape)
+        if report.has_errors():
+            problems.append(f"{call.service}.{call.operation}: {report.generate_report()}")
+    assert not problems, "\n".join(sorted(set(problems)))
+
+
+def test_every_error_code_the_tools_tell_apart_is_an_error_of_the_services(models):
+    modelled = set()
+    for service in ("ecr", "greengrassv2"):
+        for name in models[service].operation_names:
+            modelled.update(
+                error.name for error in models[service].operation_model(name).error_shapes
+            )
+    used = set()
+    for tool in (
+        "localserver_build_transfer.py",
+        "export_localserver_build.py",
+        "import_localserver_build.py",
+    ):
+        with open(os.path.join(TOOLS, tool), encoding="utf-8") as handle:
+            used.update(re.findall(r'"([A-Za-z]+Exception)"', handle.read()))
+    assert used >= {
+        "ImageAlreadyExistsException",
+        "LayerAlreadyExistsException",
+        "ResourceNotFoundException",
+    }
+    assert used <= modelled, sorted(used - modelled)
+
+
+def test_every_error_the_fakes_raise_is_an_error_of_that_operation(models, calls):
+    raised = {(call.service, call.operation, call.error) for call in calls if call.error}
+    assert raised, "the run met no error, so the refused import did not run"
+    for service, operation, code in sorted(raised):
+        call = next(
+            call for call in calls if (call.service, call.operation) == (service, operation)
+        )
+        modelled = {error.name for error in operation_model(models, call).error_shapes}
+        if service == "s3":
+            modelled |= S3_ERROR_CODES
+        assert code in modelled, f"{service}.{operation} does not raise {code}"
+
+
+def test_layer_parts_fit_the_blob_size_of_the_model(models):
+    """A part is at most 20,971,520 bytes in the API model. ECR names a
+    smaller part size when an upload starts, and the import uses that one."""
+    shape = models["ecr"].operation_model("UploadLayerPart").input_shape.members["layerPartBlob"]
+    assert shape.metadata.get("max", 0) >= 10 * 1024 * 1024
+    output = models["ecr"].operation_model("InitiateLayerUpload").output_shape
+    assert {"uploadId", "partSize"} <= set(output.members)
+
+
+def test_clients_are_created_for_the_region_given_and_make_no_call():
+    pytest.importorskip("boto3")
+    clients = transfer.make_clients("eu-west-3", pool_size=12)
+    services = [client.meta.service_model.service_name for client in clients]
+    assert services == ["sts", "ecr", "s3", "greengrassv2"]
+    for client in clients:
+        assert client.meta.region_name == "eu-west-3"
+        assert client.meta.config.retries["mode"] == "standard"
+        assert client.meta.config.max_pool_connections == 12
+    assert clients.ecr.meta.endpoint_url == "https://api.ecr.eu-west-3.amazonaws.com"
+    assert clients.greengrass.meta.endpoint_url == "https://greengrass.eu-west-3.amazonaws.com"
+
+
+@pytest.fixture
+def real_clients(monkeypatch):
+    """Clients of boto3 itself. Stubber answers before a request is signed or
+    sent; the placeholder credentials only keep botocore from looking for
+    real ones."""
+    pytest.importorskip("boto3")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    return transfer.make_clients(DESTINATION_REGION)
+
+
+def test_staged_copy_is_read_through_a_real_s3_client(real_clients):
+    from botocore.response import StreamingBody
+    from botocore.stub import Stubber
+
+    content = bytes(range(256)) * 9000  # more than two read chunks
+    owned = {"Bucket": STAGING, "ExpectedBucketOwner": DESTINATION}
+    staged = importer.StagedExport(real_clients.s3, STAGING, "builds/", DESTINATION)
+    with Stubber(real_clients.s3) as stub:
+        stub.add_response(
+            "get_object",
+            {
+                "Body": StreamingBody(io.BytesIO(content), len(content)),
+                "ContentLength": len(content),
+            },
+            {**owned, "Key": "builds/blob"},
+        )
+        stub.add_response(
+            "get_object",
+            {"Body": StreamingBody(io.BytesIO(content[16:32]), 16), "ContentLength": 16},
+            {**owned, "Key": "builds/blob", "Range": "bytes=16-31"},
+        )
+        stub.add_response(
+            "list_objects_v2",
+            {
+                "IsTruncated": True,
+                "NextContinuationToken": "more",
+                "Contents": [{"Key": "builds/recipe.json", "Size": 7}],
+            },
+            {**owned, "Prefix": "builds/"},
+        )
+        stub.add_response(
+            "list_objects_v2",
+            {"IsTruncated": False, "Contents": [{"Key": "builds/images/a/index.json", "Size": 9}]},
+            {**owned, "Prefix": "builds/", "ContinuationToken": "more"},
+        )
+        assert staged.size_and_sha256("blob") == (len(content), hashlib.sha256(content).hexdigest())
+        assert staged.read_range("blob", 16, 31) == content[16:32]
+        assert staged.sizes() == {"recipe.json": 7, "images/a/index.json": 9}
+        stub.assert_no_pending_responses()
+
+
+def test_missing_and_foreign_are_told_apart_from_the_errors_of_real_clients(real_clients):
+    from botocore.exceptions import ClientError
+    from botocore.stub import Stubber
+
+    arn = transfer.component_arn("aws", DESTINATION_REGION, DESTINATION, COMPONENT)
+    with Stubber(real_clients.s3) as s3:
+        s3.add_client_error("head_bucket", "404", "Not Found", http_status_code=404)
+        s3.add_client_error("head_bucket", "403", "Forbidden", http_status_code=403)
+        s3.add_response("head_bucket", {})
+        s3.add_client_error("head_object", "404", "Not Found", http_status_code=404)
+        s3.add_response("head_object", {"ContentLength": 3})
+        s3.add_client_error("head_object", "403", "Forbidden", http_status_code=403)
+        problems = [
+            importer._bucket_problem(real_clients.s3, STAGING, DESTINATION, "the staging bucket")
+            for _ in range(3)
+        ]
+        assert problems[0] == f"the staging bucket s3://{STAGING} does not exist"
+        assert "is not owned by account" in problems[1] and problems[2] is None
+        assert importer._object_exists(real_clients.s3, STAGING, "key", DESTINATION) is False
+        assert importer._object_exists(real_clients.s3, STAGING, "key", DESTINATION) is True
+        with pytest.raises(ClientError):
+            importer._object_exists(real_clients.s3, STAGING, "key", DESTINATION)
+    with Stubber(real_clients.ecr) as ecr:
+        ecr.add_client_error("describe_repositories", "RepositoryNotFoundException")
+        ecr.add_client_error("describe_images", "ImageNotFoundException")
+        ecr.add_client_error("describe_images", "RepositoryNotFoundException")
+        ecr.add_response(
+            "describe_images", {"imageDetails": [{"imageDigest": "sha256:" + "a" * 64}]}
+        )
+        ecr.add_client_error("describe_images", "AccessDeniedException")
+        assert importer._repository_uri(real_clients.ecr, "dda/flask-app") is None
+        assert importer._tag_digest(real_clients.ecr, "dda/flask-app", "tag") is None
+        assert importer._tag_digest(real_clients.ecr, "dda/flask-app", "tag") is None
+        assert (
+            importer._tag_digest(real_clients.ecr, "dda/flask-app", "tag") == "sha256:" + "a" * 64
+        )
+        with pytest.raises(ClientError):
+            importer._tag_digest(real_clients.ecr, "dda/flask-app", "tag")
+    with Stubber(real_clients.greengrass) as greengrass:
+        greengrass.add_client_error(
+            "list_component_versions", "ResourceNotFoundException", http_status_code=404
+        )
+        for version, token in (("1.0.61", {"nextToken": "more"}), ("1.0.60", {})):
+            greengrass.add_response(
+                "list_component_versions",
+                {
+                    "componentVersions": [
+                        {"componentName": COMPONENT, "componentVersion": version, "arn": arn}
+                    ],
+                    **token,
+                },
+            )
+        assert importer._component_versions(real_clients.greengrass, arn) == []
+        assert importer._component_versions(real_clients.greengrass, arn) == ["1.0.61", "1.0.60"]
+
+
+def test_error_of_botocore_is_reported_in_one_line():
+    from botocore.exceptions import ClientError, NoCredentialsError
+
+    denied = ClientError(
+        {"Error": {"Code": "AccessDeniedException", "Message": "not allowed"}}, "PutImage"
+    )
+    assert transfer.aws_error_code(denied) == "AccessDeniedException"
+    assert transfer.error_line(denied) == "AccessDeniedException: not allowed"
+    assert (
+        transfer.error_line(NoCredentialsError())
+        == "NoCredentialsError: Unable to locate credentials"
+    )
+    assert transfer.error_line(transfer.TransferError("stopped")) == "stopped"
+    assert transfer.error_line(ValueError("a defect")) is None
