@@ -18,9 +18,10 @@
 
 /**
  * The Clips section of a deployed workflow's page
- * (deployed-workflow-clip-playback Requirements 8 to 10): the clips that a
- * producer published for the workflow on this device, in a table, with one
- * player above it.
+ * (deployed-workflow-clip-playback Requirements 8 to 10 and 18.3): the clips
+ * that a producer published for the workflow on this device, in a table,
+ * with one player above it. While the device uploads clips, the table has a
+ * Cloud column with the state of each upload.
  *
  * - `ClipsPanel` only asks the device for the list, every 10 s, and renders
  *   nothing while it has none. Most workflows have no producer, and their
@@ -73,12 +74,15 @@ import {
   clipLabel,
   clipMatchesText,
   clipVersion,
+  clipsCarryUpload,
   facesIndicator,
   facesMark,
   filterClips,
   flaggedText,
   formatClipBytes,
   formatClipLength,
+  uploadIndicator,
+  uploadReasonText,
 } from "../clips";
 
 /** How often the list of clips is asked for again. */
@@ -160,6 +164,32 @@ function FacesIndicator({ clip }: { clip: WorkflowClip }): JSX.Element {
   const indicator = facesIndicator(facesMark(clip));
   return (
     <StatusIndicator type={indicator.type}>{indicator.text}</StatusIndicator>
+  );
+}
+
+/**
+ * Whether the device uploaded the clip, and why not when it recorded a
+ * reason (Requirement 18.3). `-` for a clip the device says nothing about.
+ * The state is one word and stays on one line, and the reason has a line
+ * of its own under it.
+ */
+function CloudIndicator({ clip }: { clip: WorkflowClip }): JSX.Element {
+  if (!clip.upload) {
+    return <>{ABSENT}</>;
+  }
+  const indicator = uploadIndicator(clip.upload);
+  const reason = uploadReasonText(clip.upload);
+  return (
+    <>
+      <StatusIndicator type={indicator.type} wrapText={false}>
+        {indicator.text}
+      </StatusIndicator>
+      {reason && (
+        <Box variant="small" color="text-body-secondary" display="block">
+          {reason}
+        </Box>
+      )}
+    </>
   );
 }
 
@@ -290,6 +320,11 @@ export function ClipPlayer({
           <Detail label="Size">{formatClipBytes(clip.file.bytes)}</Detail>
           <Detail label="Flagged">{flaggedText(clip)}</Detail>
           <Detail label="Producer">{producerText(clip)}</Detail>
+          {clip.upload && (
+            <Detail label="Cloud">
+              <CloudIndicator clip={clip} />
+            </Detail>
+          )}
           {(clip.attributes ?? []).map((attribute, index) => (
             <Detail key={`${index}-${attribute.label}`} label={attribute.label}>
               {attribute.value || ABSENT}
@@ -301,7 +336,7 @@ export function ClipPlayer({
   );
 }
 
-/** What the section says under its heading (Requirements 8.6 and 10.3). */
+/** What the section says under its heading (Requirements 8.6, 10.3, 18.3). */
 function sectionDescription(list: WorkflowClipList): string {
   const sentences = ["Clips published for this workflow on this device."];
   if (list.storage) {
@@ -325,6 +360,9 @@ function sectionDescription(list: WorkflowClipList): string {
   sentences.push(
     "Faces shows what a clip's producer recorded. The pictures of this workflow's runs are not blurred.",
   );
+  if (clipsCarryUpload(list.clips)) {
+    sentences.push("Cloud shows whether this device uploaded a clip.");
+  }
   return sentences.join(" ");
 }
 
@@ -391,6 +429,9 @@ function ClipsSection({
     faces !== null;
   const matching = filteredItemsCount ?? chosen.length;
   const kinds = clipKinds(clips);
+  // Only while the device says something about the upload of clips, which
+  // it does while the upload is configured on it.
+  const showCloud = clipsCarryUpload(clips);
   const kindOptions: SelectProps.Option[] = [
     ANY_KIND,
     ...(kind !== null && !kinds.includes(kind) ? [kind] : []),
@@ -435,6 +476,18 @@ function ClipsSection({
       // breaks inside a word when its column is narrower.
       minWidth: 120,
     },
+    // Beside Faces: the two marks that say how a clip of people is handled.
+    ...(showCloud
+      ? [
+          {
+            id: "cloud",
+            header: "Cloud",
+            cell: (clip: WorkflowClip): React.ReactNode => (
+              <CloudIndicator clip={clip} />
+            ),
+          },
+        ]
+      : []),
     {
       id: "version",
       header: "Version",
@@ -502,6 +555,9 @@ function ClipsSection({
           {...collectionProps}
           variant="embedded"
           wrapLines
+          // Ten columns are wider than a small window, and the table then
+          // scrolls sideways: the Download links stay in view.
+          stickyColumns={showCloud ? { last: 1 } : undefined}
           trackBy="clipId"
           selectionType="single"
           selectedItems={playing ? [playing] : []}

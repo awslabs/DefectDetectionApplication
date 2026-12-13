@@ -18,11 +18,14 @@
 
 /**
  * Pure presentational logic for the Clips section of a deployed workflow's
- * page (deployed-workflow-clip-playback Requirements 8.2, 8.4 and 10.1).
- * Free of React and the DOM, as `presentation.ts` and `detections.ts`
- * beside it.
+ * page (deployed-workflow-clip-playback Requirements 8.2, 8.4, 10.1 and
+ * 18.3). Free of React and the DOM, as `presentation.ts` and
+ * `detections.ts` beside it.
  */
-import type { WorkflowClip } from "api/WorkflowRegistrationAPI";
+import type {
+  WorkflowClip,
+  WorkflowClipUpload,
+} from "api/WorkflowRegistrationAPI";
 
 /** What a clip's record states about the face blur. */
 export type FacesMark = "blurred" | "not-blurred" | "not-stated";
@@ -170,4 +173,51 @@ export function clipMatchesText(clip: WorkflowClip, text: string): boolean {
   return [clip.title, clip.clipId, clip.kind, ...(clip.events?.labels ?? [])]
     .filter((value): value is string => typeof value === "string")
     .some((value) => value.toLowerCase().includes(wanted));
+}
+
+/**
+ * Whether the device says anything about the upload of these clips, which
+ * it does only while the upload is configured on it.
+ */
+export function clipsCarryUpload(clips: WorkflowClip[]): boolean {
+  return clips.some((clip) => Boolean(clip.upload));
+}
+
+/** Cloudscape status-indicator props for the state of a clip's upload. */
+export function uploadIndicator(upload: WorkflowClipUpload): {
+  type: "success" | "pending" | "error" | "stopped" | "info";
+  text: string;
+} {
+  switch (upload.state) {
+    case "uploaded":
+      return { type: "success", text: "Uploaded" };
+    case "pending":
+      return { type: "pending", text: "Pending" };
+    case "failed":
+      return { type: "error", text: "Failed" };
+    case "skipped":
+      return { type: "stopped", text: "Skipped" };
+    default:
+      // A state a newer device knows and this page does not.
+      return { type: "info", text: String(upload.state) };
+  }
+}
+
+/** The reasons the device itself gives, in words. */
+const UPLOAD_REASONS = new Map<string, string>([
+  ["too_old", "older than the upload window"],
+  ["face_blur", "not marked as blurred"],
+  ["kind", "its kind is not uploaded"],
+  ["too_large", "larger than the upload limit"],
+  ["sha256_mismatch", "the file differs from its record"],
+]);
+
+/**
+ * Why a clip is not uploaded, in words: the device's own reasons are
+ * spelt out, and any other reason, such as the storage service's error
+ * code, is shown as the device recorded it. Empty when there is none.
+ */
+export function uploadReasonText(upload: WorkflowClipUpload): string {
+  const reason = typeof upload.reason === "string" ? upload.reason : "";
+  return UPLOAD_REASONS.get(reason) ?? reason;
 }

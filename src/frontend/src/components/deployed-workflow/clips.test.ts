@@ -1,21 +1,28 @@
 /*
  * Tests for the pure helpers of the Clips section
- * (deployed-workflow-clip-playback Requirements 8.2, 8.4, 10.1 and 13.3):
- * the three faces marks, lengths and sizes at their edges, the label, the
- * version, the flagged text, the kinds and the two filters.
+ * (deployed-workflow-clip-playback Requirements 8.2, 8.4, 10.1, 13.3 and
+ * 18.3): the three faces marks, lengths and sizes at their edges, the
+ * label, the version, the flagged text, the kinds, the two filters and the
+ * state of a clip's upload.
  */
-import type { WorkflowClip } from "api/WorkflowRegistrationAPI";
+import type {
+  WorkflowClip,
+  WorkflowClipUpload,
+} from "api/WorkflowRegistrationAPI";
 import {
   clipKinds,
   clipLabel,
   clipMatchesText,
   clipVersion,
+  clipsCarryUpload,
   facesIndicator,
   facesMark,
   filterClips,
   flaggedText,
   formatClipBytes,
   formatClipLength,
+  uploadIndicator,
+  uploadReasonText,
 } from "./clips";
 
 function clip(overrides: Partial<WorkflowClip> = {}): WorkflowClip {
@@ -275,5 +282,87 @@ describe("clipMatchesText (Requirement 8.4)", () => {
     expect(clipMatchesText(found, "mp4")).toBe(false);
     expect(clipMatchesText(found, "abab")).toBe(false);
     expect(clipMatchesText(clip(), "source")).toBe(false);
+  });
+});
+
+describe("the state of a clip's upload (Requirement 18.3)", () => {
+  const upload = (
+    state: string,
+    reason?: string,
+    uploadedAt: number | null = null,
+  ): WorkflowClipUpload =>
+    ({ state, reason, uploadedAt }) as unknown as WorkflowClipUpload;
+
+  it("names each of the four states", () => {
+    expect(
+      uploadIndicator(upload("uploaded", undefined, 1797026790000)),
+    ).toEqual({ type: "success", text: "Uploaded" });
+    expect(uploadIndicator(upload("pending"))).toEqual({
+      type: "pending",
+      text: "Pending",
+    });
+    expect(uploadIndicator(upload("failed"))).toEqual({
+      type: "error",
+      text: "Failed",
+    });
+    expect(uploadIndicator(upload("skipped"))).toEqual({
+      type: "stopped",
+      text: "Skipped",
+    });
+  });
+
+  it("shows a state it does not know as the device sent it", () => {
+    expect(uploadIndicator(upload("archived"))).toEqual({
+      type: "info",
+      text: "archived",
+    });
+  });
+
+  it("spells out the device's own reasons", () => {
+    expect(uploadReasonText(upload("skipped", "too_old"))).toBe(
+      "older than the upload window",
+    );
+    expect(uploadReasonText(upload("skipped", "face_blur"))).toBe(
+      "not marked as blurred",
+    );
+    expect(uploadReasonText(upload("skipped", "kind"))).toBe(
+      "its kind is not uploaded",
+    );
+    expect(uploadReasonText(upload("skipped", "too_large"))).toBe(
+      "larger than the upload limit",
+    );
+    expect(uploadReasonText(upload("failed", "sha256_mismatch"))).toBe(
+      "the file differs from its record",
+    );
+  });
+
+  it("shows any other reason as the device recorded it", () => {
+    expect(
+      uploadReasonText(upload("pending", "AccessDenied (PutObject)")),
+    ).toBe("AccessDenied (PutObject)");
+    // Not a member of some prototype: a reason is looked up as a word.
+    expect(uploadReasonText(upload("failed", "constructor"))).toBe(
+      "constructor",
+    );
+    expect(uploadReasonText(upload("failed", "toString"))).toBe("toString");
+  });
+
+  it("has no reason text when the device gave none", () => {
+    expect(uploadReasonText(upload("uploaded"))).toBe("");
+    expect(
+      uploadReasonText({ state: "pending", uploadedAt: null, reason: "" }),
+    ).toBe("");
+    expect(uploadReasonText(upload("failed", 7 as unknown as string))).toBe("");
+  });
+
+  it("knows whether the device says anything about uploads", () => {
+    expect(clipsCarryUpload([])).toBe(false);
+    expect(clipsCarryUpload([clip(), clip({ clipId: "b" })])).toBe(false);
+    expect(
+      clipsCarryUpload([
+        clip(),
+        clip({ clipId: "b", upload: { state: "pending", uploadedAt: null } }),
+      ]),
+    ).toBe(true);
   });
 });

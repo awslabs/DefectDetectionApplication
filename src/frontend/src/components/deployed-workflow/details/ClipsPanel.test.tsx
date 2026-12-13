@@ -1,6 +1,6 @@
 /*
  * Unit tests for the Clips section of a deployed workflow's page
- * (deployed-workflow-clip-playback Requirements 8, 9, 10 and 13.3).
+ * (deployed-workflow-clip-playback Requirements 8, 9, 10, 13.3 and 18.3).
  *
  * The device API is mocked at the module boundary: `listRegistrationClips`
  * is a jest.fn(), and `registrationClipMediaUrl` stays the real function, so
@@ -547,6 +547,137 @@ describe("ClipsPanel: the list (Requirements 8.2 to 8.7, 10.2, 10.3)", () => {
     expect(section.queryByRole("img")).toBeNull();
     expect(section.queryByText("bold")).toBeNull();
     expect(section.queryByText("italic")).toBeNull();
+  });
+});
+
+describe("ClipsPanel: the Cloud column (Requirement 18.3)", () => {
+  const UPLOADED = clip("uploaded-clip", {
+    startTs: BASE_TS + 50000,
+    upload: { state: "uploaded", uploadedAt: BASE_TS + 60000 },
+  });
+  const WAITING = clip("waiting-clip", {
+    startTs: BASE_TS + 40000,
+    upload: { state: "pending", uploadedAt: null },
+  });
+  const RETRYING = clip("retrying-clip", {
+    startTs: BASE_TS + 30000,
+    upload: {
+      state: "pending",
+      reason: "AccessDenied (PutObject)",
+      uploadedAt: null,
+    },
+  });
+  const FAILED = clip("failed-clip", {
+    startTs: BASE_TS + 20000,
+    upload: { state: "failed", reason: "sha256_mismatch", uploadedAt: null },
+  });
+  const SKIPPED = clip("skipped-clip", {
+    startTs: BASE_TS + 10000,
+    faceBlur: false,
+    upload: { state: "skipped", reason: "face_blur", uploadedAt: null },
+  });
+
+  it("is not there while the device says nothing about uploads", async () => {
+    listMock.mockResolvedValue(clipList([FULL, PLAIN, UNBLURRED]));
+    renderPanel();
+    await screen.findByTestId("clips-section");
+    expect(headerTexts()).not.toContain("Cloud");
+    expect(heading()).not.toContain("Cloud");
+  });
+
+  it("shows the state of every clip, with the reason when there is one", async () => {
+    listMock.mockResolvedValue(
+      clipList([UPLOADED, WAITING, RETRYING, FAILED, SKIPPED]),
+    );
+    renderPanel();
+    await screen.findByTestId("clips-section");
+    expect(rows().map((row) => [row.Clip, row.Cloud])).toEqual([
+      ["uploaded-clip", "Uploaded"],
+      ["waiting-clip", "Pending"],
+      ["retrying-clip", "PendingAccessDenied (PutObject)"],
+      ["failed-clip", "Failedthe file differs from its record"],
+      ["skipped-clip", "Skippednot marked as blurred"],
+    ]);
+  });
+
+  it("stands beside Faces", async () => {
+    listMock.mockResolvedValue(clipList([UPLOADED]));
+    renderPanel();
+    await screen.findByTestId("clips-section");
+    expect(Object.keys(rows()[0])).toEqual([
+      "Clip to play",
+      "Started",
+      "Clip",
+      "Kind",
+      "Length",
+      "Flagged",
+      "Faces",
+      "Cloud",
+      "Version",
+      "Size",
+      "Actions",
+    ]);
+  });
+
+  it("shows - for a clip the device says nothing about", async () => {
+    listMock.mockResolvedValue(clipList([UPLOADED, PLAIN]));
+    renderPanel();
+    await screen.findByTestId("clips-section");
+    expect(rows().map((row) => row.Cloud)).toEqual(["Uploaded", "-"]);
+  });
+
+  it("says what the column means", async () => {
+    listMock.mockResolvedValue(clipList([UPLOADED]));
+    renderPanel();
+    await screen.findByTestId("clips-section");
+    expect(heading()).toContain(
+      "Cloud shows whether this device uploaded a clip.",
+    );
+  });
+
+  it("comes and goes with the device's answer, without a reload", async () => {
+    listMock.mockResolvedValue(clipList([PLAIN]));
+    renderPanel();
+    await screen.findByTestId("clips-section");
+    expect(headerTexts()).not.toContain("Cloud");
+    listMock.mockResolvedValue(
+      clipList([{ ...PLAIN, upload: { state: "pending", uploadedAt: null } }]),
+    );
+    await refresh();
+    expect(headerTexts()).toContain("Cloud");
+    expect(rows()[0].Cloud).toBe("Pending");
+    listMock.mockResolvedValue(clipList([PLAIN]));
+    await refresh();
+    expect(headerTexts()).not.toContain("Cloud");
+  });
+
+  it("is in the details of the clip that plays", async () => {
+    listMock.mockResolvedValue(clipList([SKIPPED, PLAIN]));
+    renderPanel();
+    await screen.findByTestId("clips-section");
+    choose("skipped-clip");
+    expect(playerText()).toContain("CloudSkippednot marked as blurred");
+    choose("plain-clip");
+    expect(playerText()).not.toContain("Cloud");
+  });
+
+  it("renders a reason as text", async () => {
+    const markup = clip("markup-clip", {
+      upload: {
+        state: "failed",
+        reason: '<img src=x onerror="alert(1)">',
+        uploadedAt: null,
+      },
+    });
+    listMock.mockResolvedValue(clipList([markup]));
+    renderPanel();
+    await screen.findByTestId("clips-section");
+    expect(rows()[0].Cloud).toBe('Failed<img src=x onerror="alert(1)">');
+    const section = within(screen.getByTestId("clips-section"));
+    expect(
+      section.getByText('<img src=x onerror="alert(1)">'),
+    ).toBeInTheDocument();
+    expect(section.queryByRole("img")).toBeNull();
   });
 });
 

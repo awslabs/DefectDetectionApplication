@@ -515,6 +515,18 @@ export interface WorkflowClipFile {
 }
 
 /**
+ * What the device's clip uploader says about a clip
+ * (docs/workflow-clips.md, "Uploading clips").
+ */
+export interface WorkflowClipUpload {
+  state: "pending" | "uploaded" | "failed" | "skipped";
+  /** Why the clip is not uploaded, when the device recorded a reason. */
+  reason?: string;
+  /** Epoch milliseconds at which the clip was uploaded, else null. */
+  uploadedAt: number | null;
+}
+
+/**
  * One clip published for a deployed workflow (schema `dda.clip.v1`, see
  * docs/workflow-clips.md). The device validates every field; a field the
  * clip's producer did not write is absent.
@@ -537,6 +549,8 @@ export interface WorkflowClip {
   producer?: { name?: string; version?: string };
   /** Epoch milliseconds at which the clip was published on the device. */
   publishedAt: number;
+  /** Present only while the upload of clips is configured on the device. */
+  upload?: WorkflowClipUpload;
 }
 
 /** The clips of a registration's workflow, newest first. */
