@@ -85,13 +85,13 @@ Tests that fail at the base. A task neither fixes nor hides them, and "passes" b
 
 ### Results on the branch
 
-On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch holds: `src/backend` `20f9f7d3`, `test/backend-test` `f598a2ed`, `src/frontend` `7e593d7b` (`git rev-parse HEAD:<path>`). Each output names the tree it ran on.
+On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch holds: `src/backend` `68c6f5ee`, `test/backend-test` `3114842d`, `src/frontend` `7e593d7b` (`git rev-parse HEAD:<path>`). Each output names the tree it ran on.
 
 | Check | Result |
 |---|---|
-| The seven new backend test files with `HYPOTHESIS_PROFILE=ci`, in an image with FastAPI 0.109.2 and Starlette 0.36.3 (Python 3.11.16) | 860 passed |
-| The same in the JetPack 6 image (Python 3.10.12, FastAPI 0.162.5, Starlette 1.7.0) | 860 passed |
-| `BACKEND_JP6_PYTEST test/backend-test/workflow_engine` | 4341 passed, 3 skipped: the base's 3481 and the 860 new tests |
+| The seven new backend test files with `HYPOTHESIS_PROFILE=ci`, in an image with FastAPI 0.109.2 and Starlette 0.36.3 (Python 3.11.16) | 875 passed |
+| The same in the JetPack 6 image (Python 3.10.12, FastAPI 0.162.5, Starlette 1.7.0) | 875 passed |
+| `BACKEND_JP6_PYTEST test/backend-test/workflow_engine` | 4356 passed, 3 skipped: the base's 3481 and the 875 new tests |
 | The real application in the JetPack 6 image: `test_workflows_api.py` and `test_authorize_request.py`, and a probe of the two routes | 56 passed, 1 failed, which is the base's failure above; the probe passes 24 of 24 checks |
 | The ten unit-test files of the build gate, in the JetPack 6 image | 139 passed |
 | The preservation suite in the build's form, in the JetPack 6 image | 174 passed, 13 skipped |
@@ -104,11 +104,13 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
 | `DEVICE_FRONTEND_BUILD` | compiles |
 | The protocol over HTTP, 50 clips of the first producer, under each framework generation (10.1) | 32 of 32 checks under each |
 | The same with the clip uploader on, against a stand-in for the cloud (16.5) | 36 of 36 checks under each |
-| The uploader with the S3 client of a backend image, without a network, in the JetPack 6, 5 and 7 images (16.5) | 38 of 38 checks in each |
+| The uploader with the S3 client of a backend image, without a network, in the JetPack 6, 5 and 7 images, over HTTPS and over HTTP (16.5) | 41 of 41 checks in each of the six runs |
+| What holds the bandwidth limit, and the pieces in which the client sends an object, in the same images over both transports (16.5) | 4 of 4 checks in each of the six runs of either |
+| The check with which the review measured the bandwidth limit, unchanged, in the JetPack 6 image (16.5) | none of its 9 backlogs above the limit |
 | The scripted browser (10.2 and 16.5) | Chromium 153, Firefox 155 and WebKit 26.6 on the JetPack 6 image's generation: 69 of 69 checks, and 75 of 75 with the uploader on. Chromium on FastAPI 0.109.2: 24 of 24 |
 | The cost guard (10.3) | 5 of 5 pass marks under each generation, and the same with the uploader configured and at rest |
 | The publisher rehearsal (10.4) | 33 of 33 checks, the three browsers on the helper's newest clip among them |
-| The specification against the branch, the identifier scan and the tracked-paths check (11.1) | 17 of 17 checks; no identifier, with the scan's control at 6 of 6, and no media or model file; every tracked path passes |
+| The specification against the branch, the identifier scan and the tracked-paths check (11.1) | 18 of 18 checks; no identifier, with the scan's control at 6 of 6, and no media or model file; every tracked path passes |
 
 **Not verified:** anything on a device, an upload to a real bucket, Safari, a browser on a phone, any variant other than JetPack 6, and CodeQL. The Notes say more.
 
@@ -219,8 +221,8 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
     - _Requirements: 1.2, 7.4, 11.2, 11.3_
 
 - [x] 5. Checkpoint: backend
-  - The seven new test files, the six of tasks 1 to 4 and `test_clip_uploader.py` of task 16.3, pass under FastAPI 0.109.2 and in the JetPack 6 image, with `HYPOTHESIS_PROFILE=ci`. Done: 860 passed in each.
-  - `BACKEND_JP6_PYTEST test/backend-test/workflow_engine` passes: the base's count plus the new tests, 3 skipped. Done: 4341 passed, 3 skipped.
+  - The seven new test files, the six of tasks 1 to 4 and `test_clip_uploader.py` of task 16.3, pass under FastAPI 0.109.2 and in the JetPack 6 image, with `HYPOTHESIS_PROFILE=ci`. Done: 875 passed in each.
+  - `BACKEND_JP6_PYTEST test/backend-test/workflow_engine` passes: the base's count plus the new tests, 3 skipped. Done: 4356 passed, 3 skipped.
   - In the JetPack 6 image, `test/backend-test/api-endpoints/test_workflows_api.py` and `test_authorize_request.py` pass, and the real application answers the two new routes. Done: 56 passed and the base's one failure; 24 of 24 probe checks, among them the token in the query with sign-in on.
   - The build gate's ten unit-test files, the preservation suite, `GUARD_SUITE`, `GATE_SUITES`, `test/backend-test/test_py310_compat.py` and the three catalog tests of `test/backend-test/mcp_edge` pass. Done: the numbers of "Results on the branch", each equal to the base's.
   - `git diff --stat origin/main -- src/backend/app.py src/docker-compose.yaml src/backend/requirements.txt station_install recipe*.yaml` and the same for every Dockerfile print nothing. Done, by the script of task 11.1.
@@ -284,7 +286,7 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
     - _Requirements: 8.1, 9.1, 9.4, 9.6, 10.2, 13.4_
   - [x] 10.3 Cost guard
     - One, four and sixteen readers of a 30 MB clip against the stand-in: the event loop's delay, the health route's p95, a stand-in thread's rate, a client that stops reading. A guard against a regression, not a pass mark.
-    - Done: 5 of 5 pass marks under each generation. One reader gets 166 MB/s under FastAPI 0.109.2 and 131 MB/s in the JetPack 6 image, with the stand-in thread at 0.97 and 0.96 of its idle rate. With sixteen readers it is at 0.84 and 0.86. A client that stops reading makes the backend read 9.7 MB of the 30.2 MB clip, and after 40 abandoned reads the process holds as many open files as before.
+    - Done: 5 of 5 pass marks under each generation. One reader gets 163 MB/s under FastAPI 0.109.2 and 126 MB/s in the JetPack 6 image, with the stand-in thread at 0.96 and 0.95 of its idle rate. With sixteen readers it is at 0.84 and 0.86. A client that stops reading makes the backend read 9.7 MB of the 30.2 MB clip, and after 40 abandoned reads the process holds as many open files as before.
     - _Requirements: 4.9, 11.1_
   - [x] 10.4 Publisher rehearsal
     - The first producer publishes into a clip root that LocalServer's own code created, as a user that is not root and has the group. The list holds every clip it wrote, and each clip read over HTTP has the bytes the producer wrote. Owner and mode are then reset as the component's start script resets them, and the producer publishes again.
@@ -296,7 +298,7 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
     - A script compares the specification with what was built: the files of design 14, new, changed and not changed, against `git diff --name-status origin/main...HEAD`; the names of the design's signature blocks against the code; every acceptance criterion against a ticked task, apart from the two that only a device can show (11.5 and 12.6); every test file of design 12, and a tagged test for each of the eight properties; that the uploader imports the cloud client only where it uploads, and that Part A's modules do not import the uploader.
     - A script scans the branch's added lines, file names and commit messages: no footage, clip or model file, and no device name, account id, address, bucket name or user name of a lab.
     - `python3 .github/scripts/check_windows_paths.py` passes.
-    - Done: the specification check passes 17 of 17. The scan finds no identifier in the lines, the file names and the commit messages that the branch adds, its control finds 6 of 6 made-up identifiers, no added file is of a media or model type, and the largest added file is the design, about 120 KB. The tracked-paths check passes.
+    - Done: the specification check passes 18 of 18. The scan finds no identifier in the lines, the file names and the commit messages that the branch adds, its control finds 6 of 6 made-up identifiers, no added file is of a media or model type, and the largest added file is the design, about 130 KB. The tracked-paths check passes.
     - _Requirements: 12.2, 12.4, 12.5, 13.5_
   - [ ] 11.2 The change is reviewed, and the review's verdict goes to the owner with the request for the go-ahead.
     - _Requirements: 12.6_
@@ -334,7 +336,7 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
   - [x] 16.1 `src/backend/workflow_engine/clips/uploader.py` (design 6)
     - `parse_upload_section` and `UploadConfig`: the `upload` object of `workflowClips`. Off without a word while the section is absent or `enabled` is false. Off with one WARNING per distinct problem, which names the key, for anything that is not valid, a key the section does not know included.
     - `ClipUploadReconciler`, a second listener of the configuration poller: it starts, replaces or stops the one `ClipUploader` without a restart, and nothing is uploaded without the device's thing name.
-    - `ClipUploader`, one daemon thread: the newest selected clip first, one object at a time; the SHA-256 of the media before it is sent; the media in parts of 8 MiB by the managed transfer without threads, then the record with `deviceId` and `uploadedAt`; three tries of an object and a round every 15 minutes; a summary line every 10 minutes.
+    - `ClipUploader`, one daemon thread: the newest selected clip first, one object at a time; the SHA-256 of the media before it is sent; the media in parts of 8 MiB by the managed transfer without threads, then the record with `deviceId` and `uploadedAt`; three tries of an object and a round every 15 minutes; with `maxBytesPerSecond`, a wait after each clip until its bytes are within the limit, counted with the nine tenths of the limit that the transfer is given; a summary line every 10 minutes.
     - The expected bucket owner on every request, the transfer's own abort included. The stored reason of a failure is S3's error code with the operation, never the message.
     - `boto3` is imported by the two default factories, so at the first upload.
     - _Requirements: 15.1, 15.2, 16.1, 16.2, 16.3, 16.4, 17.1, 17.2, 17.3, 17.4, 17.6, 17.7, 19.1, 19.2, 19.3_
@@ -345,21 +347,22 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
     - The device web UI: `WorkflowClipUpload`, the helpers `clipsCarryUpload`, `uploadIndicator` and `uploadReasonText`, the Cloud column beside Faces with the reason under the state, the state among the player's details, a sentence in the description, and a sticky Actions column while the Cloud column shows.
     - _Requirements: 15.3, 17.5, 18.1, 18.2, 18.3_
   - [x] 16.3 Tests with a stand-in for S3
-    - `test/backend-test/workflow_engine/test_clip_uploader.py`: the section, key by key; the selection; the keys; the worker with a clock of its own: media then record, newest first, one object at a time, parts of at most 8 MiB, no descriptor left open; what is not uploaded; three tries with their waits and the later rounds; every state of an upload state; the reasons; the two default factories against modules that stand in for `boto3`; stopping; the summary; the reconciler with real threads; and, in a process of its own, that nothing is started, sent, written or imported while the section is absent, off or not valid.
+    - `test/backend-test/workflow_engine/test_clip_uploader.py`: the section, key by key; the selection; the keys; the worker with a clock of its own: media then record, newest first, one object at a time, parts of at most 8 MiB, no descriptor left open; the wait between clips under a limit; what is not uploaded; three tries with their waits and the later rounds; every state of an upload state; the reasons; the two default factories against modules that stand in for `boto3`; stopping; the summary; the reconciler with real threads; and, in a process of its own, that nothing is started, sent, written or imported while the section is absent, off or not valid.
     - **Feature: deployed-workflow-clip-playback, Property 8: Upload keys stay under the device's prefix**
     - **Validates: Requirements 16.1, 19.2**
     - Additions to `test_clip_store.py`, `test_clip_retention.py`, `test_clip_routes.py` and `test_clip_engine_wiring.py`, and to `clips.test.ts` and `details/ClipsPanel.test.tsx`.
-    - Done: 186 tests in `test_clip_uploader.py`. The counts of the other files are under tasks 1 to 7, and the runs under tasks 5 and 8.
+    - Done: 201 tests in `test_clip_uploader.py`. The counts of the other files are under tasks 1 to 7, and the runs under tasks 5 and 8.
     - _Requirements: 13.6, 15.1, 15.2, 15.3, 16.1, 16.2, 16.3, 16.4, 17.1, 17.2, 17.3, 17.5, 17.6, 17.7, 18.1, 18.2, 18.3, 19.1, 19.2, 19.3_
   - [x] 16.4 Documentation
     - `docs/workflow-clips.md`, section "Uploading clips": that an upload puts footage of people into the cloud, with its controls; how to turn it on, key by key; the two objects of a clip and their keys; the upload state; what the upload needs from the account. Section 22.7 of the user guide: the Cloud column.
     - _Requirements: 19.4, 19.5_
   - [x] 16.5 Integration on a development machine
     - The protocol of 10.1 with the uploader switched on in the stand-in device API, against a stand-in for the cloud that refuses one clip: every check of Part A again, and the list carries each clip's `upload` and names no bucket and no key. Done: 36 of 36 checks under each framework generation.
-    - The shipped uploader, with its own client factory and transfer settings, inside a backend image without a network, against a stand-in for S3 over HTTP on the loopback address, in the JetPack 6, 5 and 7 backend images. Done: 38 of 38 checks in each. 51 clips of the first producer, 332 MB, arrived with the SHA-256 of their records, 7 of them in parts of at most 8 MiB; every request was signed and carried the expected owner; at most one request was in flight; an upload of 96 MiB held 10.6 to 10.7 MiB; under a limit of 4 MiB/s the uploads ran at 3.55 to 3.80 MiB/s; switched off in flight, the worker ended after 4.3 s and the upload in parts was aborted; a refused upload left `pending` with S3's code.
+    - The shipped uploader, with its own client factory and transfer settings, inside a backend image without a network, against a stand-in for S3 on the loopback address, over HTTPS as a device speaks to S3 and over HTTP, in the JetPack 6, 5 and 7 backend images. Done: 41 of 41 checks in each image over each transport. 51 clips of the first producer, 332 MB, arrived with the SHA-256 of their records, 7 of them in parts of at most 8 MiB; every request was signed and carried the expected owner; at most one request was in flight; an upload of 96 MiB held 10.6 to 11.2 MiB; switched off in flight, the worker ended after 3.9 to 4.3 s and the upload in parts was aborted; a refused upload left `pending` with S3's code.
+    - The bandwidth limit (17.4), in that check and in a check of its own, in the same images over both transports. Done: under 4 MiB/s, from a first-stage clip's first byte until the next clip began, 3.45 to 3.60 MiB/s. In backlogs of files of 200 KiB, 430 KiB, 1 MiB and 2 MiB under 1 MiB/s and under 65,536 B/s, from a clip to the next at most 0.8999 of the limit in each of 96 backlogs, and 0.875 to 0.900 of it over a backlog. The same backlogs at the head of revision 3, before the worker's wait between clips: up to 1451 times the limit over HTTPS and 506 times over HTTP. The bytes of an object leave in pieces, 1 MiB over HTTPS, and an object of less than 1.25 MiB in one go: 4 of 4 checks in each of the six runs. A request of 1 MiB that the client repeated by itself stayed within the limit, and one of 200 KiB arrived 124 to 174 KiB beyond it. The check with which the review measured the limit, unchanged: none of its 9 backlogs above it.
     - The same check beside a thread that stands in for the engine's Python work: while 433 MB were uploaded without a limit, at 66 to 83 MB/s, that thread kept 0.81 to 0.89 of its rate at rest. A guard, not a pass mark.
     - The scripted browser of 10.2 with the uploader on: the Cloud column beside Faces, each clip's state and reason as the list gives them, no state word broken, the Download links in view. Done: 75 of 75 checks in Chromium, Firefox and WebKit.
-    - The cost guard of 10.3 with the uploader configured and at rest. Done: 5 of 5 pass marks under each generation, with the figures of 10.3 within a few percent: one reader 165 and 132 MB/s, the stand-in thread at 0.97 and 0.96.
+    - The cost guard of 10.3 with the uploader configured and at rest. Done: 5 of 5 pass marks under each generation, with the figures of 10.3 within a few percent: one reader 158 and 126 MB/s, the stand-in thread at 0.96 and 0.96.
     - _Requirements: 15.1, 15.2, 15.3, 16.1, 16.2, 16.4, 17.1, 17.4, 17.6, 18.2, 18.3, 19.3_
   - [ ] 16.6 USER ACTION, after task 13: on a device, the upload switched on by a configuration revision for a bounded test, the objects read back with their hashes, and the section reset.
     - This also shows what no test on a development machine can: the device's credentials from the token exchange, the role's grant, the bucket's region and the uplink.
@@ -380,5 +383,6 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
 - A deployed workflow with a stream camera holds its stream session while it is registered, paused or not (`src/backend/workflow_engine/stream_leases.py`). Playback does not need the stream. Whether a device is left with such a workflow registered, and its stream stopped, is part of the end state of task 15.
 - The token path of the media route is covered by task 4.4 on a development machine, and by the probe of the real application in task 5. On a device it is checked only if sign-in is switched on for the check.
 - **The upload is off on every device until its configuration turns it on.** A build from this branch uploads nothing by itself. Three of its rules are decisions the owner may want different (design 15): a key the section does not know switches the upload off, `requireFaceBlur` is off by default, and only clips of the last 24 hours are uploaded by default.
+- `maxBytesPerSecond` bounds an average, from one clip to the next, and the uploader aims at nine tenths of it. The traffic is not smoothed: an object leaves in pieces of about 1 MiB, each at the speed of the line (requirement 17.4, design 6).
 - No clip was uploaded to a real bucket. Every test and every check of task 16 uses a stand-in for S3. The device's credentials, the role's grant, the bucket's region and the uplink are shown by task 16.6 only.
 - Not verified by this plan: Safari and a browser on a phone; any variant other than JetPack 6 (Q4), apart from the uploader's S3 client, which was run in the JetPack 5 and 7 backend images; CodeQL on the branch, which runs at the pull request.
