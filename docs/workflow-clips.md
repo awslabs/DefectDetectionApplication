@@ -4,7 +4,7 @@ A process on a device can turn a deployed workflow's runs into video clips, for
 example a clip per pass of a part with the detections drawn in. LocalServer
 does not make such clips. It gives them one place on the device, lists them,
 plays them in the device web interface, and keeps that place within a size you
-can set.
+can set. When you turn it on, it also uploads them to an S3 bucket.
 
 This page is for the author of a clip producer and for whoever operates the
 device. What a user sees is described in the user guide,
@@ -17,8 +17,10 @@ device. What a user sees is described in the user guide,
   deployed workflow's page, and a housekeeping pass that bounds the folder.
 - **It is not** a recorder. Nothing in LocalServer writes a clip, converts
   one, looks at its picture or blurs anything in it.
-- **Clips stay on the device.** LocalServer uploads no clip, and the Portal
-  does not list or play them.
+- **Clips stay on the device until you turn the upload on.** The upload is
+  off by default, and a device sends no clip anywhere while it is off
+  ([Uploading clips](#uploading-clips)). The Portal does not list or play
+  clips yet.
 - **Clips belong to the workflow, not to one version of it.** Every deployed
   version of a workflow lists the same clips, and they stay when a version is
   replaced or the workflow is removed. Only the housekeeping removes them.
@@ -30,6 +32,7 @@ device. What a user sees is described in the user guide,
     <workflow id>/              one folder per workflow, created by the publisher
         <clip id>.mp4           the media file
         <clip id>.json          the record, at most 8,192 bytes
+        <clip id>.upload.json   the upload state, written by LocalServer when it uploads clips
         .<anything>             a file being written: never listed, never served
 ```
 
@@ -65,6 +68,8 @@ Rules for a publisher:
 
 - **Never change a file after its rename.** To replace a clip, publish it under
   a new clip id.
+- **Leave `<clip id>.upload.json` to LocalServer.** It records whether the
+  clip was uploaded, counts as a part of the clip and is removed with it.
 - **Publish copies, not links.** A symbolic link is never followed, and a file
   with a second hard link is not listed or served. Keep no hard link to a
   published file.
@@ -169,7 +174,8 @@ A housekeeping pass runs every 60 seconds.
 
 - **Clips over the bound.** While everything under `/aws_dda/clips` occupies
   more than the bound, the pass removes published clips, the one with the
-  lowest `startTs` first, over all workflows.
+  lowest `startTs` first, over all workflows. A clip's upload state goes with
+  it. A clip that is removed before it was uploaded is not uploaded.
 - **Clips over 2,000 in one folder.** The oldest go until 2,000 remain.
 - **Anything that is not part of a published clip,** once neither its content
   nor its directory entry has changed for 15 minutes: a file left by a
@@ -203,11 +209,129 @@ deployment revision that merges the value, and remove it with a reset:
   value switches the bound off.
 - The Clips section states the bound in force and the bytes in use.
 
+## Uploading clips
+
+LocalServer can copy published clips to an S3 bucket, so that they can be
+listed and played away from the device. **The upload is off until you
+configure it,** and a device that has not turned it on starts nothing for it
+and sends nothing.
+
+> **An upload puts footage of people into the cloud.** Whoever can read the
+> bucket can watch the clips. Turn the upload on only for a bucket you chose,
+> and use the controls below: the switch itself, `kinds`, `requireFaceBlur`,
+> and the bucket's expiry rule. `requireFaceBlur` relies on the mark that the
+> clip's producer recorded. LocalServer does not look at the picture.
+
+### Turning it on
+
+The upload is the `upload` object of `workflowClips` in the LocalServer
+component's configuration. Set it with a configuration-only Greengrass
+deployment revision that merges it, as for the bound:
+
+```json
+{"workflowClips": {"upload": {
+  "enabled": true,
+  "bucket": "<bucket name>",
+  "prefix": "dda-telemetry/clips/<use case id>/",
+  "requireFaceBlur": true
+}}}
+```
+
+| Key | Required | Value | Default |
+|---|---|---|---|
+| `enabled` | yes | `true` to upload, `false` to stop | off |
+| `bucket` | yes | the bucket's name | none |
+| `prefix` | yes | a key prefix of at most 256 bytes that ends in `/` | none |
+| `bucketOwner` | no | the twelve digits of the account that owns the bucket. Every request then fails unless that account owns it. | none. A bucket named `dda-inference-results-<account id>` is always expected to belong to the account in its name. |
+| `kinds` | no | 1 to 16 kind labels: only clips whose record has one of these kinds are uploaded | every kind |
+| `requireFaceBlur` | no | `true`: only clips whose record has `faceBlur: true` are uploaded | `false` |
+| `maxAgeHours` | no | a whole number from 1 to 720: only clips that began at most this long ago are uploaded | 24 |
+| `maxClipBytes` | no | a whole number from 1,048,576 to 2,147,483,648: a larger clip is not uploaded | 268,435,456 |
+| `maxBytesPerSecond` | no | a whole number of at least 65,536: the upload stays within it | no limit |
+
+- LocalServer reads the configuration every 5 seconds and follows a change
+  without a restart. Switched off, it starts no further object, and an upload
+  in flight ends at its next part of 8 MiB. Remove the section with a reset,
+  or set `enabled` to `false`.
+- **Anything that is not valid switches the upload off,** with one warning in
+  the LocalServer log that names the key: a missing `bucket` or `prefix`, a
+  value outside its limits, and also a key the table does not name. A misspelt
+  `requireFaceBlur` therefore uploads nothing.
+- The device needs its thing name, which Greengrass gives the component.
+
+### What is uploaded, and where to
+
+For each clip it selects, LocalServer puts two objects:
+
+```
+<prefix><thing name>/<workflow id>/<yyyy-mm-dd>/<clip id>.mp4
+<prefix><thing name>/<workflow id>/<yyyy-mm-dd>/<clip id>.json
+```
+
+- `<yyyy-mm-dd>` is the UTC date of the clip's `startTs`. With the prefix
+  `dda-telemetry/clips/<use case id>/` this is the Portal's layout for clips.
+- The media goes first, with the content type `video/mp4` and its SHA-256 as
+  the object metadata `sha256`. The `.json` object is the clip's validated
+  record with `deviceId`, the thing name, and `uploadedAt` added.
+- **Selection.** Published clips that have not been uploaded, that began at
+  most `maxAgeHours` ago, whose kind is in `kinds` when that is given, and
+  whose `faceBlur` is `true` when `requireFaceBlur` is set. The newest goes
+  first, one object at a time.
+- **Before a clip is sent** LocalServer computes the SHA-256 of its media
+  file. A file that does not have the hash of its record is not uploaded.
+- The media is sent in parts of 8 MiB, one at a time.
+
+### What the device records
+
+LocalServer writes the outcome beside the clip, as `<clip id>.upload.json`,
+and the list route and the **Cloud** column of the Clips section show it:
+
+| State | Meaning |
+|---|---|
+| `pending` | The clip waits for its upload. With a reason: the last attempt failed, and the clip is tried again. |
+| `uploaded` | Both objects are in the bucket. `uploadedAt` says since when. |
+| `failed` | The clip is not uploaded and is not tried again: its file does not have the hash of its record (`sha256_mismatch`), or its uploads kept failing until the configuration no longer selected it. |
+| `skipped` | The configuration does not upload this clip: `kind`, `face_blur`, `too_old` or `too_large`. |
+
+- **A failure is tried again.** Each object is tried three times, with waits
+  of 5, 30 and 120 seconds. A clip that still fails is tried again every 15
+  minutes for as long as the configuration selects it.
+- **The reason of a failure** is S3's error code with the operation, such as
+  `AccessDenied (PutObject)`, or the kind of error. The full text of an error
+  is in the LocalServer log. Neither the list nor the upload state names the
+  bucket or a key.
+- While the upload is on, LocalServer logs one line every 10 minutes with the
+  clips uploaded, failed, skipped and pending and the bytes sent.
+- A clip that was uploaded is not uploaded again, also after the section
+  changes. A clip that was skipped is not settled: a later configuration can
+  still select it.
+
+### What the upload needs from the account
+
+LocalServer changes nothing in the account. Before you turn the upload on,
+make sure of these:
+
+- **The device's role may put objects under the prefix.** The upload uses the
+  credentials the LocalServer component already gets through the Greengrass
+  token exchange, so the token exchange role needs `s3:PutObject` on
+  `<bucket>/<prefix>*`, and `s3:AbortMultipartUpload` on the same keys so that
+  an upload that is cut short leaves no parts. The upload stores no
+  credential.
+- **The bucket expires what is uploaded.** Add a lifecycle rule that expires
+  objects under the prefix after the time you want to keep footage, and one
+  that removes incomplete multipart uploads. LocalServer never deletes an
+  uploaded object: removing a clip from the device leaves its copy in the
+  bucket until the rule removes it.
+- **The bucket's owner.** Set `bucketOwner` when the bucket's name is one that
+  somebody else could have created first.
+- Every device of an account that shares the role can write under the prefix
+  of every other. Use a separate account where that matters.
+
 ## The two routes
 
 | Route | Answer |
 |---|---|
-| `GET /workflows/registrations/<registration id>/clips` | `{workflowId, total, clips, skipped, storage}`. `clips` holds the published clips of the registration's workflow, newest first: each record without `schema` and `workflowId`, plus `publishedAt`, the modification time of the record in epoch milliseconds. `limit` (default and maximum 2,000) returns the newest. `storage` is `{limitBytes, usedBytes}`; `usedBytes` is `null` before the first housekeeping pass. 404 for an unknown registration. |
+| `GET /workflows/registrations/<registration id>/clips` | `{workflowId, total, clips, skipped, storage}`. `clips` holds the published clips of the registration's workflow, newest first: each record without `schema` and `workflowId`, plus `publishedAt`, the modification time of the record in epoch milliseconds. While the upload is configured, each entry also has `upload`: `state` (`pending`, `uploaded`, `failed` or `skipped`), `uploadedAt` (epoch milliseconds or `null`) and a `reason` when there is one. `limit` (default and maximum 2,000) returns the newest. `storage` is `{limitBytes, usedBytes}`; `usedBytes` is `null` before the first housekeeping pass. 404 for an unknown registration. |
 | `GET /workflows/registrations/<registration id>/clips/<clip id>/media` | The media file as `video/mp4`, with byte ranges: 200 for the whole file, 206 for one range (`Range: bytes=<first>-<last>`, `bytes=<first>-` or `bytes=-<length>`), 416 for a range outside the file. `download=true` answers `Content-Disposition: attachment`. 404 `Clip not found` when the registration is unknown, the clip id is not a clip id, or the clip is not published. 503 with `Retry-After: 2` while 16 clips are being sent. |
 
 The list route takes the credential as every other route of the device API
@@ -227,4 +351,5 @@ token sign-in of the station to restrict both.
 Each listed clip is marked **Blurred**, **Not blurred** or **Not stated**,
 from `faceBlur` in its record. The mark is what the clip's producer recorded.
 LocalServer passes it through and does not look at the picture. The pictures
-of the workflow's runs are not blurred, whatever a clip's mark says.
+of the workflow's runs are not blurred, whatever a clip's mark says. The
+upload's `requireFaceBlur` uses the same mark.
