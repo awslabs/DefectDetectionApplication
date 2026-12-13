@@ -1,6 +1,6 @@
 # Run the LocalServer build gate's test suites that need no built image, the
-# station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites
-# and the amd64Nvidia lifecycle parity test.
+# station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites,
+# the amd64Nvidia lifecycle parity test and the build script suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -8,13 +8,14 @@
 # whose sha256 the IAM preservation baseline pins, and every check passed. This
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
 # interpreter on every target but JP6), then the station setup suites, the
-# llama.cpp runtime suites, the vLLM HF cache suites and the amd64Nvidia
-# lifecycle parity test.
+# llama.cpp runtime suites, the vLLM HF cache suites, the amd64Nvidia
+# lifecycle parity test and the build script suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
-# test_bug_condition_exploration.py and the two preservation files ignored
-# below. To run a step locally, run its command from the repository root.
+# security/test_bug_condition_exploration.py and the two preservation files
+# ignored below. To run a step locally, run its command from the repository
+# root.
 #
 # If a test fails because a pinned file's sha256 changed and the change is
 # intended, update the hash as "How to fix (intended change)" in
@@ -22,6 +23,10 @@
 # golden in test/backend-test/csi_nvargus_optional/goldens/ and the code
 # baseline golden in test/backend-test/vllm_hf_cache/goldens/, although their
 # assertion messages say no backend file, or no code or recipe, may change.
+# They also apply to the four script baselines in
+# test/backend-test/build_save_pkgs/baselines/. The test that reads them names
+# the baseline file in its message, not the script, and calls the baseline
+# frozen. It stops at the first baseline that differs, so check all four.
 # Steps that select a directory also run new test files added to it: such a
 # file must pass without the image, or be excluded with --ignore.
 name: Build gate suites
@@ -175,3 +180,18 @@ jobs:
         run: |
           python -m pytest --noconftest -p no:cacheprovider -v \
             test/backend-test/deploy_reliability/test_amd64_nvidia_lifecycle_parity.py
+
+      # The tests in test/backend-test/build_save_pkgs, by directory:
+      # build-custom.sh's image save block, the sha256 of
+      # scripts/portal-build-agent.sh, publish-ecr-only.sh,
+      # com.dda.InferenceUploader/build-and-publish.sh and
+      # src/edgemlsdk/build.sh, and the onnxruntime wheel manifest with its
+      # reader and the two scripts that use it. A change to build-custom.sh
+      # outside the image save block also goes into
+      # baselines/build_custom_save_masked.txt, the script's text without that
+      # block. A baseline file that is absent is written, not reported.
+      - name: Build script suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -v \
+            test/backend-test/build_save_pkgs
