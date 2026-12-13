@@ -41,7 +41,13 @@ id and a file's name is built from a validated clip id.
 :meth:`ClipStore.view` is what the list route and the retention pass
 share, and :meth:`ClipStore.open_media` is what the media route uses.
 Both apply the same record validation and the same media checks, so what
-is listed is what is served. Standard library only.
+is listed is what is served.
+
+The clip uploader records the outcome of a clip's upload in a third file
+beside the clip, ``<clip id>.upload.json`` (schema
+``dda.clip.upload.v1``). It is part of its clip: its bytes count with the
+clip and it is removed with it. :meth:`ClipStore.write_upload_state` is
+the one function that writes under the clip root. Standard library only.
 """
 import errno
 import json
@@ -63,6 +69,17 @@ MEDIA_SUFFIX, RECORD_SUFFIX = ".mp4", ".json"
 MAX_RECORD_BYTES = 8192
 MAX_CLIPS_PER_WORKFLOW = 2000
 
+#: The upload state of a clip, written by the clip uploader beside the
+#: clip (Requirement 18.1).
+STATE_SCHEMA = "dda.clip.upload.v1"
+STATE_SUFFIX = ".upload.json"
+MAX_STATE_BYTES = 1024
+UPLOAD_PENDING, UPLOAD_UPLOADED = "pending", "uploaded"
+UPLOAD_FAILED, UPLOAD_SKIPPED = "failed", "skipped"
+UPLOAD_STATES = (UPLOAD_PENDING, UPLOAD_UPLOADED, UPLOAD_FAILED, UPLOAD_SKIPPED)
+MAX_UPLOAD_REASON_CHARS = 200
+MAX_UPLOAD_ATTEMPTS = 1_000_000
+
 #: ``endTs`` has at most 13 digits, the width of the Portal's clip index
 #: key. It also keeps every time a browser's ``Date`` can represent.
 MAX_TIMESTAMP_MS = 9_999_999_999_999
@@ -79,6 +96,8 @@ FOLDER_WARNING_INTERVAL_S = 60.0
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_CREATE_FLAGS = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC)
 
 # Matched with ``fullmatch``: ``$`` also matches before a final newline.
 _CLIP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -92,6 +111,12 @@ def is_clip_id(value: Any) -> bool:
     """Whether ``value`` is a clip id: one file-name stem and one URL path
     segment, ``[A-Za-z0-9][A-Za-z0-9_-]{0,127}`` in full."""
     return isinstance(value, str) and _CLIP_ID.fullmatch(value) is not None
+
+
+def is_kind(value: Any) -> bool:
+    """Whether ``value`` is a kind label, ``[a-z0-9][a-z0-9-]{0,31}`` in
+    full."""
+    return isinstance(value, str) and _KIND.fullmatch(value) is not None
 
 
 def is_folder_name(value: Any) -> bool:
@@ -250,7 +275,7 @@ def _record_fields(document: dict, workflow_id: str, clip_id: str) -> dict:
         record["registrationId"] = registration_id
     if "kind" in document:
         kind = document["kind"]
-        if not isinstance(kind, str) or _KIND.fullmatch(kind) is None:
+        if not is_kind(kind):
             raise _Invalid("kind")
         record["kind"] = kind
     if "title" in document:
@@ -306,10 +331,72 @@ def parse_record(
         return None, invalid.reason
 
 
+def upload_state(
+    state: str, updated_at_ms: int, reason: Optional[str] = None,
+    attempts: int = 0, uploaded_at_ms: Optional[int] = None,
+) -> dict:
+    """An upload state document (schema ``dda.clip.upload.v1``): the
+    outcome of a clip's upload as the clip uploader records it."""
+    document: Dict[str, Any] = {
+        "schema": STATE_SCHEMA,
+        "state": state,
+        "attempts": attempts,
+        "uploadedAt": uploaded_at_ms,
+        "updatedAt": updated_at_ms,
+    }
+    if reason is not None:
+        document["reason"] = reason
+    return document
+
+
+def parse_upload_state(raw: bytes) -> Optional[dict]:
+    """The upload state ``raw`` reduced to its fields, or ``None`` when
+    it is not one. Never raises.
+
+    The fields: ``state``, one of :data:`UPLOAD_STATES`; ``reason``, a
+    string of 1 to 200 characters, when there is one; ``attempts``, the
+    upload attempts made so far; ``uploadedAt``, epoch milliseconds, or
+    ``None`` unless the state is ``uploaded``; ``updatedAt``, epoch
+    milliseconds at which the state was written. A publisher of the
+    folder's group can write such a file too, so its content is input
+    like a record's: typed, bounded, and never part of a path."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) > MAX_STATE_BYTES:
+        return None
+    try:
+        document = json.loads(
+            bytes(raw).decode("utf-8"), parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
+        return None  # UnicodeDecodeError is a ValueError
+    if not isinstance(document, dict) or document.get("schema") != STATE_SCHEMA:
+        return None
+    state = document.get("state")
+    if not isinstance(state, str) or state not in UPLOAD_STATES:
+        return None
+    try:
+        fields: Dict[str, Any] = {"schema": STATE_SCHEMA, "state": state}
+        if document.get("reason") is not None:
+            fields["reason"] = _text(
+                document["reason"], "reason", 1, MAX_UPLOAD_REASON_CHARS)
+        fields["attempts"] = _whole_in(
+            document.get("attempts", 0), "attempts", 0, MAX_UPLOAD_ATTEMPTS)
+        uploaded_at = document.get("uploadedAt")
+        fields["uploadedAt"] = None if uploaded_at is None else _whole_in(
+            uploaded_at, "uploadedAt", 1, MAX_TIMESTAMP_MS)
+        fields["updatedAt"] = _whole_in(
+            document.get("updatedAt"), "updatedAt", 1, MAX_TIMESTAMP_MS)
+    except _Invalid:
+        return None
+    if (state == UPLOAD_UPLOADED) != (fields["uploadedAt"] is not None):
+        return None
+    return fields
+
+
 @dataclass(frozen=True)
 class Clip:
     """A published clip. ``record`` is the validated record; it is shared
-    with the record cache and must not be changed."""
+    with the record cache and must not be changed. ``upload`` is the
+    clip's upload state as :func:`parse_upload_state` returns it, or
+    ``None`` when the clip has none; it is shared with the cache too."""
 
     clip_id: str
     record: dict
@@ -317,6 +404,13 @@ class Clip:
     record_bytes: int
     media_bytes: int
     published_at_ms: int
+    upload: Optional[dict] = None
+    upload_bytes: int = 0
+
+    @property
+    def bytes(self) -> int:
+        """The bytes of the clip's files: record, media and upload state."""
+        return self.record_bytes + self.media_bytes + self.upload_bytes
 
 
 @dataclass(frozen=True)
@@ -368,7 +462,8 @@ class _CachedRecord:
     false while its content was never read, which is the case for a file
     that is not a regular, single-link file of at most 8,192 bytes."""
 
-    __slots__ = ("key", "parsed", "record", "reason", "warned")
+    __slots__ = ("key", "parsed", "record", "reason", "warned",
+                 "upload_key", "upload")
 
     def __init__(self, key: Tuple[int, int, int]) -> None:
         self.key = key
@@ -376,6 +471,10 @@ class _CachedRecord:
         self.record: Optional[dict] = None
         self.reason: Optional[str] = None
         self.warned = False
+        #: The version of the clip's upload state file that was read
+        #: last, and what it holds.
+        self.upload_key: Optional[Tuple[int, int, int]] = None
+        self.upload: Optional[dict] = None
 
 
 def _record_key(status: os.stat_result) -> Tuple[int, int, int]:
@@ -415,12 +514,19 @@ def _media_reason(status: Optional[os.stat_result], record: dict) -> Optional[st
     return None
 
 
-def _read_limited(fd: int) -> bytes:
-    """At most ``MAX_RECORD_BYTES + 1`` bytes of ``fd``: enough to tell a
-    record that is too large (Requirement 5.5)."""
+def _state_file_ok(status: os.stat_result) -> bool:
+    """Whether a file named like an upload state can be one: a regular
+    file with one link and at most :data:`MAX_STATE_BYTES`."""
+    return (stat.S_ISREG(status.st_mode) and status.st_nlink == 1
+            and status.st_size <= MAX_STATE_BYTES)
+
+
+def _read_limited(fd: int, limit: int = MAX_RECORD_BYTES) -> bytes:
+    """At most ``limit + 1`` bytes of ``fd``: enough to tell a file that
+    is too large (Requirement 5.5)."""
     pieces, total = [], 0
-    while total <= MAX_RECORD_BYTES:
-        piece = os.read(fd, MAX_RECORD_BYTES + 1 - total)
+    while total <= limit:
+        piece = os.read(fd, limit + 1 - total)
         if not piece:
             break
         pieces.append(piece)
@@ -679,7 +785,17 @@ class ClipStore:
                 continue
             claimed.add(name)
             claimed.add(media_name)
-            total += status.st_size + media_status.st_size
+            # The clip's upload state, when it has one: part of the clip.
+            # A file of that name that cannot be one stays a stray.
+            state_name = clip_id + STATE_SUFFIX
+            state_status = entries.get(state_name)
+            upload, upload_bytes = None, 0
+            if state_status is not None and _state_file_ok(state_status):
+                claimed.add(state_name)
+                upload_bytes = state_status.st_size
+                upload = self._read_upload_state(
+                    folder_fd, state_name, cached, state_status)
+            total += status.st_size + media_status.st_size + upload_bytes
             clips.append(Clip(
                 clip_id=clip_id,
                 record=cached.record,
@@ -687,6 +803,8 @@ class ClipStore:
                 record_bytes=status.st_size,
                 media_bytes=media_status.st_size,
                 published_at_ms=status.st_mtime_ns // 1_000_000,
+                upload=upload,
+                upload_bytes=upload_bytes,
             ))
         strays: List[Stray] = []
         for name, status in entries.items():
@@ -742,6 +860,31 @@ class ClipStore:
         finally:
             os.close(fd)
 
+    def _read_upload_state(
+        self, folder_fd: int, name: str, cached: _CachedRecord,
+        status: os.stat_result,
+    ) -> Optional[dict]:
+        """What the upload state file ``name`` of a published clip holds,
+        or ``None`` when it holds no upload state. A version of the file
+        is read once."""
+        if cached.upload_key == _record_key(status):
+            return cached.upload
+        try:
+            fd = os.open(name, _FILE_FLAGS, dir_fd=folder_fd)
+        except OSError:
+            return None
+        try:
+            opened = os.fstat(fd)
+            if not _state_file_ok(opened):
+                return None
+            upload = parse_upload_state(_read_limited(fd, MAX_STATE_BYTES))
+            cached.upload_key, cached.upload = _record_key(opened), upload
+            return upload
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
+
     def open_media(self, workflow_id: str, clip_id: str) -> Optional[OpenMedia]:
         """Open the media file of a published clip for reading, or
         ``None``. Does not read the directory: it validates both names,
@@ -787,16 +930,80 @@ class ClipStore:
         finally:
             os.close(folder_fd)
 
+    # ----------------------------------------------------------- writes
+
+    def write_upload_state(
+        self, workflow_id: str, clip_id: str, document: dict
+    ) -> bool:
+        """Record the outcome of a clip's upload beside the clip, as
+        ``<clip id>.upload.json`` (Requirement 18.1). This is the one
+        place where LocalServer writes into a clip folder: the file is
+        written under a name that begins with ``.`` and then renamed,
+        relative to the folder's descriptor, and gets the folder's owner
+        and group where that is permitted.
+
+        Returns ``False``, and writes nothing, when the clip's record or
+        its folder is no longer there: a clip that was removed keeps no
+        state. A ``document`` that :func:`parse_upload_state` would not
+        accept is a ``ValueError``. Any other ``OSError`` reaches the
+        caller."""
+        if not is_clip_id(clip_id):
+            raise OSError(errno.EINVAL, "not a clip id", str(clip_id))
+        raw = json.dumps(document, sort_keys=True).encode("utf-8")
+        if parse_upload_state(raw) is None:
+            raise ValueError("not an upload state")
+        try:
+            folder_fd = self._require_folder(workflow_id)
+        except FileNotFoundError:
+            return False
+        try:
+            if _lstat(clip_id + RECORD_SUFFIX, folder_fd) is None:
+                return False
+            temporary = "." + clip_id + STATE_SUFFIX + ".tmp"
+            try:
+                os.unlink(temporary, dir_fd=folder_fd)
+            except FileNotFoundError:
+                pass
+            fd = os.open(temporary, _CREATE_FLAGS, 0o660, dir_fd=folder_fd)
+            try:
+                folder = os.fstat(folder_fd)
+                try:
+                    os.fchown(fd, folder.st_uid, folder.st_gid)
+                except OSError:
+                    pass  # the component's start script sets it later
+                written = 0
+                while written < len(raw):
+                    written += os.write(fd, raw[written:])
+            except BaseException:
+                os.close(fd)
+                try:
+                    os.unlink(temporary, dir_fd=folder_fd)
+                except OSError:
+                    pass
+                raise
+            os.close(fd)
+            os.rename(temporary, clip_id + STATE_SUFFIX,
+                      src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+            return True
+        finally:
+            os.close(folder_fd)
+
     # --------------------------------------------------------- removals
 
     def remove_clip(self, workflow_id: str, clip: Clip) -> int:
         """Remove a published clip, the record first so that it stops
-        being published at once. Returns the bytes freed. An ``OSError``
-        reaches the caller."""
+        being published at once, then the media, and its upload state
+        last. Returns the bytes freed. An ``OSError`` reaches the
+        caller."""
         folder_fd = self._require_folder(workflow_id)
         try:
             freed = _unlink(clip.clip_id + RECORD_SUFFIX, folder_fd, clip.record_bytes)
             freed += _unlink(clip.clip_id + MEDIA_SUFFIX, folder_fd, clip.media_bytes)
+            try:
+                freed += _unlink(
+                    clip.clip_id + STATE_SUFFIX, folder_fd, clip.upload_bytes)
+            except IsADirectoryError:
+                pass  # not an upload state: a stray, removed as one
             return freed
         finally:
             os.close(folder_fd)

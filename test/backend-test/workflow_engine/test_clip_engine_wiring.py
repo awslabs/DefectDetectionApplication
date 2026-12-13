@@ -12,15 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """How the clip folder is wired into the workflow engine
-(deployed-workflow-clip-playback Requirements 1.2, 7.4, 11.2 and 11.3).
+(deployed-workflow-clip-playback Requirements 1.2, 7.4, 11.2, 11.3, 15.1
+and 15.3).
 
 ``runtime._start_clip_folder`` creates the clip root and starts the
 housekeeping thread, ``runtime.clip_storage`` reports the bound and the
 usage to the list route, and the block of ``start_workflow_engine`` that
-calls the first is contained. A failure anywhere in the clip code leaves
-the routes answering and the engine starting (Property 7). The clip code
-is reachable only from its two routes and that start block, and Part A
-imports no uploader.
+calls the first is contained. ``runtime._start_clip_upload`` makes the
+clip uploader follow the component configuration and starts nothing by
+itself, and ``runtime.clip_uploads`` reports to the list route. A failure
+anywhere in the clip code leaves the routes answering and the engine
+starting (Property 7). The clip code is reachable only from its two
+routes and the start block, and the store, the media response, the
+housekeeping and the routes import no uploader.
 """
 import ast
 import json
@@ -45,8 +49,10 @@ from workflow_engine import runtime
 from workflow_engine.clips import media as clip_media
 from workflow_engine.clips import retention as clip_retention
 from workflow_engine.clips import store as clip_store
+from workflow_engine.clips import uploader as clip_uploader
 from workflow_engine.clips.retention import DEFAULT_RETENTION_BYTES, ClipRetention
 from workflow_engine.clips.store import ClipStore
+from workflow_engine.clips.uploader import ClipUploadReconciler
 from workflow_engine.models import WorkflowRegistration
 
 BACKEND = pathlib.Path(__file__).resolve().parents[3] / "src" / "backend"
@@ -103,7 +109,24 @@ def root(tmp_path):
 
 @pytest.fixture(autouse=True)
 def no_housekeeping_of_an_earlier_test(monkeypatch):
+    """Nothing of the clip folder is left from another test, and what
+    this test installs is put back and stopped."""
     monkeypatch.setattr(runtime, "_clip_retention", None)
+    monkeypatch.setattr(runtime, "_clip_upload_reconciler", None)
+    yield
+    reconciler = runtime._clip_upload_reconciler
+    if reconciler is not None and hasattr(reconciler, "stop"):
+        reconciler.stop(timeout=5)
+
+
+UPLOAD_SECTION = {"workflowClips": {"upload": {
+    "enabled": True, "bucket": "clips-of-the-use-case",
+    "prefix": "dda-telemetry/clips/uc-1/"}}}
+
+
+def uploader_threads():
+    return [thread for thread in threading.enumerate()
+            if thread.name == clip_uploader.THREAD_NAME and thread.is_alive()]
 
 
 @pytest.fixture
@@ -125,7 +148,9 @@ class TestStartClipFolder:
         started.append(retention)
         assert isinstance(retention, ClipRetention)
         assert root.is_dir()                                   # Requirement 1.2
-        assert poller.listeners == [retention.on_configuration]
+        assert poller.listeners == [
+            retention.on_configuration,
+            runtime._clip_upload_reconciler.on_configuration]
         threads = [thread for thread in threading.enumerate()
                    if thread.name == "clip-folder-retention"]
         assert len(threads) == 1 and threads[0].daemon
@@ -162,6 +187,121 @@ class TestStartClipFolder:
             assert clip_store.get_store().open_media(WORKFLOW_ID, "clip-1") is None
         finally:
             clip_store.set_store(None)
+
+
+class TestStartClipUpload:
+    """Requirements 15.1 to 15.3."""
+
+    def test_with_a_poller_the_uploader_follows_it_and_nothing_starts(
+            self, root, started, monkeypatch):
+        monkeypatch.setenv("AWS_IOT_THING_NAME", "station-7")
+        poller = FakePoller()
+        retention = runtime._start_clip_folder(poller)
+        started.append(retention)
+        reconciler = runtime._clip_upload_reconciler
+        assert isinstance(reconciler, ClipUploadReconciler)
+        assert poller.listeners[1] == reconciler.on_configuration
+        # Nothing runs until the configuration asks for it.
+        assert reconciler.config is None and reconciler.uploader is None
+        assert uploader_threads() == []
+        publish(root, "clip-1")
+        clips = clip_store.get_store().view(WORKFLOW_ID).clips
+        assert runtime.clip_uploads(clips) is None
+        poller.read({"workflowClips": {"retentionBytes": 67108864}})
+        assert reconciler.uploader is None and uploader_threads() == []
+        assert runtime.clip_uploads(clips) is None
+        # Switched on by a read of the configuration, without a restart.
+        poller.read(UPLOAD_SECTION)
+        assert reconciler.config.bucket == "clips-of-the-use-case"
+        assert len(uploader_threads()) == 1
+        assert runtime.clip_uploads(clips) == [
+            {"state": "skipped", "reason": "too_old", "uploadedAt": None}]
+        assert retention.usage()["limitBytes"] == DEFAULT_RETENTION_BYTES
+        # And switched off the same way.
+        uploader = reconciler.uploader
+        poller.read({})
+        assert reconciler.config is None
+        assert wait_until(lambda: not uploader.is_alive())
+        assert runtime.clip_uploads(clips) is None
+
+    def test_the_uploader_reads_the_process_wide_store(self, root, started, monkeypatch):
+        monkeypatch.setenv("AWS_IOT_THING_NAME", "station-7")
+        poller = FakePoller()
+        started.append(runtime._start_clip_folder(poller))
+        publish(root, "clip-1")
+        poller.read(dict(UPLOAD_SECTION, workflowClips=dict(
+            UPLOAD_SECTION["workflowClips"], upload=dict(
+                UPLOAD_SECTION["workflowClips"]["upload"], maxClipBytes=1048576))))
+        uploader = runtime._clip_upload_reconciler.uploader
+        assert uploader._store_in_use() is clip_store.get_store()
+
+    def test_without_a_poller_there_is_no_uploader(self, root, started):
+        started.append(runtime._start_clip_folder(None))
+        assert runtime._clip_upload_reconciler is None
+        assert runtime._start_clip_upload(None) is None
+        assert runtime.clip_uploads(()) is None
+        assert uploader_threads() == []
+
+    def test_an_uploader_that_cannot_be_set_up_leaves_the_clip_folder_as_it_is(
+            self, root, started, caplog, monkeypatch):
+        """Requirement 15.3."""
+        monkeypatch.setattr(clip_retention, "FIRST_PASS_WAIT_S", 30.0)
+
+        class NoListenerForTheUploader(FakePoller):
+            def add_listener(self, listener):
+                if len(self.listeners) == 1:
+                    raise RuntimeError("no second listener")
+                super().add_listener(listener)
+
+        poller = NoListenerForTheUploader()
+        with caplog.at_level(logging.ERROR, logger=runtime.__name__):
+            retention = runtime._start_clip_folder(poller)
+        started.append(retention)
+        assert isinstance(retention, ClipRetention)
+        assert poller.listeners == [retention.on_configuration]
+        assert runtime._clip_upload_reconciler is None
+        (record,) = [record for record in caplog.records
+                     if record.name == runtime.__name__ and record.levelno == logging.ERROR]
+        assert record.getMessage() == (
+            "The clip uploader could not be set up; no clip is uploaded, and "
+            "clips are listed and played as before")
+        assert record.exc_info is not None
+        assert runtime.clip_uploads(()) is None
+        poller.read({"workflowClips": {"retentionBytes": 67108864}})
+        assert wait_until(lambda: retention.usage()["usedBytes"] is not None)
+
+    def test_an_uploader_module_that_cannot_be_imported_is_contained_too(
+            self, root, started, caplog, monkeypatch):
+        monkeypatch.setitem(sys.modules, "workflow_engine.clips.uploader", None)
+        poller = FakePoller()
+        with caplog.at_level(logging.ERROR, logger=runtime.__name__):
+            retention = runtime._start_clip_folder(poller)
+        started.append(retention)
+        assert poller.listeners == [retention.on_configuration]
+        assert runtime._clip_upload_reconciler is None
+        assert [record.getMessage() for record in caplog.records
+                if record.name == runtime.__name__ and record.exc_info is not None] == [
+            "The clip uploader could not be set up; no clip is uploaded, and "
+            "clips are listed and played as before"]
+
+    def test_a_start_replaces_the_reconciler_of_the_start_before(self, root, started):
+        first_poller, second_poller = FakePoller(), FakePoller()
+        started.append(runtime._start_clip_folder(first_poller))
+        first = runtime._clip_upload_reconciler
+        started.append(runtime._start_clip_folder(second_poller))
+        assert runtime._clip_upload_reconciler is not first
+        assert second_poller.listeners[1] == runtime._clip_upload_reconciler.on_configuration
+
+    def test_a_start_stops_the_uploader_of_the_start_before(self, root, started, monkeypatch):
+        monkeypatch.setenv("AWS_IOT_THING_NAME", "station-7")
+        first_poller = FakePoller()
+        started.append(runtime._start_clip_folder(first_poller))
+        first_poller.read(UPLOAD_SECTION)
+        uploader = runtime._clip_upload_reconciler.uploader
+        assert uploader.is_alive()
+        started.append(runtime._start_clip_folder(FakePoller()))
+        assert wait_until(lambda: not uploader.is_alive())
+        assert uploader_threads() == []
 
 
 class TestClipStorage:
@@ -303,7 +443,12 @@ class TestEngineStart:
         try:
             assert watcher is not None
             assert isinstance(retention, ClipRetention)
-            assert poller.listeners == [retention.on_configuration]
+            assert poller.listeners == [
+                retention.on_configuration,
+                runtime._clip_upload_reconciler.on_configuration]
+            assert isinstance(runtime._clip_upload_reconciler, ClipUploadReconciler)
+            assert runtime._clip_upload_reconciler.uploader is None
+            assert uploader_threads() == []
             assert root.is_dir()
         finally:
             retention.stop()
@@ -330,6 +475,20 @@ def session_factory():
     finally:
         session.close()
     return factory
+
+
+class InertUploader:
+    """Stands in for the upload worker where a test wants the uploader
+    configured and nothing sent."""
+
+    def __init__(self, config):
+        self.config = config
+
+    def start(self):
+        pass
+
+    def stop(self, timeout=None):
+        pass
 
 
 class FailingStore(ClipStore):
@@ -407,7 +566,7 @@ class TestIsolation:
     @settings(deadline=None)
     @given(
         operation=st.sampled_from(["view", "open_media", "root_view", "ensure_root",
-                                   "usage", "none"]),
+                                   "usage", "describe", "none"]),
         failure=_FAILURES,
         known=st.booleans(),
     )
@@ -421,10 +580,20 @@ class TestIsolation:
             def failing_usage():
                 raise failure
             retention.usage = failing_usage
+        # The uploader: configured, and failing when the list asks it.
+        reconciler = ClipUploadReconciler(
+            store=store, thing_name="station-7",
+            uploader_factory=lambda config, thing_name, **kwargs: InertUploader(config))
+        reconciler.on_configuration(UPLOAD_SECTION)
+        if operation == "describe":
+            def failing_describe(clips, now_ms=None):
+                raise failure
+            reconciler.describe = failing_describe
         registration_id = REGISTRATION_ID if known else "nope:1"
         clip_store.set_store(store)
         try:
             with patch.object(runtime, "_clip_retention", retention), \
+                    patch.object(runtime, "_clip_upload_reconciler", reconciler), \
                     self.client_for(session_factory) as client:
                 listing = client.get(
                     "/workflows/registrations/{0}/clips".format(registration_id))
@@ -442,6 +611,8 @@ class TestIsolation:
                     assert (body["total"], body["clips"], body["skipped"]) == (0, [], 0)
                 else:
                     assert [clip["clipId"] for clip in body["clips"]] == ["clip-1"]
+                    # A failing uploader leaves the entry as it is without one.
+                    assert ("upload" in body["clips"][0]) == (operation != "describe")
                 if operation == "usage":
                     assert body["storage"] is None
                 else:
@@ -503,11 +674,12 @@ def module_imports(path):
 
 class TestWhatImportsWhat:
     def test_part_a_imports_no_uploader_and_no_cloud_client(self):
-        """Design, section 9: Part A does not depend on Part B."""
+        """Design, section 9: Part A does not depend on Part B. The
+        store, the media response, the housekeeping and the two routes
+        import no uploader."""
         part_a = [CLIPS_PACKAGE / name for name in
                   ("__init__.py", "store.py", "media.py", "retention.py")]
         part_a += [BACKEND / "workflow_engine" / "api.py",
-                   BACKEND / "workflow_engine" / "runtime.py",
                    BACKEND / "endpoints" / "download_file.py"]
         for path in part_a:
             for name, _top_level in module_imports(path):
@@ -515,6 +687,52 @@ class TestWhatImportsWhat:
         for path in part_a[:4]:
             for name, _top_level in module_imports(path):
                 assert name.split(".")[0] not in ("boto3", "botocore"), (path.name, name)
+
+    def test_only_the_start_block_imports_the_uploader_and_only_when_it_runs(self):
+        """Requirement 15.3: the engine's start imports the uploader
+        inside its own contained step, never at module level."""
+        tree = ast.parse((BACKEND / "workflow_engine" / "runtime.py").read_text())
+        importing = set()
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            for node in ast.walk(function):
+                if isinstance(node, ast.ImportFrom) and node.module \
+                        and "uploader" in node.module.split("."):
+                    importing.add(function.name)
+        assert importing == {"_start_clip_upload"}
+        at_module_level = [name for name, top_level in module_imports(
+            BACKEND / "workflow_engine" / "runtime.py") if top_level]
+        assert not any("uploader" in name.split(".") for name in at_module_level)
+
+    def test_the_uploader_imports_the_cloud_client_only_when_it_uploads(self):
+        """Requirement 15.1: standard library and the clip store at
+        import; ``boto3`` and ``botocore`` inside the two default
+        factories."""
+        path = CLIPS_PACKAGE / "uploader.py"
+        for imported, top_level in module_imports(path):
+            package = imported.split(".")[0]
+            if top_level:
+                assert package in sys.stdlib_module_names \
+                    or imported.startswith("workflow_engine"), imported
+        tree = ast.parse(path.read_text())
+        cloud = {}
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            for node in ast.walk(function):
+                names = []
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    names = [node.module or ""]
+                for name in names:
+                    if name.split(".")[0] in ("boto3", "botocore", "s3transfer"):
+                        cloud.setdefault(function.name, set()).add(name)
+        assert cloud == {
+            "_default_s3_factory": {"boto3", "botocore.config"},
+            "_default_transfer_config": {"boto3.s3.transfer"},
+        }
 
     def test_the_store_and_the_retention_import_the_standard_library_only(self):
         for name in ("store.py", "retention.py"):

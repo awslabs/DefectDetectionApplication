@@ -67,6 +67,18 @@ def publish(root, workflow_id, clip_id, size=1000, start_ts=BASE_TS):
         json.dump(record, handle)
 
 
+def upload_state_file(root, workflow_id, clip_id, state="uploaded"):
+    """The upload state the clip uploader writes beside a clip; returns
+    its size."""
+    document = {"schema": "dda.clip.upload.v1", "state": state, "attempts": 1,
+                "uploadedAt": BASE_TS + 60000 if state == "uploaded" else None,
+                "updatedAt": BASE_TS + 60000}
+    path = os.path.join(str(root), workflow_id, clip_id + ".upload.json")
+    with open(path, "w") as handle:
+        json.dump(document, handle)
+    return os.path.getsize(path)
+
+
 def stray(root, relative, size=10, young=False, now=None):
     """A file that is not part of a clip. ``young``: changed 10 s before
     the passes' ``now``."""
@@ -275,6 +287,58 @@ class TestTheBound:
         assert clip_ids(root, "wf-a") == ["clip-%d" % index for index in range(1, 9)]
 
 
+class TestUploadStates:
+    """Requirement 18.1: an upload state counts as part of its published
+    clip for the bound and is removed with it."""
+
+    def test_a_state_stays_with_its_clip_however_old_it_is(self, retention, root):
+        publish(root, "wf-a", "clip-1")
+        size = upload_state_file(root, "wf-a", "clip-1")
+        os.utime(os.path.join(str(root), "wf-a", "clip-1.upload.json"), (1000000000,) * 2)
+        result = retention.sweep_once()
+        assert (result.removed_clips, result.removed_strays, result.errors) == (0, 0, 0)
+        assert sorted(os.listdir(os.path.join(str(root), "wf-a"))) == [
+            "clip-1.json", "clip-1.mp4", "clip-1.upload.json"]
+        assert result.used_bytes == tree_bytes(root)
+        assert size > 0
+
+    def test_a_state_counts_for_the_bound_and_goes_with_its_clip(self, retention, root):
+        publish(root, "wf-a", "old", size=40 * MIB, start_ts=BASE_TS)
+        publish(root, "wf-a", "new", size=40 * MIB, start_ts=BASE_TS + 1)
+        upload_state_file(root, "wf-a", "old")
+        upload_state_file(root, "wf-a", "new", state="pending")
+        configure(retention, 64 * MIB)
+        result = retention.sweep_once()
+        assert (result.removed_clips, result.removed_strays, result.errors) == (1, 0, 0)
+        assert sorted(os.listdir(os.path.join(str(root), "wf-a"))) == [
+            "new.json", "new.mp4", "new.upload.json"]
+        assert result.used_bytes == tree_bytes(root)
+
+    def test_the_states_alone_can_put_a_folder_over_its_bound(self, retention, root, monkeypatch):
+        monkeypatch.setattr(clip_retention, "MIN_RETENTION_BYTES", 1)
+        publish(root, "wf-a", "old", size=100, start_ts=BASE_TS)
+        publish(root, "wf-a", "new", size=100, start_ts=BASE_TS + 1)
+        before = tree_bytes(root)
+        state_size = upload_state_file(root, "wf-a", "old")
+        upload_state_file(root, "wf-a", "new")
+        configure(retention, before + state_size)  # room for one state, not for two
+        result = retention.sweep_once()
+        assert result.removed_clips == 1
+        assert sorted(os.listdir(os.path.join(str(root), "wf-a"))) == [
+            "new.json", "new.mp4", "new.upload.json"]
+        assert result.used_bytes == tree_bytes(root) <= before + state_size
+
+    def test_a_state_goes_with_a_clip_that_the_ceiling_removes(self, retention, root, monkeypatch):
+        monkeypatch.setattr(clip_store, "MAX_CLIPS_PER_WORKFLOW", 1)
+        publish(root, "wf-a", "old", start_ts=BASE_TS)
+        publish(root, "wf-a", "new", start_ts=BASE_TS + 1)
+        upload_state_file(root, "wf-a", "old")
+        result = retention.sweep_once()
+        assert (result.removed_clips, result.removed_strays) == (1, 0)
+        assert sorted(os.listdir(os.path.join(str(root), "wf-a"))) == ["new.json", "new.mp4"]
+        assert result.used_bytes == tree_bytes(root)
+
+
 class TestTheCeiling:
     """Requirement 7.6."""
 
@@ -311,7 +375,7 @@ class TestStrays:
         stray(root, "wf-a/.clip-2.mp4.tmp", size=500)
         stray(root, "wf-a/orphan.mp4", size=300)
         stray(root, "wf-a/notes.txt", size=20)
-        stray(root, "wf-a/clip-1.upload.json", size=5)
+        stray(root, "wf-a/clip-9.upload.json", size=5)  # an upload state without its clip
         stray(root, "wf-a/sub/deeper/file", size=40)
         os.symlink(str(outside), os.path.join(str(root), "wf-a", "link"))
         with open(os.path.join(str(root), "wf-a", "no-media.json"), "w") as handle:
@@ -604,6 +668,7 @@ _clip = st.fixed_dictionaries({
     "workflow": st.sampled_from(["wf-a", "wf-b", "wf-c"]),
     "start_ts": st.integers(min_value=BASE_TS, max_value=BASE_TS + 4),
     "size": st.integers(min_value=1, max_value=2000),
+    "state": st.sampled_from([None, None, "uploaded", "pending"]),
 })
 _stray = st.fixed_dictionaries({
     "where": st.sampled_from(["", "wf-a/", "wf-b/", "wf-d/", "wf-a/sub/"]),
@@ -619,7 +684,8 @@ class TestTheBoundProperty:
     the bytes under the root are at most the limit, or every remaining
     file is a stray younger than the grace period. The clips removed for
     the bound are the oldest by ``(startTs, clipId)``: no kept clip is
-    older than a removed one.
+    older than a removed one. A clip's upload state counts with the
+    clip and goes with it.
 
     **Validates: Requirements 7.1, 7.5, 7.6, 7.7**
     """
@@ -639,10 +705,17 @@ class TestTheBoundProperty:
             with tempfile.TemporaryDirectory() as root:
                 now = time.time() + AHEAD_S
                 published = {}
+                states = set()
                 for index, clip in enumerate(clips):
                     clip_id = "clip-%02d" % index
                     publish(root, clip["workflow"], clip_id, clip["size"], clip["start_ts"])
                     published[(clip["workflow"], clip_id)] = clip["start_ts"]
+                    if clip["state"] is not None:
+                        upload_state_file(root, clip["workflow"], clip_id, clip["state"])
+                        # An old file: only its clip keeps it from going as a stray.
+                        os.utime(os.path.join(root, clip["workflow"], clip_id + ".upload.json"),
+                                 (1000000000, 1000000000))
+                        states.add((clip["workflow"], clip_id))
                 # A subdirectory is one stray: it is young while anything in
                 # it is, and it goes or stays with everything in it.
                 young_directories = {
@@ -656,7 +729,10 @@ class TestTheBoundProperty:
                     (staying if stays else going).add(os.path.join(root, relative))
                 clip_bytes = {
                     key: (os.path.getsize(os.path.join(root, key[0], key[1] + ".json"))
-                          + os.path.getsize(os.path.join(root, key[0], key[1] + ".mp4")))
+                          + os.path.getsize(os.path.join(root, key[0], key[1] + ".mp4"))
+                          + (os.path.getsize(os.path.join(
+                              root, key[0], key[1] + ".upload.json"))
+                             if key in states else 0))
                     for key in published}
 
                 retention = ClipRetention(store=ClipStore(root), clock=lambda: now)
@@ -675,7 +751,10 @@ class TestTheBoundProperty:
                 for workflow, clip_id in published:
                     record = os.path.join(root, workflow, clip_id + ".json")
                     media = os.path.join(root, workflow, clip_id + ".mp4")
+                    state = os.path.join(root, workflow, clip_id + ".upload.json")
                     assert os.path.exists(record) == os.path.exists(media)
+                    assert os.path.exists(state) == (
+                        os.path.exists(record) and (workflow, clip_id) in states)
                 # old strays go, young ones stay
                 assert not any(os.path.lexists(path) for path in going)
                 assert all(os.path.exists(path) for path in staying)

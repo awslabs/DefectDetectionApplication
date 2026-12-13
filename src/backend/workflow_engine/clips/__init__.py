@@ -24,7 +24,11 @@ folder within a byte bound:
   (``dda.clip.v1``), and every open of a file under the clip root;
 - :mod:`workflow_engine.clips.media`: the response that serves one clip;
 - :mod:`workflow_engine.clips.retention`: the housekeeping thread that
-  removes what is not a clip and enforces the bound.
+  removes what is not a clip and enforces the bound;
+- :mod:`workflow_engine.clips.uploader`: the clip uploader, which copies
+  published clips to an S3 bucket while ``workflowClips.upload`` of the
+  component configuration switches it on. The three modules above do not
+  import it.
 
 Everything in the folder is written by other processes and is treated as
 untrusted input. No code of this package runs as part of a workflow run.

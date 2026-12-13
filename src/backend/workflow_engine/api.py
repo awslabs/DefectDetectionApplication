@@ -303,17 +303,24 @@ CLIPS_LIMIT_MIN = 1
 CLIPS_LIMIT_MAX = CLIPS_LIMIT_DEFAULT = clip_store.MAX_CLIPS_PER_WORKFLOW
 
 
-def clip_to_dict(clip: clip_store.Clip) -> dict:
+def clip_to_dict(clip: clip_store.Clip, upload: Optional[dict] = None) -> dict:
     """One entry of the clip list: the validated fields of the clip's
     record in the record's shape, without ``schema`` and ``workflowId``,
     and ``publishedAt``, the modification time of the record in epoch
     milliseconds (Requirement 3.2). ``faceBlur`` passes through as the
-    producer recorded it (Requirement 10.4)."""
+    producer recorded it (Requirement 10.4).
+
+    ``upload`` is what the clip uploader says about the clip while it is
+    configured: ``state``, ``uploadedAt`` and a ``reason`` when there is
+    one, never the bucket or the key (Requirement 18.2). Without it the
+    entry has no ``upload``."""
     payload = {
         key: value for key, value in clip.record.items()
         if key not in ("schema", "workflowId")
     }
     payload["publishedAt"] = clip.published_at_ms
+    if upload is not None:
+        payload["upload"] = upload
     return payload
 
 
@@ -340,6 +347,22 @@ def _clip_storage():
         return None
 
 
+def _clip_uploads(clips) -> list:
+    """What the clip uploader says about each of ``clips``, in their
+    order; ``None`` for each while the upload is not configured, and
+    when the uploader cannot say (Requirements 15.3 and 18.2). Contained
+    as the two reads above: the list is the same with the uploader
+    absent, off, on or failing."""
+    uploads = None
+    try:
+        uploads = runtime.clip_uploads(clips)
+    except Exception:  # noqa: BLE001 - additive field, never a 500
+        logger.exception("The upload state of the clips is unavailable")
+    if not isinstance(uploads, list) or len(uploads) != len(clips):
+        return [None] * len(clips)
+    return uploads
+
+
 @router.get("/workflows/registrations/{registration_id}/clips")
 def list_registration_clips(
     registration_id: str,
@@ -360,17 +383,23 @@ def list_registration_clips(
     both descending. ``total`` is the number of published clips in the
     folder, ``skipped`` the number of records that are not listed, and
     ``storage`` the bound on the clip folder and the bytes in use as the
-    last housekeeping pass counted them. 404 for an unknown registration.
-    A workflow without a clip folder answers 200 with an empty list.
+    last housekeeping pass counted them. While the clip uploader is
+    configured, each entry carries ``upload`` (Requirement 18.2). 404 for
+    an unknown registration. A workflow without a clip folder answers 200
+    with an empty list.
     """
     registration = _get_registration_or_404(registration_id, db)
     view = _clip_folder_view(registration.workflow_id)
     clips = view.clips if view is not None else ()
     bounded_limit = max(CLIPS_LIMIT_MIN, min(limit, CLIPS_LIMIT_MAX))
+    listed = clips[:bounded_limit]
     return {
         "workflowId": registration.workflow_id,
         "total": len(clips),
-        "clips": [clip_to_dict(clip) for clip in clips[:bounded_limit]],
+        "clips": [
+            clip_to_dict(clip, upload)
+            for clip, upload in zip(listed, _clip_uploads(listed))
+        ],
         "skipped": view.skipped if view is not None else 0,
         "storage": _clip_storage(),
     }

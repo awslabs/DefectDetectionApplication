@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """The two clip routes (deployed-workflow-clip-playback Requirements 3,
-4.7, 4.11, 5.1, 5.4, 6.1, 6.2 and 10.4).
+4.7, 4.11, 5.1, 5.4, 6.1, 6.2, 10.4 and 18.2).
 
 The list route is tested in an application that holds the workflow
 engine's router, as ``test_workflow_engine_api.py`` builds it.
@@ -58,6 +58,7 @@ from workflow_engine.clips import media as clip_media
 from workflow_engine.clips import retention as clip_retention
 from workflow_engine.clips import store as clip_store
 from workflow_engine.clips.store import ClipStore, is_clip_id
+from workflow_engine.clips.uploader import ClipUploadReconciler
 from workflow_engine.models import WorkflowRegistration
 
 _DOWNLOAD_FILE = (
@@ -180,9 +181,42 @@ def root(tmp_path, monkeypatch):
     path = tmp_path / "clips"
     path.mkdir()
     monkeypatch.setattr(runtime, "_clip_retention", None)
+    monkeypatch.setattr(runtime, "_clip_upload_reconciler", None)
     clip_store.set_store(ClipStore(str(path)))
     yield path
     clip_store.set_store(None)
+
+
+UPLOAD_BUCKET = "clips-of-the-use-case"
+UPLOAD_PREFIX = "dda-telemetry/clips/uc-1/"
+
+
+class InertUploader:
+    """Stands in for the upload worker: the uploader is configured, and
+    nothing is sent."""
+
+    def __init__(self, config):
+        self.config = config
+
+    def start(self):
+        pass
+
+    def stop(self, timeout=None):
+        pass
+
+
+def configured_uploader(monkeypatch, **upload):
+    """Install a clip uploader that is configured, as the engine's start
+    installs it and a read of the configuration switches it on."""
+    reconciler = ClipUploadReconciler(
+        thing_name="station-7",
+        uploader_factory=lambda config, thing_name, **kwargs: InertUploader(config))
+    settings_ = {"enabled": True, "bucket": UPLOAD_BUCKET, "prefix": UPLOAD_PREFIX}
+    settings_.update(upload)
+    reconciler.on_configuration({"workflowClips": {"upload": settings_}})
+    assert reconciler.config is not None
+    monkeypatch.setattr(runtime, "_clip_upload_reconciler", reconciler)
+    return reconciler
 
 
 @pytest.fixture
@@ -373,6 +407,99 @@ class TestListRoute:
                    for name in os.listdir(os.path.join(str(root), WORKFLOW_ID)))
         assert list_clips(client).json()["storage"] == {
             "limitBytes": 67108864, "usedBytes": used}
+
+    def test_an_entry_has_no_upload_while_the_uploader_is_not_configured(
+            self, client, root, monkeypatch):
+        """Requirement 18.2: only while it is configured."""
+        publish(root, "clip-1")
+        clip_store.get_store().write_upload_state(
+            WORKFLOW_ID, "clip-1",
+            clip_store.upload_state("uploaded", BASE_TS + 1, uploaded_at_ms=BASE_TS + 1))
+        (entry,) = list_clips(client).json()["clips"]     # no uploader at all
+        assert "upload" not in entry
+        reconciler = ClipUploadReconciler(thing_name="station-7")
+        monkeypatch.setattr(runtime, "_clip_upload_reconciler", reconciler)
+        for configuration in ({}, {"workflowClips": {"upload": {"enabled": False}}},
+                              {"workflowClips": {"upload": {"enabled": True}}}):
+            reconciler.on_configuration(configuration)
+            (entry,) = list_clips(client).json()["clips"]
+            assert "upload" not in entry
+        # The state file is part of the clip, not a record that is skipped.
+        assert list_clips(client).json()["skipped"] == 0
+
+    def test_every_entry_carries_its_upload_while_the_uploader_is_configured(
+            self, client, root, monkeypatch):
+        """Requirement 18.2."""
+        now_ms = int(time.time() * 1000)
+        publish(root, "uploaded", start_ts=now_ms - 4000, faceBlur=True)
+        publish(root, "waiting", start_ts=now_ms - 3000, faceBlur=True)
+        publish(root, "retrying", start_ts=now_ms - 2000, faceBlur=True)
+        publish(root, "not-blurred", start_ts=now_ms - 1000, faceBlur=False)
+        publish(root, "old", start_ts=now_ms - 25 * 3600 * 1000, faceBlur=True)
+        store = clip_store.get_store()
+        store.write_upload_state(WORKFLOW_ID, "uploaded", clip_store.upload_state(
+            "uploaded", now_ms, attempts=2, uploaded_at_ms=now_ms - 500))
+        store.write_upload_state(WORKFLOW_ID, "retrying", clip_store.upload_state(
+            "pending", now_ms, reason="AccessDenied (PutObject)", attempts=3))
+        configured_uploader(monkeypatch, requireFaceBlur=True)
+        response = list_clips(client)
+        assert response.status_code == 200
+        body = response.json()
+        assert (body["total"], body["skipped"]) == (5, 0)
+        uploads = {entry["clipId"]: entry["upload"] for entry in body["clips"]}
+        assert uploads == {
+            "uploaded": {"state": "uploaded", "uploadedAt": now_ms - 500},
+            "waiting": {"state": "pending", "uploadedAt": None},
+            "retrying": {"state": "pending", "reason": "AccessDenied (PutObject)",
+                         "uploadedAt": None},
+            "not-blurred": {"state": "skipped", "reason": "face_blur", "uploadedAt": None},
+            "old": {"state": "skipped", "reason": "too_old", "uploadedAt": None},
+        }
+        # Neither the bucket nor a key, and nothing of the state but these.
+        assert UPLOAD_BUCKET not in response.text
+        assert UPLOAD_PREFIX not in response.text and "station-7" not in response.text
+        for entry in body["clips"]:
+            assert set(entry["upload"]) <= {"state", "reason", "uploadedAt"}
+            assert "attempts" not in response.text and "updatedAt" not in response.text
+
+    def test_the_upload_is_asked_for_the_listed_clips_only(self, client, root, monkeypatch):
+        for index in range(5):
+            publish(root, "clip-%d" % index, start_ts=BASE_TS + index)
+        reconciler = configured_uploader(monkeypatch)
+        asked = []
+        real_describe = reconciler.describe
+
+        def recording_describe(clips, now_ms=None):
+            asked.append([clip.clip_id for clip in clips])
+            return real_describe(clips, now_ms)
+
+        reconciler.describe = recording_describe
+        body = list_clips(client, limit=2).json()
+        assert asked == [["clip-4", "clip-3"]]
+        assert [entry["clipId"] for entry in body["clips"]] == ["clip-4", "clip-3"]
+        assert all("upload" in entry for entry in body["clips"])
+
+    @pytest.mark.parametrize("answer", [
+        RuntimeError("the uploader fails"), [], [{"state": "pending"}] * 3, "pending", 7,
+        ({"state": "pending"}, {"state": "pending"}),
+    ])
+    def test_an_uploader_that_fails_leaves_the_list_as_it_is_without_one(
+            self, client, root, monkeypatch, answer):
+        """Requirement 15.3."""
+        publish(root, "clip-1")
+        publish(root, "clip-2", start_ts=BASE_TS + 1)
+        without = list_clips(client).json()
+        reconciler = configured_uploader(monkeypatch)
+
+        def describe(clips, now_ms=None):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        reconciler.describe = describe
+        response = list_clips(client)
+        assert response.status_code == 200
+        assert response.json() == without
 
     def test_nothing_in_a_folder_makes_the_route_fail(self, client, root, tmp_path):
         """Requirement 3.5."""

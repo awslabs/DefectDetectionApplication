@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """The clip folder as LocalServer reads it (deployed-workflow-clip-playback
-Requirements 1.3, 1.4, 2.4, 3.1, 3.5 to 3.7, 5.2 and 5.3).
+Requirements 1.3, 1.4, 2.4, 3.1, 3.5 to 3.7, 5.2, 5.3 and 18.1).
 
 ``ClipStore.view`` is one read of a workflow's clip folder,
 ``ClipStore.open_media`` opens one clip's media, and the removal functions
-are what the retention pass uses. Everything runs on temporary
-directories.
+are what the retention pass uses. ``ClipStore.write_upload_state`` records
+the outcome of a clip's upload beside the clip, as a part of it.
+Everything runs on temporary directories.
 """
 import json
 import logging
@@ -33,9 +34,12 @@ from workflow_engine.clips import store as clip_store
 from workflow_engine.clips.store import (
     MAX_RECORD_BYTES,
     MAX_REMOVE_DEPTH,
+    MAX_STATE_BYTES,
     ClipStore,
     is_clip_id,
     parse_record,
+    parse_upload_state,
+    upload_state,
 )
 
 WORKFLOW_ID = "wf-people"
@@ -197,7 +201,8 @@ class TestView:
         write(os.path.join(folder, "orphan.mp4"), b"media without a record")
         write(os.path.join(folder, "notes.txt"), b"notes")
         write(os.path.join(folder, "a.b.json"), b"{}")
-        write(os.path.join(folder, "good.upload.json"), b"{}")
+        # An upload state without its clip.
+        write(os.path.join(folder, "orphan.upload.json"), b"{}")
         os.symlink("/etc/hostname", os.path.join(folder, "link"))
         os.makedirs(os.path.join(folder, "sub", "deeper"))
         write(os.path.join(folder, "sub", "one"), b"12345")
@@ -207,8 +212,8 @@ class TestView:
         assert view.skipped == 0
         strays = {stray.name: stray for stray in view.strays}
         assert sorted(strays) == [
-            ".good-2.mp4.tmp", ".hidden.json", "a.b.json", "good.upload.json",
-            "link", "notes.txt", "orphan.mp4", "sub",
+            ".good-2.mp4.tmp", ".hidden.json", "a.b.json", "link", "notes.txt",
+            "orphan.mp4", "orphan.upload.json", "sub",
         ]
         assert strays["sub"].is_dir and strays["sub"].bytes == 12
         assert not strays["link"].is_dir
@@ -651,7 +656,344 @@ class TestOpenMedia:
         assert open_descriptors() == before
 
 
+UPLOADED_AT = BASE_TS + 60000
+
+
+def state_bytes(state="uploaded", **fields):
+    document = {"schema": "dda.clip.upload.v1", "state": state, "attempts": 1,
+                "uploadedAt": UPLOADED_AT if state == "uploaded" else None,
+                "updatedAt": UPLOADED_AT}
+    document.update(fields)
+    return json.dumps(document).encode("utf-8")
+
+
+class TestParseUploadState:
+    def test_the_four_states(self):
+        for state in ("pending", "uploaded", "failed", "skipped"):
+            parsed = parse_upload_state(state_bytes(state))
+            assert parsed["state"] == state
+            assert parsed["uploadedAt"] == (UPLOADED_AT if state == "uploaded" else None)
+            assert parsed["updatedAt"] == UPLOADED_AT
+            assert parsed["attempts"] == 1
+            assert "reason" not in parsed
+
+    def test_a_reason_is_kept_and_a_field_the_schema_does_not_name_is_dropped(self):
+        parsed = parse_upload_state(state_bytes(
+            "failed", reason="AccessDenied (PutObject)", bucket="b", key="k"))
+        assert parsed == {
+            "schema": "dda.clip.upload.v1", "state": "failed",
+            "reason": "AccessDenied (PutObject)", "attempts": 1,
+            "uploadedAt": None, "updatedAt": UPLOADED_AT}
+
+    def test_what_the_uploader_writes_is_what_is_read(self):
+        document = upload_state("pending", UPLOADED_AT, reason="SlowDown (UploadPart)",
+                                attempts=3)
+        assert parse_upload_state(json.dumps(document).encode()) == document
+        document = upload_state("uploaded", UPLOADED_AT, attempts=1,
+                                uploaded_at_ms=UPLOADED_AT - 5)
+        assert parse_upload_state(json.dumps(document).encode()) == document
+
+    @pytest.mark.parametrize("raw", [
+        b"", b"{", b"[]", b"null", b"\xff\xfe", b'{"schema": "dda.clip.upload.v1"}',
+        state_bytes(schema="dda.clip.upload.v2"),
+        state_bytes(state="done"), state_bytes(state=["uploaded"]), state_bytes(state=None),
+        state_bytes("uploaded", uploadedAt=None),       # uploaded without a time
+        state_bytes("pending", uploadedAt=UPLOADED_AT),  # a time without an upload
+        state_bytes("failed", reason=""), state_bytes("failed", reason="x" * 201),
+        state_bytes("failed", reason="line\nbreak"), state_bytes("failed", reason=7),
+        state_bytes("failed", reason="\ud800"),
+        state_bytes(attempts=-1), state_bytes(attempts=1.5), state_bytes(attempts=True),
+        state_bytes(attempts=1000001),
+        state_bytes(updatedAt=None), state_bytes(updatedAt=0), state_bytes(updatedAt="now"),
+        state_bytes(uploadedAt=10 ** 13), state_bytes(updatedAt=float("nan")),
+        state_bytes("failed", reason="r" * 200) + b" " * MAX_STATE_BYTES,  # too large
+    ])
+    def test_what_is_not_an_upload_state(self, raw):
+        assert parse_upload_state(raw) is None
+
+    def test_anything_that_is_not_bytes(self):
+        for raw in (None, "text", 7, {}):
+            assert parse_upload_state(raw) is None
+
+    @settings(deadline=None)
+    @given(raw=st.binary(max_size=200))
+    def test_it_never_raises(self, raw):
+        parsed = parse_upload_state(raw)
+        assert parsed is None or parsed["state"] in clip_store.UPLOAD_STATES
+
+
+class TestUploadState:
+    """Requirement 18.1: an upload state counts as a part of its
+    published clip."""
+
+    def test_a_clip_without_one(self, store, root):
+        publish(root, "clip-1")
+        (clip,) = store.view(WORKFLOW_ID).clips
+        assert (clip.upload, clip.upload_bytes) == (None, 0)
+        assert clip.bytes == clip.record_bytes + clip.media_bytes
+
+    def test_a_state_beside_a_published_clip_is_part_of_it(self, store, root):
+        publish(root, "clip-1")
+        raw = state_bytes("uploaded")
+        write(os.path.join(folder_of(root), "clip-1.upload.json"), raw)
+        view = store.view(WORKFLOW_ID)
+        (clip,) = view.clips
+        assert clip.upload == parse_upload_state(raw)
+        assert clip.upload_bytes == len(raw)
+        assert clip.bytes == clip.record_bytes + clip.media_bytes + len(raw)
+        assert view.strays == () and view.skipped == 0
+        assert view.bytes == clip.bytes
+
+    def test_a_file_of_that_name_that_holds_no_state_still_goes_with_the_clip(self, store, root):
+        publish(root, "clip-1")
+        write(os.path.join(folder_of(root), "clip-1.upload.json"), b"not a state")
+        view = store.view(WORKFLOW_ID)
+        (clip,) = view.clips
+        assert clip.upload is None
+        assert clip.upload_bytes == len(b"not a state")
+        assert view.strays == ()
+
+    def test_a_state_without_a_published_clip_is_a_stray(self, store, root):
+        folder = folder_of(root)
+        os.makedirs(folder)
+        write(os.path.join(folder, "gone.upload.json"), state_bytes())
+        write(os.path.join(folder, "broken.json"), b"{")
+        write(os.path.join(folder, "broken.mp4"), b"media")
+        write(os.path.join(folder, "broken.upload.json"), state_bytes())
+        view = store.view(WORKFLOW_ID)
+        assert view.clips == () and view.skipped == 1
+        assert sorted(stray.name for stray in view.strays) == [
+            "broken.json", "broken.mp4", "broken.upload.json", "gone.upload.json"]
+
+    def test_a_link_a_second_link_a_directory_and_a_large_file_are_strays(
+            self, store, root, tmp_path):
+        for clip_id in ("link", "hard", "dir", "large", "fifo"):
+            publish(root, clip_id)
+        folder = folder_of(root)
+        outside = tmp_path / "outside-state"
+        outside.write_bytes(state_bytes())
+        os.symlink(str(outside), os.path.join(folder, "link.upload.json"))
+        write(os.path.join(folder, "hard.upload.json"), state_bytes())
+        os.link(os.path.join(folder, "hard.upload.json"), str(tmp_path / "second-link"))
+        os.mkdir(os.path.join(folder, "dir.upload.json"))
+        write(os.path.join(folder, "large.upload.json"), b" " * (MAX_STATE_BYTES + 1))
+        os.mkfifo(os.path.join(folder, "fifo.upload.json"))
+        view = store.view(WORKFLOW_ID)
+        assert sorted(clip.clip_id for clip in view.clips) == [
+            "dir", "fifo", "hard", "large", "link"]
+        assert all(clip.upload is None and clip.upload_bytes == 0 for clip in view.clips)
+        assert sorted(stray.name for stray in view.strays) == [
+            "dir.upload.json", "fifo.upload.json", "hard.upload.json",
+            "large.upload.json", "link.upload.json"]
+
+    def test_a_state_is_read_once_per_version(self, store, root, opened):
+        publish(root, "clip-1")
+        path = os.path.join(folder_of(root), "clip-1.upload.json")
+        write(path, state_bytes("pending", reason="SlowDown (UploadPart)"))
+        os.utime(path, ns=(10 ** 18, 10 ** 18))
+        for _ in range(3):
+            (clip,) = store.view(WORKFLOW_ID).clips
+            assert clip.upload["state"] == "pending"
+        assert record_opens(opened).count("clip-1.upload.json") == 1
+        write(path, state_bytes("uploaded"))
+        os.utime(path, ns=(2 * 10 ** 18, 2 * 10 ** 18))
+        for _ in range(2):
+            (clip,) = store.view(WORKFLOW_ID).clips
+            assert clip.upload["state"] == "uploaded"
+        assert record_opens(opened).count("clip-1.upload.json") == 2
+
+    def test_at_most_1025_bytes_of_a_state_are_read(self, store, root, monkeypatch):
+        publish(root, "clip-1")
+        path = os.path.join(folder_of(root), "clip-1.upload.json")
+        write(path, state_bytes())
+        real_fstat = os.fstat
+        sizes = []
+        real_read = os.read
+
+        def grown_after_the_check(fd):
+            status = real_fstat(fd)
+            if os.readlink("/proc/self/fd/%d" % fd) == path:
+                # The file grows between the check and the read.
+                with open(path, "ab") as handle:
+                    handle.write(b" " * 100000)
+            return status
+
+        def counting_read(fd, length):
+            data = real_read(fd, length)
+            if os.readlink("/proc/self/fd/%d" % fd) == path:
+                sizes.append(len(data))
+            return data
+
+        monkeypatch.setattr(os, "fstat", grown_after_the_check)
+        monkeypatch.setattr(os, "read", counting_read)
+        (clip,) = store.view(WORKFLOW_ID).clips
+        assert clip.upload is None
+        assert sum(sizes) == MAX_STATE_BYTES + 1
+
+
+class TestWriteUploadState:
+    def test_it_writes_what_the_view_then_reads(self, store, root):
+        publish(root, "clip-1")
+        document = upload_state("uploaded", UPLOADED_AT, attempts=1,
+                                uploaded_at_ms=UPLOADED_AT)
+        assert store.write_upload_state(WORKFLOW_ID, "clip-1", document) is True
+        folder = folder_of(root)
+        assert sorted(os.listdir(folder)) == [
+            "clip-1.json", "clip-1.mp4", "clip-1.upload.json"]
+        with open(os.path.join(folder, "clip-1.upload.json"), "rb") as handle:
+            assert json.loads(handle.read()) == document
+        (clip,) = store.view(WORKFLOW_ID).clips
+        assert clip.upload == document
+
+    def test_it_is_written_under_a_dot_name_and_renamed(self, store, root, monkeypatch):
+        publish(root, "clip-1")
+        renames = []
+        real_rename = os.rename
+
+        def recording_rename(source, target, **kwargs):
+            renames.append((source, target, sorted(kwargs)))
+            return real_rename(source, target, **kwargs)
+
+        monkeypatch.setattr(os, "rename", recording_rename)
+        store.write_upload_state(
+            WORKFLOW_ID, "clip-1", upload_state("pending", UPLOADED_AT, reason="r"))
+        assert renames == [(".clip-1.upload.json.tmp", "clip-1.upload.json",
+                            ["dst_dir_fd", "src_dir_fd"])]
+
+    def test_a_later_state_replaces_the_earlier_one(self, store, root):
+        publish(root, "clip-1")
+        store.write_upload_state(
+            WORKFLOW_ID, "clip-1",
+            upload_state("pending", UPLOADED_AT, reason="SlowDown (PutObject)", attempts=3))
+        store.write_upload_state(
+            WORKFLOW_ID, "clip-1",
+            upload_state("uploaded", UPLOADED_AT + 1, attempts=4,
+                         uploaded_at_ms=UPLOADED_AT + 1))
+        (clip,) = store.view(WORKFLOW_ID).clips
+        assert (clip.upload["state"], clip.upload["attempts"]) == ("uploaded", 4)
+        assert sorted(os.listdir(folder_of(root))) == [
+            "clip-1.json", "clip-1.mp4", "clip-1.upload.json"]
+
+    def test_a_file_left_by_an_interrupted_write_is_replaced(self, store, root):
+        publish(root, "clip-1")
+        write(os.path.join(folder_of(root), ".clip-1.upload.json.tmp"), b"half")
+        assert store.write_upload_state(
+            WORKFLOW_ID, "clip-1", upload_state("skipped", UPLOADED_AT, reason="too_large"))
+        assert ".clip-1.upload.json.tmp" not in os.listdir(folder_of(root))
+
+    def test_a_clip_that_is_gone_gets_no_state(self, store, root):
+        publish(root, "clip-1")
+        os.unlink(os.path.join(folder_of(root), "clip-1.json"))
+        assert store.write_upload_state(
+            WORKFLOW_ID, "clip-1", upload_state("pending", UPLOADED_AT)) is False
+        assert sorted(os.listdir(folder_of(root))) == ["clip-1.mp4"]
+
+    def test_only_an_upload_state_is_written(self, store, root):
+        publish(root, "clip-1")
+        for document in ({}, {"state": "uploaded"}, {"schema": "dda.clip.upload.v1"},
+                         upload_state("uploaded", UPLOADED_AT),   # no time of upload
+                         upload_state("failed", UPLOADED_AT, reason="x" * 201)):
+            with pytest.raises(ValueError):
+                store.write_upload_state(WORKFLOW_ID, "clip-1", document)
+        assert sorted(os.listdir(folder_of(root))) == ["clip-1.json", "clip-1.mp4"]
+
+    @pytest.mark.parametrize("clip_id", ["../clip-1", "a/b", "", ".hidden", "a.b", "x" * 129])
+    def test_a_name_that_is_not_a_clip_id_writes_nothing(self, store, root, opened, clip_id):
+        publish(root, "clip-1")
+        with pytest.raises(OSError):
+            store.write_upload_state(
+                WORKFLOW_ID, clip_id, upload_state("pending", UPLOADED_AT))
+        assert opened == []
+        assert sorted(os.listdir(folder_of(root))) == ["clip-1.json", "clip-1.mp4"]
+
+    @pytest.mark.parametrize("workflow_id", ["", ".", "..", "a/b", "a\x00b"])
+    def test_an_id_that_cannot_name_a_folder_writes_nothing(self, store, root, workflow_id):
+        publish(root, "clip-1")
+        with pytest.raises(OSError):
+            store.write_upload_state(
+                workflow_id, "clip-1", upload_state("pending", UPLOADED_AT))
+        assert sorted(os.listdir(str(root))) == [WORKFLOW_ID]
+
+    def test_a_folder_that_is_gone_gets_no_state(self, store, root):
+        publish(root, "clip-1")
+        assert store.write_upload_state(
+            "wf-absent", "clip-1", upload_state("pending", UPLOADED_AT)) is False
+        assert sorted(os.listdir(str(root))) == [WORKFLOW_ID]
+
+    def test_nothing_is_written_through_a_link(self, store, root, tmp_path):
+        elsewhere = tmp_path / "elsewhere"
+        publish(elsewhere, "clip-1", workflow_id="real")
+        os.symlink(str(elsewhere / "real"), os.path.join(str(root), "linked"))
+        with pytest.raises(OSError):
+            store.write_upload_state(
+                "linked", "clip-1", upload_state("pending", UPLOADED_AT))
+        assert sorted(os.listdir(str(elsewhere / "real"))) == ["clip-1.json", "clip-1.mp4"]
+        # A link where the temporary file goes is replaced, never followed.
+        publish(root, "clip-2")
+        target = tmp_path / "target"
+        target.write_bytes(b"must stay")
+        os.symlink(str(target), os.path.join(folder_of(root), ".clip-2.upload.json.tmp"))
+        os.symlink(str(target), os.path.join(folder_of(root), "clip-2.upload.json"))
+        assert store.write_upload_state(
+            WORKFLOW_ID, "clip-2", upload_state("pending", UPLOADED_AT))
+        assert target.read_bytes() == b"must stay"
+        assert not os.path.islink(os.path.join(folder_of(root), "clip-2.upload.json"))
+
+    def test_every_open_is_inside_the_folder(self, store, root, opened):
+        publish(root, "clip-1")
+        store.write_upload_state(
+            WORKFLOW_ID, "clip-1", upload_state("pending", UPLOADED_AT))
+        assert opened == [str(root), WORKFLOW_ID, ".clip-1.upload.json.tmp"]
+
+    def test_no_descriptor_is_left_open(self, store, root):
+        publish(root, "clip-1")
+        before = open_descriptors()
+        store.write_upload_state(
+            WORKFLOW_ID, "clip-1", upload_state("pending", UPLOADED_AT))
+        with pytest.raises(ValueError):
+            store.write_upload_state(WORKFLOW_ID, "clip-1", {})
+        os.mkdir(os.path.join(folder_of(root), ".clip-1.upload.json.tmp"))
+        with pytest.raises(OSError):
+            store.write_upload_state(
+                WORKFLOW_ID, "clip-1", upload_state("pending", UPLOADED_AT))
+        assert open_descriptors() == before
+
+
 class TestRemoval:
+    def test_remove_clip_removes_the_state_last_and_frees_its_bytes(
+            self, store, root, monkeypatch):
+        publish(root, "clip-1")
+        raw = state_bytes()
+        write(os.path.join(folder_of(root), "clip-1.upload.json"), raw)
+        (clip,) = store.view(WORKFLOW_ID).clips
+        order = []
+        real_unlink = os.unlink
+
+        def recording_unlink(path, *, dir_fd=None):
+            order.append(path)
+            return real_unlink(path, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "unlink", recording_unlink)
+        freed = store.remove_clip(WORKFLOW_ID, clip)
+        assert order == ["clip-1.json", "clip-1.mp4", "clip-1.upload.json"]
+        assert freed == clip.record_bytes + clip.media_bytes + len(raw) == clip.bytes
+        assert os.listdir(folder_of(root)) == []
+
+    def test_a_state_written_after_the_view_goes_with_the_clip_too(self, store, root):
+        publish(root, "clip-1")
+        (clip,) = store.view(WORKFLOW_ID).clips
+        store.write_upload_state(
+            WORKFLOW_ID, "clip-1", upload_state("pending", UPLOADED_AT))
+        store.remove_clip(WORKFLOW_ID, clip)
+        assert os.listdir(folder_of(root)) == []
+
+    def test_a_directory_named_like_a_state_does_not_stop_the_removal(self, store, root):
+        publish(root, "clip-1")
+        os.mkdir(os.path.join(folder_of(root), "clip-1.upload.json"))
+        (clip,) = store.view(WORKFLOW_ID).clips
+        assert store.remove_clip(WORKFLOW_ID, clip) == clip.record_bytes + clip.media_bytes
+        assert os.listdir(folder_of(root)) == ["clip-1.upload.json"]  # a stray
+
     def test_remove_clip_removes_the_record_first(self, store, root, monkeypatch):
         publish(root, "clip-1", media=b"0123456789")
         publish(root, "clip-2")
@@ -665,7 +1007,9 @@ class TestRemoval:
 
         monkeypatch.setattr(os, "unlink", recording_unlink)
         freed = store.remove_clip(WORKFLOW_ID, clip)
-        assert unlinked == ["clip-1.json", "clip-1.mp4"]
+        # The record first, the media, and last the name of the upload state,
+        # which this clip does not have.
+        assert unlinked == ["clip-1.json", "clip-1.mp4", "clip-1.upload.json"]
         assert freed == clip.record_bytes + 10
         assert sorted(os.listdir(folder_of(root))) == ["clip-2.json", "clip-2.mp4"]
         assert [c.clip_id for c in store.view(WORKFLOW_ID).clips] == ["clip-2"]
@@ -839,10 +1183,14 @@ _RECORD_KINDS = ("valid", "valid", "valid", "not_json", "other_id", "other_workf
 _MEDIA_KINDS = ("right", "right", "right", "wrong_size", "missing", "link",
                 "second_link", "directory")
 
+_STATE_KINDS = ("absent", "absent", "uploaded", "pending", "garbage", "link",
+                "directory", "second_link", "too_large")
+
 _entry = st.fixed_dictionaries({
     "clip_id": st.sampled_from(["a", "b", "c", "d", "e", "f", "g", "h"]),
     "record": st.sampled_from(_RECORD_KINDS),
     "media": st.sampled_from(_MEDIA_KINDS),
+    "state": st.sampled_from(_STATE_KINDS),
     "start_ts": st.integers(min_value=BASE_TS, max_value=BASE_TS + 3),
     "size": st.integers(min_value=1, max_value=64),
 })
@@ -907,6 +1255,24 @@ def _build(root, outside, entries):
             os.link(record_path, os.path.join(outside, "record-link-%d" % index))
         if os.path.isfile(record_path) and not os.path.islink(record_path):
             _stamp(record_path)
+        state_path = os.path.join(folder, clip_id + ".upload.json")
+        kind = entry["state"]
+        if kind in ("uploaded", "pending"):
+            write(state_path, state_bytes(kind))
+        elif kind == "garbage":
+            write(state_path, b"{")
+        elif kind == "link":
+            write(os.path.join(outside, "state-%d" % index), state_bytes())
+            os.symlink(os.path.join(outside, "state-%d" % index), state_path)
+        elif kind == "directory":
+            os.mkdir(state_path)
+        elif kind == "second_link":
+            write(state_path, state_bytes())
+            os.link(state_path, os.path.join(outside, "state-link-%d" % index))
+        elif kind == "too_large":
+            write(state_path, b" " * (MAX_STATE_BYTES + 1))
+        if os.path.isfile(state_path) and not os.path.islink(state_path):
+            _stamp(state_path)
 
 
 def _model(root):
@@ -938,6 +1304,20 @@ def _model(root):
     return [clip_id for _start, clip_id in sorted(clips, reverse=True)], skipped
 
 
+def _model_state(root, clip_id):
+    """The upload state of a listed clip, worked out by path."""
+    path = os.path.join(folder_of(root), clip_id + ".upload.json")
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        return None, 0
+    if not stat.S_ISREG(status.st_mode) or status.st_nlink != 1 \
+            or status.st_size > MAX_STATE_BYTES:
+        return None, 0
+    with open(path, "rb") as handle:
+        return parse_upload_state(handle.read()), status.st_size
+
+
 class TestTheListEqualsTheFolder:
     """**Feature: deployed-workflow-clip-playback, Property 1: The list
     equals the folder**
@@ -946,7 +1326,9 @@ class TestTheListEqualsTheFolder:
     clip ids whose record passes ``parse_record`` and whose media is a
     regular file with one link and the record's size, ordered by
     ``(startTs, clipId)`` descending, and ``skipped`` counts the other
-    records.
+    records. Whatever lies beside a clip under the name of its upload
+    state changes neither: it is the clip's state when it is a small
+    regular file with one link, and a stray otherwise.
 
     **Validates: Requirements 2.3, 2.4, 3.1, 3.5**
     """
@@ -969,6 +1351,11 @@ class TestTheListEqualsTheFolder:
                     opened_media = store.open_media(WORKFLOW_ID, clip.clip_id)
                     assert opened_media is not None
                     os.close(opened_media.fd)
+                    assert (clip.upload, clip.upload_bytes) == _model_state(
+                        root, clip.clip_id)
+                assert view.bytes == (
+                    sum(clip.bytes for clip in view.clips)
+                    + sum(stray.bytes for stray in view.strays))
                 listed = {clip.clip_id for clip in view.clips}
                 for clip_id in "abcdefgh":
                     if clip_id not in listed:

@@ -24,7 +24,8 @@ Requirement 7; design 4.3).
    a subdirectory, any other name;
 2. keeps at most ``MAX_CLIPS_PER_WORKFLOW`` clips in a folder;
 3. removes published clips, the oldest first over all workflows, while
-   everything under the root occupies more than the bound;
+   everything under the root occupies more than the bound. A clip's
+   upload state, when it has one, counts and goes with it;
 4. removes folders that have been empty for the grace period;
 5. remembers the bytes in use for the list route.
 
@@ -242,7 +243,7 @@ class ClipRetention:
                 return
             removed_clips += 1
             removed_bytes += freed
-            used_bytes -= clip.record_bytes + clip.media_bytes
+            used_bytes -= clip.bytes  # record, media and upload state
 
         for workflow_id, clip in doomed:
             remove(workflow_id, clip)
