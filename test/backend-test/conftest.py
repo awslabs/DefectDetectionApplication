@@ -113,3 +113,65 @@ def setup_teardown_actions():
     
     if os.path.exists(pytest.infer_out_path):
         shutil.rmtree(pytest.infer_out_path)
+
+
+# Import-origin check.
+# The tests must exercise the backend of the checkout this conftest belongs
+# to. Every backend image keeps its own copy of the backend in /, and a
+# sys.path entry ahead of the checkout's src/backend makes a test import that
+# copy instead: the run then passes or fails on code that is not under test.
+# After each test, fail if a top-level backend module was imported from a file
+# outside the checkout. Each name is reported once per run. Modules without a
+# file (test doubles placed in sys.modules) and names the checkout's backend
+# does not have are not judged. A --noconftest run does not load this check.
+_CHECKOUT_ROOT = os.path.realpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+)
+
+
+def _backend_top_level_names(backend_dir):
+    """Importable top-level names of the checkout's backend: its packages and
+    its modules."""
+    names = set()
+    try:
+        entries = os.listdir(backend_dir)
+    except OSError:  # no backend next to these tests: nothing to judge
+        return names
+    for entry in entries:
+        path = os.path.join(backend_dir, entry)
+        if os.path.isfile(os.path.join(path, "__init__.py")):
+            names.add(entry)
+        elif entry.endswith(".py") and entry != "__init__.py" and os.path.isfile(path):
+            names.add(entry[:-3])
+    return names
+
+
+_BACKEND_NAMES = _backend_top_level_names(os.path.join(_CHECKOUT_ROOT, "src", "backend"))
+_REPORTED_OUTSIDE = set()
+
+
+def _backend_modules_outside_checkout(names):
+    """(name, file) of each named module that was imported from a file outside
+    the checkout."""
+    inside = os.path.join(_CHECKOUT_ROOT, "")
+    outside = []
+    for name in sorted(names):
+        path = getattr(sys.modules.get(name), "__file__", None)
+        if isinstance(path, str) and not os.path.realpath(path).startswith(inside):
+            outside.append((name, path))
+    return outside
+
+
+@pytest.fixture(autouse=True)
+def backend_imported_from_checkout():
+    yield
+    outside = _backend_modules_outside_checkout(_BACKEND_NAMES - _REPORTED_OUTSIDE)
+    if outside:
+        _REPORTED_OUTSIDE.update(name for name, _ in outside)
+        pytest.fail(
+            "backend code was imported from outside the checkout (%s): %s. "
+            "This run did not test the checkout's backend. See \"Running the "
+            "backend tests inside the flask-app image\" in test/README.md."
+            % (_CHECKOUT_ROOT, "; ".join("%s imported from %s" % item for item in outside)),
+            pytrace=False,
+        )
