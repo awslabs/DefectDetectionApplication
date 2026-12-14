@@ -152,6 +152,14 @@ jobs:
       # not hold, and a test file that fails collection fails this required
       # check. The shared install stays as it is, so that no other step gains
       # a package that would make its skipped tests run.
+      #
+      # FastAPI, uvicorn, httpx and pydantic have the pins of
+      # src/backend/requirements.txt. anyio is not listed there: 4.16.0 is the
+      # release that the LocalServer image builds and this step resolved when
+      # the pin was set. Starlette 0.36.3's TestClient, which
+      # test_control_server.py imports, uses anyio.abc.BlockingPortal, and
+      # anyio 4.16.0 warns that this alias is deprecated. A release without
+      # the alias would fail that file's collection.
       - name: llama.cpp runtime suites
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -160,7 +168,8 @@ jobs:
           python -m venv "$RUNNER_TEMP/llamacpp-venv"
           "$RUNNER_TEMP/llamacpp-venv/bin/python" -m pip install --quiet \
             pytest hypothesis pyyaml requests jsonschema \
-            fastapi==0.109.2 uvicorn==0.23.2 httpx==0.24.1
+            fastapi==0.109.2 uvicorn==0.23.2 httpx==0.24.1 \
+            anyio==4.16.0 pydantic==2.6.4
           "$RUNNER_TEMP/llamacpp-venv/bin/python" -m pytest --noconftest \
             -p no:cacheprovider -v test/backend-test/llamacpp_runtime
 
