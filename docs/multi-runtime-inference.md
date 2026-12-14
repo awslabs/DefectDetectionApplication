@@ -743,18 +743,25 @@ is fixed by a reconciler in the backend itself.
 daemon thread named `vllm-reconciler` (vLLM-free images — JP5 default,
 x86 — never import or construct it; their startup sequence is unchanged):
 
-- **One-shot scan.** One snapshot of the model repository at backend
+- **One-shot scan, after a wait.** One snapshot of the model repository,
+  taken `RECONCILE_LIFECYCLE_GRACE_SECONDS` (30 s) after the backend's
   start: models in state STAGED (explicitly unloaded / tombstoned models
-  are excluded — see §23.2), sorted by name for a deterministic order. No
-  periodic re-scan; every backend start runs a fresh one.
+  are excluded — see §23.2), sorted by name for a deterministic order. The
+  wait lets the model components' own Shutdown and Startup go first, so
+  that a LocalServer restart loads a model once (§23.4). No periodic
+  re-scan; every backend start runs a fresh one.
 - **Sequential loopback re-drive.** Each candidate load is issued through
   the SAME loopback model-control endpoint the component Startup uses —
   `POST http://127.0.0.1:{VLLM_RUNTIME_PORT}/v2/repository/models/{m}/load`
   — never `manager.load()` directly, so engine construction happens on the
-  runtime server's event loop and concurrent loads (e.g. a component
-  Startup racing the reconciler on a fresh deploy) serialize to exactly
+  runtime server's event loop, and two load requests for one model that
+  race (a component Startup's and the reconciler's) serialize to exactly
   ONE engine construction. The state is re-checked right before each POST
-  and LOADING/READY models are skipped.
+  and LOADING/READY models are skipped. That guarantee covers two racing
+  loads and nothing more. At a LocalServer restart the model component's
+  Shutdown runs as well, and before the wait existed its unload came
+  between the two loads: the engine was built, unloaded and asked for
+  again (§23.4).
 - **Bounded retries.** `RECONCILE_RETRY_BACKOFF_SECONDS = (30, 120, 480)`
   — 4 attempts total, ~10.5 min worst case, never a retry storm. Each
   failed attempt applies the same KV-cache-OOM single unload→reload
@@ -812,6 +819,97 @@ category) now tell the truth about the post-restart lifecycle:
   schedule is exhausted, the model reports FAILED with the retained
   backend failure reason — never an indefinite "LOADING" with no load in
   flight.
+
+### 23.4 LocalServer restarts: the model component's lifecycle goes first
+
+Every model component declares a HARD dependency on the LocalServer
+component, so Greengrass restarts every model component whenever
+LocalServer restarts, and an update of LocalServer is such a restart. For
+a vLLM model component that means its Shutdown
+(`vllm_model_prep.py --cleanup`: an unload request, then the staged
+directory is removed) followed by its Startup (the model is staged again
+and a load is requested). Both talk to the backend that has just started.
+
+**The double load.** A reconciler that scanned at backend start loaded the
+still-staged model at once. The Shutdown's unload waited behind that load
+(the runtime server has one event loop, and an engine construction holds
+it), then unloaded the new engine, and the Startup asked for a second
+load a fraction of a second later. What that load met depends on the
+platform:
+
+- **JetPack 6.** The engine lives in the backend process (vLLM 0.9.3, the
+  V0 engine), and at that moment the unload has returned none of its
+  memory. On a device that cannot hold the model twice, the device memory
+  preflight refused the second load. The Startup script exits 0 on a
+  refusal, so the component read RUNNING and the deployment COMPLETED
+  while the model stayed `FAILED` with a `preflight-refused:` reason, and
+  nothing retried.
+- **JetPack 7.** The engine core is a child process that exits at the
+  unload, so its memory was back. The model ended READY after two engine
+  constructions.
+
+**The wait.** The reconciler waits `RECONCILE_LIFECYCLE_GRACE_SECONDS`
+(30 s) before its scan. Only its own thread waits; the runtime server
+answers meanwhile. The Shutdown's unload meets a runtime with no engine
+and is answered at once, the script removes the staged directory, and the
+Startup's load is the only engine construction. That load starts when the
+Startup asks for it, not after the 30 s. When the wait ends, the
+reconciler finds the model LOADING or READY and has nothing to do. A
+backend with the wait logs this line when it starts:
+
+```
+vLLM reconciler: waiting 30 seconds for the model components' Shutdown and Startup before the staged-model scan
+```
+
+The 30 s come from the Shutdown's connect schedule
+(`model_autostart_utils.wait_for_server`): it tries the runtime's port 0,
+3, 9, 21 and 45 s after it began. A Shutdown that began before the
+runtime listened therefore delivers its unload at most 24 s after the
+listen, the largest gap between two tries, and 30 s adds a margin. A
+Shutdown that began more than 45 s before the listen has given up and
+removed the staged directory, so nothing of it is left to wait for.
+
+**What the wait costs and where it ends.**
+
+- It is a time window, not a handshake. An unload that arrives after the
+  wait meets the reconciler's load and brings the second load back, as
+  before.
+- It is also paid where no model component restarts: after a backend
+  crash, a `docker restart` of the backend container or the runtime's
+  self-restart, the reload starts 30 s later than it used to. Until then
+  the staged model reports `LOADING` (§23.3), and the Triton load
+  watchdog, which defers its self-heal while a vLLM model reports
+  `LOADING`, defers that much longer.
+- A workflow's LLM node keeps polling a model that is loading for 240 s
+  (`LLM_LOADING_BUDGET_SEC`). A run that starts with the backend
+  therefore needs the wait plus the engine construction to stay under
+  240 s, which leaves 210 s for the construction. The constructions on
+  record for JetPack 6 and JetPack 7 devices between 2026-08-20 and
+  2026-12-13, for 7B and 8B vision-language models, took 68 to 172 s.
+
+**Not fixed: the model component alone, on JetPack 6.** When the vLLM
+model component itself is restarted or updated while LocalServer keeps
+running, its Shutdown unloads the engine and its Startup asks for a load
+in the same backend process. On JetPack 6 that load is refused as
+described above, on a device that cannot hold the model twice, and the
+model stays `FAILED`. On such a device another restart of the component
+or an explicit load request is refused too: the backend process keeps
+part of the unloaded engine's memory until it exits. The same end state
+follows when the LocalServer build that starts has no wait, at a restart
+of such a build or at an update to one.
+
+- **Recovery:** restart the backend container. The new process holds
+  none of the old engine's memory, and its reconciler loads the staged
+  model (after its wait, on a build that has it). The restart interrupts
+  running workflows and also unloads the vision models, so check
+  afterwards that every model is READY again.
+- **Workaround for a LocalServer build without the wait:** remove the
+  vLLM model component from the deployment, restart or update
+  LocalServer, then add the component back. The model is then loaded
+  once, by its component's Startup.
+
+The steps for an operator are in the README, under
+[LLMs and LocalServer restarts](../README.md#llms-and-localserver-restarts).
 
 ## 24. RF-DETR-Seg (instance and semantic modes)
 
