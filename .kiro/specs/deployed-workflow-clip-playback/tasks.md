@@ -17,7 +17,7 @@ Order of work:
 6. The clip uploader: the module, its additions to Part A's files, its tests, its documentation and its checks on a development machine.
 7. After the owner's go-ahead: the branch pushed without a pull request, a JetPack 6 build of it, and the check on a device from that build (`.kiro/steering/builds.md`).
 
-**State on 2026-12-13.** Tasks 1 to 10, 11.1 and 16.1 to 16.5 are done on a development machine. Their results are in "Results on the branch" and under the tasks. Nothing has left that machine: the branch is not pushed, no component is built from it, and no device, account or bucket was changed. Tasks 11.2, 12 to 15, 16.6 and 17 are open: they need the review, the owner's go-ahead or a device.
+**State on 2026-12-14.** Tasks 1 to 16 are done. Tasks 1 to 10, 11.1 and 16.1 to 16.5 were done on a development machine, and their results are in "Results on the branch" and under the tasks. After the review and the owner's go-ahead of 2026-12-13 the branch was pushed without a pull request, the JetPack 6 component 1.0.87 was built from the pushed commit `5083f5c2`, and tasks 13 to 15 and 16.6 were carried out on one JetPack 6 device. Their results are in "Results on a device" and under the tasks. Task 17 is open: it belongs to the pull request.
 
 **No task is optional.** The tests are part of each task, so the `*` marker of other plans is not used.
 
@@ -113,7 +113,29 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
 | The publisher rehearsal (10.4) | 33 of 33 checks, the three browsers on the helper's newest clip among them |
 | The specification against the branch, the identifier scan and the tracked-paths check (11.1) | 18 of 18 checks; no identifier, with the scan's control at 6 of 6, and no media or model file; every tracked path passes |
 
-**Not verified:** anything on a device, an upload to a real bucket, Safari, a browser on a phone, any variant other than JetPack 6, and CodeQL. The Notes say more.
+**Not verified on a development machine:** anything on a device and an upload to a real bucket, which "Results on a device" has; Safari, a browser on a phone, any variant other than JetPack 6, and CodeQL, which stay open. The Notes say more.
+
+### Results on a device
+
+On one JetPack 6 device, on 2026-12-13, with the component version 1.0.87 that the Build Fleet built from the pushed commit `5083f5c2`. Until then the device ran version 1.0.85 of the variant, with three models and three earlier workflow registrations.
+
+| Check | Result |
+|---|---|
+| The build (task 12): one job for the JetPack 6 variant, with the commit's SHA as its ref | Succeeded at the first try in 32 minutes and published 1.0.87 as the variant's newest version. The job's source ref and the build agent's log name the pushed commit, and the published backend image holds the commit's files. In the image: 139 backend unit tests, the stream camera components gate with 22 tests, the preservation suite with 174 passed and 13 skipped, and the security suites passed |
+| The version change (13) | Healthy on 1.0.87 408 s after the deployment was created. The backend did not answer for 13 s and the device web UI for 7 s. The three models were ready again by themselves after 2 min 47 s. No restore was needed |
+| `/aws_dda/clips` (13) | Created by LocalServer: `dda_admin_user:dda_admin_group`, mode 770 |
+| Clips of the first producer, published by its session tool as a user that is not root and has the group (13) | 123 clips, 1.81 GB. The list has 123 and skips none, every whole read over HTTP has the SHA-256 of its record, and every faces mark equals its record: 13 of 13 checks. Nine clips, one per kind and picture size, decoded on the device, have the frame counts of their records |
+| The files of this change in the running backend container (13) | The eight backend files have the SHA-256 of the commit's files, and the device serves the web UI bundle of the published image |
+| The protocol script of 10.1 against the device, for a 30 MB clip (13) | 17 of 17 checks. Three of its cases were not run there: they write into the clip folder or need the stand-in's probe |
+| The browser script of 10.2 against the device's own web UI (13) | Chromium 153, Firefox 155 and WebKit 26.6: 72 of 72 checks. In each engine three clips play and are sought in |
+| What ran on the device before (13) | Its registrations, models and components read as before. The backend's container kept its start time and its restart count of 0 in 80 samples, one a minute. A manual run of an earlier workflow ended after the change as it ended before it |
+| New clips while a workflow and its producer run (14) | Three producer runs published 6, 18 and 45 clips, and each is listed with the bytes the producer wrote. On a page left open in the three browsers during the first run, each of its six new rows appeared 1.3 to 10.2 s after its `publishedAt`, without a reload, and the clip played: 36 of 36 checks |
+| Requirement 11.5 (14) | In three rounds the minute with ten whole reads of a 30 MB clip had 100.0 %, 99.9 % and 100.5 % of the runs of the minute before, at about 150 runs a minute. The backend did not restart |
+| The bound, over a soak of 30 minutes of runs (14) | With `workflowClips.retentionBytes` merged to 2,480,592,067 for 67.5 minutes, the bytes in use were at most the bound in each of the 550 samples after the first pass that reached it, the bytes on disk were at most 54 MiB above it between two passes, the 89 clips that were removed were the oldest, and nothing restarted: 11 of 11 checks. The nucleus handed the number over as a float with a whole value |
+| The upload test (16.6) | On for 13.5 minutes, with `requireFaceBlur` true and `maxBytesPerSecond` 524,288. The 24 clips of the last 24 hours, 252 MB, arrived as 48 objects, each at its first try, and each media object read back has the SHA-256 of the device's record. The device's interface sent 470,692 B/s on average, 89.8 % of the limit. Neither configuration revision restarted LocalServer |
+| The end state (15) | The device keeps 1.0.87, the published clips, and the workflow deployed and paused with its stream stopped. The way back to 1.0.85 is written down and was not deployed |
+
+**Not verified on a device:** the token path of the media route with sign-in on; Safari, a browser on a phone and the owner's own browser; an upload to a bucket in another region; an upload that fails and is tried again; any variant other than JetPack 6. The Notes say more.
 
 ## Task Dependency Graph
 
@@ -294,24 +316,31 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
     - Done: 33 of 33 checks. The helper published 12 clips over two starts and the session tool 12 more. Every clip read over HTTP has the bytes that were written. Chromium, Firefox and WebKit then play the clip that was published last, through the Clips section of the branch's UI: 15 of 15 checks in each.
     - _Requirements: 1.2, 1.4, 1.5, 3.6_
 
-- [ ] 11. Checkpoint before anything leaves the development machine
+- [x] 11. Checkpoint before anything leaves the development machine
   - [x] 11.1 The scripts
     - A script compares the specification with what was built: the files of design 14, new, changed and not changed, against `git diff --name-status origin/main...HEAD`; the names of the design's signature blocks against the code; every acceptance criterion against a ticked task, apart from the two that only a device can show (11.5 and 12.6); every test file of design 12, and a tagged test for each of the eight properties; that the uploader imports the cloud client only where it uploads, and that Part A's modules do not import the uploader.
     - A script scans the branch's added lines, file names and commit messages: no footage, clip or model file, and no device name, account id, address, bucket name or user name of a lab.
     - `python3 .github/scripts/check_windows_paths.py` passes.
     - Done: the specification check passes 18 of 18. The scan finds no identifier in the lines, the file names and the commit messages that the branch adds, its control finds 6 of 6 made-up identifiers, no added file is of a media or model type, and the largest added file is the design, about 130 KB. The tracked-paths check passes.
     - _Requirements: 12.2, 12.4, 12.5, 13.5_
-  - [ ] 11.2 The change is reviewed, and the review's verdict goes to the owner with the request for the go-ahead.
+  - [x] 11.2 The change is reviewed, and the review's verdict goes to the owner with the request for the go-ahead.
+    - Done: the review approved the change in its third pass, on 2026-12-13, with no finding open. Its verdict went to the owner with the request, and the owner agreed the same day.
     - _Requirements: 12.6_
 
-- [ ] 12. USER ACTION, on the owner's go-ahead: push and build
+- [x] 12. USER ACTION, on the owner's go-ahead: push and build
   - Pre-build checks of `.kiro/steering/builds.md`: no build running, no Portal deploy in flight, no `cdk.out`, `GUARD_SUITE` and the preservation suite green on the head that is built. No preservation-tracked file changes, so no baseline changes.
   - Push the branch without force and without a pull request.
   - One Build Fleet build of the pushed commit for the JetPack 6 variant, submitted with the commit's 40-character SHA as its ref. It becomes the variant's newest version.
   - The build was made from the pushed commit: the job's source ref, and the SHA its log names.
+  - Done on 2026-12-13:
+    - Every pre-build check passed on the head. The branch was pushed at `5083f5c2`, and no workflow of the repository ran on the push.
+    - One job built that commit in 32 minutes, at the first try, and published version 1.0.87 as the variant's newest.
+    - The job's source ref, the build agent's log and its build event carry the commit's SHA. The published backend image's layers of `workflow_engine` and `endpoints` hold the commit's files with equal SHA-256, and the component's artifact holds its host scripts.
+    - In the image: 139 backend unit tests passed; the stream camera components gate passed with 22 tests, which the development machine could not run; the preservation suite passed with 174 and 13 skipped; the other security suites passed with 11, 8, 24, 20, 19 and 17 tests.
+    - The build server's layer cache ended before the image's package installs, so they ran again. Against the image of 1.0.85, 28 Python packages and 32 Debian packages have another version, and none is added or removed. No file of this branch changes them.
   - _Requirements: 12.6_
 
-- [ ] 13. USER ACTION: playback on a JetPack 6 device, from the built component
+- [x] 13. USER ACTION: playback on a JetPack 6 device, from the built component
   - A deployment revision that changes the LocalServer version only. LocalServer comes up healthy; if it does not, or something that worked before does not, the version that ran before is restored.
   - `/aws_dda/clips` exists, owned by `dda_admin_user:dda_admin_group` with mode 770.
   - Clips of the first producer are published by a process that is not root and has the group. The number listed equals the number published; every clip read over HTTP has the SHA-256 of its record; every faces mark equals its record.
@@ -320,20 +349,39 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
   - What ran on the device before still works: its registrations, models and components read as before, and the backend's restart count is unchanged over 30 minutes.
   - The upload is not configured on the device, and the backend has started no uploader thread and has not imported the cloud client for it.
   - Not checked unless sign-in is switched on for the check: the token path of the media route on a device.
+  - Done on 2026-12-13, from version 1.0.85 to 1.0.87:
+    - The revision changed the LocalServer version only. The device was healthy on 1.0.87 408 s after the deployment was created. The backend did not answer for 13 s and the device web UI for 7 s, and the three models were ready again by themselves after 2 min 47 s. No restore was needed: 27 of 27 checks.
+    - `/aws_dda/clips` was there with that owner and mode.
+    - The first producer's session tool published 123 clips, 1.81 GB, as a user that is not root and has the group. The list has 123 and skips none, every whole read has the SHA-256 of its record, and every faces mark equals its record: 13 of 13 checks. Nine clips, one per kind and picture size, were decoded on the device and have the frame counts of their records.
+    - The eight backend files of this change in the running container have the SHA-256 of the commit's files, and the web UI the device serves is the bundle of the published image.
+    - The protocol script passes 17 of 17 checks against the device for a 30 MB clip. Three of its cases were not run there, because they write into the clip folder or need the stand-in's probe. Chromium 153, Firefox 155 and WebKit 26.6 each play three clips from the device's own web UI and seek in them: 72 of 72 checks.
+    - The registrations, models and components read as before the change. The backend's container kept its start time and its restart count of 0 in 80 samples, one a minute. A manual run of an earlier workflow ended after the change as it ended before it.
+    - The upload was not configured, no entry of the list carried an upload state, and the backend logged no line of the uploader. Whether an uploader thread ran or the cloud client was imported was not looked at inside the device's backend process: the test of task 16.3 shows that on a development machine.
+    - Sign-in was not switched on, so the token path of the media route was not checked on the device.
   - _Requirements: 1.2, 1.5, 3.1, 4.1, 4.2, 9.1, 9.6, 10.2, 12.1, 12.6_
 
-- [ ] 14. USER ACTION: new clips, the cost and the bound, on the same device
+- [x] 14. USER ACTION: new clips, the cost and the bound, on the same device
   - With a workflow and its producer running, every clip the producer finishes is listed with equal bytes, and its row appears on the open page without a reload.
   - Requirement 11.5: ten whole reads of a 30 MB clip in a row do not lower the workflow's run rate by more than 10 %, and the backend does not restart. The minute that holds the reads is compared with the minute before, because ten local reads take only a few seconds.
   - The bound over a 30-minute soak, with `workflowClips.retentionBytes` merged to a low value for its length and reset afterwards: the bytes in use stay within the bound after each pass, the clips removed are the oldest, the change needs no restart. The record says in which form the nucleus handed the number over.
+  - Done on 2026-12-13, with the workflow at about 2.5 runs a second:
+    - Three producer runs published 6, 18 and 45 clips, the last over 30 minutes of runs. Each clip is listed with the bytes the producer wrote, 0.1 to 4.8 s after its file was finished. On a page left open in Chromium, Firefox and WebKit during the first run, each of its six new rows appeared 1.3 to 10.2 s after its `publishedAt`, without a reload, and the clip played: 36 of 36 checks.
+    - Requirement 11.5: in three rounds the minute with the ten reads had 100.0 %, 99.9 % and 100.5 % of the runs of the minute before, at about 150 runs a minute. The ten reads took about 1 s. The backend did not restart: 8 of 8 checks.
+    - The bound: `retentionBytes` was merged to 2,480,592,067, the bytes in use plus 400 MiB, for 67.5 minutes. The list showed the value 12 s after the revision was created, without a restart. The bytes in use were at most the bound in each of the 550 samples after the first pass that reached it, and between two passes the bytes on disk were at most 54 MiB above it. The 89 clips that were removed were the oldest, and a removed clip answers 404: 11 of 11 checks.
+    - The nucleus handed the number over as a float with a whole value, `2.480592067E9`. After the reset the bound read 8,589,934,592 again, and the removed clips were published again.
   - _Requirements: 3.6, 7.1, 7.2, 7.3, 7.5, 8.5, 11.5_
 
-- [ ] 15. USER ACTION: the end state, and the record
+- [x] 15. USER ACTION: the end state, and the record
   - The device is left in the state the owner agreed to, with the way back to the earlier LocalServer version written down.
   - The results of tasks 12 to 14 and 16.6 are recorded here, with the build's version and without a device name, account or address.
+  - Done on 2026-12-13:
+    - The device keeps version 1.0.87, the published clips and the producer's files. The workflow stays deployed and paused, and its stream and the producer are stopped. 192 clips are listed, and each whole read has the SHA-256 of its record.
+    - What that state costs the device: LocalServer tries the stream's address every 30 s, which is 2,851 worker starts a day, with the backend at 1 % of one processor core, and it keeps the workflow's newest 200 runs in memory, 203 MB. The backend's processes and threads did not grow over the ten minutes that were watched, and no run was added to memory after the pause.
+    - The way back is a deployment document with the components of the revision in force and LocalServer 1.0.85. It was checked and not deployed: 1.0.85 is still published with its images, and the components that depend on LocalServer accept it. On 1.0.85 the clip folder stays, and nothing lists or bounds it.
+    - The results are under tasks 12 to 14 and 16.6 and in "Results on a device". The commit that records them changes this file only: the component 1.0.87 was built from the commit before it.
   - _Requirements: 12.5, 12.6_
 
-- [ ] 16. The clip uploader (Part B), built by the owner's decision on Q1
+- [x] 16. The clip uploader (Part B), built by the owner's decision on Q1
   - [x] 16.1 `src/backend/workflow_engine/clips/uploader.py` (design 6)
     - `parse_upload_section` and `UploadConfig`: the `upload` object of `workflowClips`. Off without a word while the section is absent or `enabled` is false. Off with one WARNING per distinct problem, which names the key, for anything that is not valid, a key the section does not know included.
     - `ClipUploadReconciler`, a second listener of the configuration poller: it starts, replaces or stops the one `ClipUploader` without a restart, and nothing is uploaded without the device's thing name.
@@ -361,12 +409,18 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
     - The protocol of 10.1 with the uploader switched on in the stand-in device API, against a stand-in for the cloud that refuses one clip: every check of Part A again, and the list carries each clip's `upload` and names no bucket and no key. Done: 36 of 36 checks under each framework generation.
     - The shipped uploader, with its own client factory and transfer settings, inside a backend image without a network, against a stand-in for S3 on the loopback address, over HTTPS as a device speaks to S3 and over HTTP, in the JetPack 6, 5 and 7 backend images. Done: 41 of 41 checks in each image over each transport. 51 clips of the first producer, 332 MB, arrived with the SHA-256 of their records, 7 of them in parts of at most 8 MiB; every request was signed and carried the expected owner; at most one request was in flight; an upload of 96 MiB held 10.6 to 11.2 MiB; switched off in flight, the worker ended after 3.9 to 4.3 s and the upload in parts was aborted; a refused upload left `pending` with S3's code.
     - The bandwidth limit (17.4), in that check and in a check of its own, in the same images over both transports. Done: under 4 MiB/s, from a first-stage clip's first byte until the next clip began, 3.45 to 3.60 MiB/s. In backlogs of files of 200 KiB, 430 KiB, 1 MiB and 2 MiB under 1 MiB/s and under 65,536 B/s, from a clip to the next at most 0.8999 of the limit in each of 96 backlogs, and 0.875 to 0.900 of it over a backlog. The same backlogs at the head of revision 3, before the worker's wait between clips: up to 1451 times the limit over HTTPS and 506 times over HTTP. The bytes of an object leave in pieces, 1 MiB over HTTPS, and an object of less than 1.25 MiB in one go: 4 of 4 checks in each of the six runs. A request of 1 MiB that the client repeated by itself stayed within the limit, and one of 200 KiB arrived 124 to 174 KiB beyond it. With a real worker thread the wait between two clips is in force, and switched off during it the worker ended after 0.005 s: 5 of 5 checks in each of the six runs. The check with which the review measured the limit, unchanged: none of its 9 backlogs above it.
-    - The same check beside a thread that stands in for the engine's Python work: while 433 MB were uploaded without a limit, at 66 to 83 MB/s, that thread kept 0.81 to 0.89 of its rate at rest. A guard, not a pass mark.
+    - The same check beside a thread that stands in for the engine's Python work: while 433 MB were uploaded without a limit, at 53 to 83 MB/s, that thread kept 0.82 to 0.96 of its rate at rest. A guard, not a pass mark.
     - The scripted browser of 10.2 with the uploader on: the Cloud column beside Faces, each clip's state and reason as the list gives them, no state word broken, the Download links in view. Done: 75 of 75 checks in Chromium, Firefox and WebKit.
     - The cost guard of 10.3 with the uploader configured and at rest. Done: 5 of 5 pass marks under each generation, with the figures of 10.3 within a few percent: one reader 158 and 126 MB/s, the stand-in thread at 0.96 and 0.96.
     - _Requirements: 15.1, 15.2, 15.3, 16.1, 16.2, 16.4, 17.1, 17.4, 17.6, 18.2, 18.3, 19.3_
-  - [ ] 16.6 USER ACTION, after task 13: on a device, the upload switched on by a configuration revision for a bounded test, the objects read back with their hashes, and the section reset.
+  - [x] 16.6 USER ACTION, after task 13: on a device, the upload switched on by a configuration revision for a bounded test, the objects read back with their hashes, and the section reset.
     - This also shows what no test on a development machine can: the device's credentials from the token exchange, the role's grant, the bucket's region and the uplink.
+    - Done on 2026-12-13, between two configuration revisions 13.5 minutes apart, with `requireFaceBlur` true and `maxBytesPerSecond` 524,288, into a bucket of the device's account:
+      - The 24 clips of the last 24 hours, 252 MB, were uploaded as 48 objects, each at its first try, six of the media objects in four parts each. The older clips read skipped as too old.
+      - Read back, every media object has the SHA-256 and the size of the device's record and of the producer's file, and every record object is the device's record with `deviceId` and `uploadedAt`.
+      - Over the upload the device's interface sent 470,692 B/s on average, 89.8 % of the limit, and from one clip to the next 467,704 B/s.
+      - Neither revision restarted LocalServer. After the reset the list carries no upload state.
+      - Shown for that device and bucket: the device's credentials from the token exchange, the role's grant and the uplink. Not shown: a bucket in another region, the grant that the Portal's policy gives by itself, because the device's role allowed more, an upload in parts that has to be aborted, and an upload that fails and is tried again.
     - _Requirements: 15.2, 16.1, 16.2, 19.1, 19.2_
 
 - [ ] 17. At the pull request, not before task 13 has passed
@@ -381,9 +435,9 @@ On a development machine, on 2026-12-12 and 2026-12-13, on the trees the branch 
 - The change adds no dependency, no database migration and no feature floor. A device with an earlier LocalServer has no Clips section and no clip routes. The uploader uses the `boto3` that the backend images already carry.
 - The clip folder is keyed by the workflow id, so every version of a workflow shows the same clips, and the clips stay when a version is replaced or the workflow is removed. Only the bound removes them.
 - A registration that was removed keeps its page: `GET /workflows/registrations` lists only registered and invalid registrations, but `GET /workflows/registrations/{registration_id}` and the details page answer for any row. The clips of a removed workflow can still be opened by the page's address, not from the list.
-- A deployed workflow with a stream camera holds its stream session while it is registered, paused or not (`src/backend/workflow_engine/stream_leases.py`). Playback does not need the stream. Whether a device is left with such a workflow registered, and its stream stopped, is part of the end state of task 15.
-- The token path of the media route is covered by task 4.4 on a development machine, and by the probe of the real application in task 5. On a device it is checked only if sign-in is switched on for the check.
+- A deployed workflow with a stream camera holds its stream session while it is registered, paused or not (`src/backend/workflow_engine/stream_leases.py`). Playback does not need the stream. Whether a device is left with such a workflow registered, and its stream stopped, is part of the end state of task 15. The device of task 15 was left so, by the owner's choice.
+- The token path of the media route is covered by task 4.4 on a development machine, and by the probe of the real application in task 5. On a device it is checked only if sign-in is switched on for the check, and it was not switched on.
 - **The upload is off on every device until its configuration turns it on.** A build from this branch uploads nothing by itself. Three of its rules are decisions the owner may want different (design 15): a key the section does not know switches the upload off, `requireFaceBlur` is off by default, and only clips of the last 24 hours are uploaded by default.
 - `maxBytesPerSecond` bounds an average, from one clip to the next, and the uploader aims at nine tenths of it. The traffic is not smoothed: an object leaves in pieces of about 1 MiB, each at the speed of the line (requirement 17.4, design 6). This is a fourth decision the owner may want different (design 15).
-- No clip was uploaded to a real bucket. Every test and every check of task 16 uses a stand-in for S3. The device's credentials, the role's grant, the bucket's region and the uplink are shown by task 16.6 only.
-- Not verified by this plan: Safari and a browser on a phone; any variant other than JetPack 6 (Q4), apart from the uploader's S3 client, which was run in the JetPack 5 and 7 backend images; CodeQL on the branch, which runs at the pull request.
+- Tasks 16.1 to 16.5 use a stand-in for S3. Task 16.6 uploaded 24 clips from a device to a real bucket: it shows the device's credentials, the role's grant and the uplink for that device and that bucket, and nothing about a bucket in another region.
+- Not verified by this plan: Safari and a browser on a phone; any variant other than JetPack 6 (Q4), apart from the uploader's S3 client, which was run in the JetPack 5 and 7 backend images; CodeQL on the branch, which runs at the pull request; the token path of the media route on a device with sign-in on; an upload to a bucket in another region.
