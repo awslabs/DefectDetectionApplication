@@ -1,15 +1,16 @@
 /*
  * Tests for the pure helpers of the Clips section
- * (deployed-workflow-clip-playback Requirements 8.2, 8.4, 10.1, 13.3 and
- * 18.3): the three faces marks, lengths and sizes at their edges, the
- * label, the version, the flagged text, the kinds, the two filters and the
- * state of a clip's upload.
+ * (deployed-workflow-clip-playback Requirements 8.2, 8.4, 8.8, 10.1, 13.3
+ * and 18.3): the three faces marks, lengths and sizes at their edges, the
+ * label, the version, the flagged text, the kinds and their names, the two
+ * filters and the state of a clip's upload.
  */
 import type {
   WorkflowClip,
   WorkflowClipUpload,
 } from "api/WorkflowRegistrationAPI";
 import {
+  clipKindName,
   clipKinds,
   clipLabel,
   clipMatchesText,
@@ -177,8 +178,32 @@ describe("flaggedText", () => {
   });
 });
 
+describe("clipKindName (Requirement 8.8)", () => {
+  it("names each kind the page knows in words", () => {
+    expect(clipKindName("source-rate")).toBe("Every frame");
+    expect(clipKindName("analyzed")).toBe("Analyzed frames");
+    expect(clipKindName("source-rate-event")).toBe(
+      "Flagged moment, every frame",
+    );
+    expect(clipKindName("analyzed-event")).toBe(
+      "Flagged moment, analyzed frames",
+    );
+  });
+
+  it("shows a kind it does not know as the record has it", () => {
+    expect(clipKindName("timelapse")).toBe("timelapse");
+    expect(clipKindName("source-rate-events")).toBe("source-rate-events");
+    expect(clipKindName("analyzed-2")).toBe("analyzed-2");
+  });
+
+  it("shows - for a record without a kind", () => {
+    expect(clipKindName(undefined)).toBe("-");
+    expect(clipKindName("")).toBe("-");
+  });
+});
+
 describe("clipKinds", () => {
-  it("lists each kind once, sorted, and leaves clips without a kind out", () => {
+  it("lists each kind once and leaves clips without a kind out", () => {
     const clips = [
       clip({ kind: "source-rate" }),
       clip({ kind: "analyzed" }),
@@ -186,12 +211,36 @@ describe("clipKinds", () => {
       clip({ kind: "source-rate" }),
       clip({ kind: "analyzed-event" }),
     ];
-    expect(clipKinds(clips)).toEqual([
+    expect(clipKinds(clips).sort()).toEqual([
       "analyzed",
       "analyzed-event",
       "source-rate",
     ]);
     expect(clipKinds([])).toEqual([]);
+  });
+
+  it("orders the kinds by the names the page shows for them", () => {
+    const clips = [
+      clip({ kind: "timelapse" }),
+      clip({ kind: "source-rate-event" }),
+      clip({ kind: "analyzed-event" }),
+      clip({ kind: "source-rate" }),
+      clip({ kind: "analyzed" }),
+    ];
+    expect(clipKinds(clips)).toEqual([
+      "analyzed",
+      "source-rate",
+      "analyzed-event",
+      "source-rate-event",
+      "timelapse",
+    ]);
+    expect(clipKinds(clips).map(clipKindName)).toEqual([
+      "Analyzed frames",
+      "Every frame",
+      "Flagged moment, analyzed frames",
+      "Flagged moment, every frame",
+      "timelapse",
+    ]);
   });
 });
 
@@ -272,6 +321,15 @@ describe("clipMatchesText (Requirement 8.4)", () => {
     expect(clipMatchesText(found, "crawl")).toBe(true);
   });
 
+  it("looks in the name the page shows for the kind", () => {
+    expect(clipMatchesText(found, "flagged moment")).toBe(true);
+    expect(clipMatchesText(found, "Every frame")).toBe(true);
+    expect(clipMatchesText(found, "analyzed frames")).toBe(false);
+    expect(clipMatchesText(clip({ kind: "timelapse" }), "timelapse")).toBe(
+      true,
+    );
+  });
+
   it("ignores case and the space around the text", () => {
     expect(clipMatchesText(found, "CONVEYOR")).toBe(true);
     expect(clipMatchesText(found, "  crawling ")).toBe(true);
@@ -282,6 +340,11 @@ describe("clipMatchesText (Requirement 8.4)", () => {
     expect(clipMatchesText(found, "mp4")).toBe(false);
     expect(clipMatchesText(found, "abab")).toBe(false);
     expect(clipMatchesText(clip(), "source")).toBe(false);
+  });
+
+  it("does not look for the - that stands for a kind the record lacks", () => {
+    expect(clipMatchesText(clip({ clipId: "plain" }), "-")).toBe(false);
+    expect(clipMatchesText(clip({ clipId: "plain" }), "frame")).toBe(false);
   });
 });
 

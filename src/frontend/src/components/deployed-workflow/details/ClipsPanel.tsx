@@ -70,6 +70,7 @@ import {
 import EmptyTable from "components/empty-table/EmptyTable";
 import {
   FacesMark,
+  clipKindName,
   clipKinds,
   clipLabel,
   clipMatchesText,
@@ -311,7 +312,7 @@ export function ClipPlayer({
             {formatStarted(clip)}
           </Detail>
           <Detail label="Length">{formatClipLength(clip.durationS)}</Detail>
-          <Detail label="Kind">{clip.kind ?? ABSENT}</Detail>
+          <Detail label="Kind">{clipKindName(clip.kind)}</Detail>
           <Detail label="Faces">
             <FacesIndicator clip={clip} />
           </Detail>
@@ -437,7 +438,9 @@ function ClipsSection({
     ...(kind !== null && !kinds.includes(kind) ? [kind] : []),
     ...kinds,
   ].map((option) =>
-    typeof option === "string" ? { label: option, value: option } : option,
+    typeof option === "string"
+      ? { label: clipKindName(option), value: option }
+      : option,
   );
 
   const columnDefinitions: TableProps.ColumnDefinition<WorkflowClip>[] = [
@@ -455,7 +458,7 @@ function ClipsSection({
     {
       id: "kind",
       header: "Kind",
-      cell: (clip): React.ReactNode => clip.kind ?? ABSENT,
+      cell: (clip): React.ReactNode => clipKindName(clip.kind),
     },
     {
       id: "length",

@@ -292,7 +292,7 @@ describe("ClipsPanel: the list (Requirements 8.2 to 8.7, 10.2, 10.3)", () => {
 
     expect(full.Started).toBe(format(FULL.startTs, DATE_SECOND_WITHOUT_TZ));
     expect(full.Clip).toBe("Conveyor loop, pass 23");
-    expect(full.Kind).toBe("source-rate");
+    expect(full.Kind).toBe("Every frame");
     expect(full.Length).toBe("1:17");
     expect(full.Flagged).toBe("2 (crawling, lying)");
     expect(full.Faces).toBe("Blurred");
@@ -308,7 +308,7 @@ describe("ClipsPanel: the list (Requirements 8.2 to 8.7, 10.2, 10.3)", () => {
     expect(plain.Version).toBe("-");
     expect(plain.Size).toBe("1.0 MB");
 
-    expect(unblurred.Kind).toBe("analyzed");
+    expect(unblurred.Kind).toBe("Analyzed frames");
     expect(unblurred.Flagged).toBe("0");
     expect(unblurred.Faces).toBe("Not blurred");
     expect(unblurred.Version).toBe("2");
@@ -326,6 +326,42 @@ describe("ClipsPanel: the list (Requirements 8.2 to 8.7, 10.2, 10.3)", () => {
       "Size",
       "Actions",
     ]);
+  });
+
+  it("names each kind it knows in words, and lists a clip of any other kind with the kind of its record (Requirement 8.8)", async () => {
+    const kinds = [
+      "source-rate",
+      "analyzed",
+      "source-rate-event",
+      "analyzed-event",
+      "timelapse",
+    ];
+    listMock.mockResolvedValue(
+      clipList(
+        kinds.map((kind, index) =>
+          clip(`clip-of-${kind}`, { kind, startTs: BASE_TS - index * 1000 }),
+        ),
+      ),
+    );
+    renderPanel();
+    await screen.findByTestId("clips-section");
+
+    expect(heading()).toContain("(5)");
+    expect(rows().map((row) => [row.Clip, row.Kind])).toEqual([
+      ["clip-of-source-rate", "Every frame"],
+      ["clip-of-analyzed", "Analyzed frames"],
+      ["clip-of-source-rate-event", "Flagged moment, every frame"],
+      ["clip-of-analyzed-event", "Flagged moment, analyzed frames"],
+      ["clip-of-timelapse", "timelapse"],
+    ]);
+
+    // The row of the kind it has no name for is a row like any other.
+    choose("clip-of-timelapse");
+    expect(videos()).toHaveLength(1);
+    expect(videos()[0].getAttribute("src")).toBe(
+      `${MEDIA_BASE}/clip-of-timelapse/media`,
+    );
+    expect(playerText()).toContain("Kindtimelapse");
   });
 
   it("names the time zone of the Started column", async () => {
@@ -458,6 +494,11 @@ describe("ClipsPanel: the list (Requirements 8.2 to 8.7, 10.2, 10.3)", () => {
     expect(clipColumn()).toEqual(["Conveyor loop, pass 23"]);
     input?.setInputValue("analyzed");
     expect(clipColumn()).toEqual(["analyzed-clip"]);
+    // The kind as the column shows it, and as the record has it.
+    input?.setInputValue("every frame");
+    expect(clipColumn()).toEqual(["Conveyor loop, pass 23"]);
+    input?.setInputValue("source-rate");
+    expect(clipColumn()).toEqual(["Conveyor loop, pass 23"]);
     input?.setInputValue("plain-");
     expect(clipColumn()).toEqual(["plain-clip"]);
     input?.setInputValue("");
@@ -478,14 +519,43 @@ describe("ClipsPanel: the list (Requirements 8.2 to 8.7, 10.2, 10.3)", () => {
         ?.findDropdown()
         .findOptions()
         .map((option) => option.getElement().textContent),
-    ).toEqual(["Any kind", "analyzed", "source-rate"]);
+    ).toEqual(["Any kind", "Analyzed frames", "Every frame"]);
 
     kinds?.selectOptionByValue("analyzed");
     expect(clipColumn()).toEqual(["analyzed-clip"]);
     expect(heading()).toContain("(1/3)");
+    expect(kinds?.findTrigger().getElement().textContent).toBe(
+      "Analyzed frames",
+    );
     select("clips-kind-filter", "");
     expect(clipColumn()).toHaveLength(3);
     expect(heading()).toContain("(3)");
+  });
+
+  it("offers a kind it has no name for with the kind of the record", async () => {
+    listMock.mockResolvedValue(
+      clipList([
+        FULL,
+        UNBLURRED,
+        clip("timelapse-clip", { kind: "timelapse", startTs: BASE_TS }),
+      ]),
+    );
+    renderPanel();
+    await screen.findByTestId("clips-section");
+    const kinds = createWrapper(document.body).findSelect(
+      '[data-testid="clips-kind-filter"]',
+    );
+    kinds?.openDropdown();
+    expect(
+      kinds
+        ?.findDropdown()
+        .findOptions()
+        .map((option) => option.getElement().textContent),
+    ).toEqual(["Any kind", "Analyzed frames", "Every frame", "timelapse"]);
+
+    kinds?.selectOptionByValue("timelapse");
+    expect(clipColumn()).toEqual(["timelapse-clip"]);
+    expect(heading()).toContain("(1/3)");
   });
 
   it("filters by each of the three faces marks", async () => {
@@ -754,7 +824,7 @@ describe("ClipsPanel: the player (Requirement 9)", () => {
     expect(text).toContain(format(FULL.startTs, DATE_SECOND_WITHOUT_TZ));
     for (const detail of [
       "Length1:17",
-      "Kindsource-rate",
+      "KindEvery frame",
       "FacesBlurred",
       "Version3",
       "Picture1920 x 1080, h264, 59.94 fps",

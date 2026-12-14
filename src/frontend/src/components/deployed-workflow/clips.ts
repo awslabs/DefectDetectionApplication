@@ -18,8 +18,8 @@
 
 /**
  * Pure presentational logic for the Clips section of a deployed workflow's
- * page (deployed-workflow-clip-playback Requirements 8.2, 8.4, 10.1 and
- * 18.3). Free of React and the DOM, as `presentation.ts` and
+ * page (deployed-workflow-clip-playback Requirements 8.2, 8.4, 8.8, 10.1
+ * and 18.3). Free of React and the DOM, as `presentation.ts` and
  * `detections.ts` beside it.
  */
 import type {
@@ -134,7 +134,34 @@ export function flaggedText(clip: WorkflowClip): string {
   return labels ? `${count} (${labels})` : String(count);
 }
 
-/** The kinds the clips have, each once, sorted. */
+/**
+ * The kinds the page has a name for, with the name it shows: the kinds the
+ * first clip producer writes. The record, the list route and the upload's
+ * `kinds` keep the kind itself.
+ */
+const KIND_NAMES = new Map<string, string>([
+  ["source-rate", "Every frame"],
+  ["analyzed", "Analyzed frames"],
+  ["source-rate-event", "Flagged moment, every frame"],
+  ["analyzed-event", "Flagged moment, analyzed frames"],
+]);
+
+/**
+ * What the page shows for a clip's kind: its name in words when the page
+ * knows the kind, the kind as the record has it when it does not, and "-"
+ * when the record has none.
+ */
+export function clipKindName(kind: string | undefined): string {
+  if (!kind) {
+    return ABSENT;
+  }
+  return KIND_NAMES.get(kind) ?? kind;
+}
+
+/**
+ * The kinds the clips have, each once, in the order of the names the page
+ * shows for them.
+ */
 export function clipKinds(clips: WorkflowClip[]): string[] {
   const kinds = new Set<string>();
   clips.forEach((clip) => {
@@ -142,7 +169,14 @@ export function clipKinds(clips: WorkflowClip[]): string[] {
       kinds.add(clip.kind);
     }
   });
-  return Array.from(kinds).sort();
+  const byName = (a: string, b: string): number => {
+    const [nameA, nameB] = [clipKindName(a), clipKindName(b)];
+    if (nameA === nameB) {
+      return 0;
+    }
+    return nameA < nameB ? -1 : 1;
+  };
+  return Array.from(kinds).sort(byName);
 }
 
 /**
@@ -162,15 +196,21 @@ export function filterClips(
 
 /**
  * Whether a clip matches the text filter: the text, whatever its case,
- * occurs in the title, the clip id, the kind or one of the labels. An empty
- * text matches every clip.
+ * occurs in the title, the clip id, the kind as the record has it or as the
+ * page shows it, or one of the labels. An empty text matches every clip.
  */
 export function clipMatchesText(clip: WorkflowClip, text: string): boolean {
   const wanted = text.trim().toLowerCase();
   if (!wanted) {
     return true;
   }
-  return [clip.title, clip.clipId, clip.kind, ...(clip.events?.labels ?? [])]
+  return [
+    clip.title,
+    clip.clipId,
+    clip.kind,
+    clip.kind ? clipKindName(clip.kind) : undefined,
+    ...(clip.events?.labels ?? []),
+  ]
     .filter((value): value is string => typeof value === "string")
     .some((value) => value.toLowerCase().includes(wanted));
 }
