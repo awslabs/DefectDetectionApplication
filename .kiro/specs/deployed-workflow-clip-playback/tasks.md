@@ -17,7 +17,7 @@ Order of work:
 6. The clip uploader: the module, its additions to Part A's files, its tests, its documentation and its checks on a development machine.
 7. After the owner's go-ahead: the branch pushed without a pull request, a JetPack 6 build of it, and the check on a device from that build (`.kiro/steering/builds.md`).
 
-**State on 2026-12-14.** Tasks 1 to 16 are done. Tasks 1 to 10, 11.1 and 16.1 to 16.5 were done on a development machine, and their results are in "Results on the branch" and under the tasks. After the review and the owner's go-ahead of 2026-12-13 the branch was pushed without a pull request, the JetPack 6 component 1.0.87 was built from the pushed commit `5083f5c2`, and tasks 13 to 15 and 16.6 were carried out on one JetPack 6 device. Their results are in "Results on a device" and under the tasks. Task 17 is open: it belongs to the pull request.
+**State on 2026-12-14.** Tasks 1 to 16 are done. Tasks 1 to 10, 11.1 and 16.1 to 16.5 were done on a development machine, and their results are in "Results on the branch" and under the tasks. After the review and the owner's go-ahead of 2026-12-13 the branch was pushed without a pull request, the JetPack 6 component 1.0.87 was built from the pushed commit `5083f5c2`, and tasks 13 to 15 and 16.6 were carried out on one JetPack 6 device. Their results are in "Results on a device" and under the tasks. Task 17 is open: it belongs to the pull request. Task 18 is a follow-up of two points in the Clips section before the pull request, done on a development machine on 2026-12-14. The component 1.0.87 does not hold it, so the device of tasks 13 to 15 does not have it, and its results are in "Results of the follow-up".
 
 **No task is optional.** The tests are part of each task, so the `*` marker of other plans is not used.
 
@@ -25,7 +25,7 @@ Order of work:
 
 **Commits** (Requirement 12.6): the Build Fleet builds from a pushed ref, so the commits on the feature branch come before the device check. Each commit message says what was run and with what result, and what was not yet verified on a device. The change is not proposed for `main` before task 13 has passed.
 
-**Evidence.** Every result named in a checkpoint is the output of a script. The scripts and their outputs are kept in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, which is not part of the repository.
+**Evidence.** Every result named in a checkpoint is the output of a script. The scripts and their outputs are kept in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, which is not part of the repository. Those of task 18 are in `.agents/tasks/DefectDetectionApplication-speed-pose-playback-followup-2026-12-14/`.
 
 ### Verification commands
 
@@ -131,11 +131,31 @@ On one JetPack 6 device, on 2026-12-13, with the component version 1.0.87 that t
 | What ran on the device before (13) | Its registrations, models and components read as before. The backend's container kept its start time and its restart count of 0 in 80 samples, one a minute. A manual run of an earlier workflow ended after the change as it ended before it |
 | New clips while a workflow and its producer run (14) | Three producer runs published 6, 18 and 45 clips, and each is listed with the bytes the producer wrote. On a page left open in the three browsers during the first run, each of its six new rows appeared 1.3 to 10.2 s after its `publishedAt`, without a reload, and the clip played: 36 of 36 checks |
 | Requirement 11.5 (14) | In three rounds the minute with ten whole reads of a 30 MB clip had 100.0 %, 99.9 % and 100.5 % of the runs of the minute before, at about 150 runs a minute. The backend did not restart |
-| The bound, over a soak of 30 minutes of runs (14) | With `workflowClips.retentionBytes` merged to 2,480,592,067 for 67.5 minutes, the bytes in use were at most the bound in each of the 550 samples after the first pass that reached it, the bytes on disk were at most 54 MiB above it between two passes, the 89 clips that were removed were the oldest, and nothing restarted: 11 of 11 checks. The nucleus handed the number over as a float with a whole value |
+| The bound, over a soak of 30 minutes of runs (14) | With `workflowClips.retentionBytes` merged to 2,480,592,067 for 67.5 minutes, the bytes in use were at most the bound in each of the 555 samples after the first pass that reached it, the bytes on disk were at most 54 MiB above it between two passes, the 89 clips that were removed were the oldest, and nothing restarted: 11 of 11 checks. The nucleus handed the number over as a float with a whole value |
 | The upload test (16.6) | On for 13.5 minutes, with `requireFaceBlur` true and `maxBytesPerSecond` 524,288. The 24 clips of the last 24 hours, 252 MB, arrived as 48 objects, each at its first try, and each media object read back has the SHA-256 of the device's record. The device's interface sent 470,692 B/s on average, 89.8 % of the limit. Neither configuration revision restarted LocalServer |
 | The end state (15) | The device keeps 1.0.87, the published clips, and the workflow deployed and paused with its stream stopped. The way back to 1.0.85 is written down and was not deployed |
 
 **Not verified on a device:** the token path of the media route with sign-in on; Safari, a browser on a phone and the owner's own browser; an upload to a bucket in another region; an upload that fails and is tried again; any variant other than JetPack 6. The Notes say more.
+
+### Results of the follow-up
+
+On a development machine, on 2026-12-14, after task 18. `src/frontend` is the tree `4b1f4eea` (`git rev-parse HEAD:src/frontend`). `src/backend` and `test/backend-test` are the trees of "Results on the branch". Each output names the tree it ran on.
+
+| Check | Result |
+|---|---|
+| `DEVICE_FRONTEND_TEST`, the three clip test files | 3 suites, 118 tests passed |
+| `DEVICE_FRONTEND_TEST`, all tests, as one jest process for each test file | 55 test files passed, 519 tests passed, 1 skipped, none failed |
+| `npx tsc --noEmit`, `npx eslint --max-warnings 0` on the files of the change, Prettier 3 on the files the branch added | clean |
+| `DEVICE_FRONTEND_BUILD` | compiles |
+| The Kind column in a scripted browser, in Chromium 153, Firefox 155 and WebKit 26.6 (18.1) | Every row of every page shows the name of its record's kind: 31 of 31 checks over a folder of 51 clips, one of them of a kind without a name; 25 of 25 over the records of the 192 clips that the device of task 13 listed; 25 of 25 over the records that the first producer's publisher writes for its 250 clips |
+| The table in windows of 1280, 1440 and 1920 px, in the same browsers (18.2) | 15 of 15 checks with nine columns and 24 of 24 with ten. At 1280 px the Download link of each of the ten rows is in view and answers a click, without scrolling sideways. The nine columns still fit at 1440 and at 1920 px, and the ten at 1920 px |
+| The table in windows of 1024, 768, 480 and 320 px, nine columns, in the same browsers (18.2) | 21 of 21 checks. At 1024, 768 and 480 px the Actions column is sticky and the Download link of each of the ten rows is in view. At 320 px the table's place is 240 px, Cloudscape leaves the column unstuck, and the links scroll with the table |
+| A window made narrower while the page is open, from 1440 to 1280 px, five times in each browser with the check only reading the page and five times with it asking for animation frames (18.2) | 9 of 9 checks. The column is sticky and the links are in view within 0.1 s in Chromium and Firefox. In the WebKit build of the test: within 0.3 s with the animation frames, and after 31 ms to 5.8 s with the page only read |
+| The scripted browser of 10.2 and 16.5 again, reading the kinds by their names | Chromium 153, Firefox 155 and WebKit 26.6 on the JetPack 6 image's generation: 69 of 69 checks, and 75 of 75 with the uploader on. Chromium on FastAPI 0.109.2: 24 of 24 |
+| The backend checks of "Results on the branch" again: the seven new test files under both framework generations, the engine suite, the real application, the build gate's unit tests, the preservation suite, `GATE_SUITES` and the three catalog tests | As there: 875 passed under each generation; 4356 passed, 3 skipped; 56 passed and 1 failed, which is the base's failure, with the probe at 24 of 24; 139 passed; 174 passed, 13 skipped; each of the 13 commands exits 0; 216 passed |
+| The specification against the branch, the identifier scan and the tracked-paths check | 19 of 19 checks, one of them new for task 18; no identifier, with the scan's control at 6 of 6, and no media or model file; every tracked path passes |
+
+**Not verified by the follow-up:** anything on a device, because no build holds task 18 yet; Safari and a browser on a phone, and so what Safari does when its window is made narrower. In the WebKit build of the test a click on a Download link opens the clip instead of saving it, as before.
 
 ## Task Dependency Graph
 
@@ -156,7 +176,8 @@ On one JetPack 6 device, on 2026-12-13, with the component version 1.0.87 that t
     { "wave": 12, "tasks": ["13"], "description": "USER ACTION: on a JetPack 6 device from that build, published clips are listed, read and played, and what ran before still works." },
     { "wave": 13, "tasks": ["14"], "description": "USER ACTION: clips published while a producer runs, the cost beside a running workflow, the bound over a soak." },
     { "wave": 14, "tasks": ["15"], "description": "USER ACTION: the device's end state, and the results recorded here." },
-    { "wave": 15, "tasks": ["17"], "description": "At the pull request, not before task 13 has passed: the change log entry, the other variants as the owner decides on Q4, the repository's checks." }
+    { "wave": 15, "tasks": ["18"], "description": "Follow-up before the pull request, on a development machine: the kinds of the Clips section by their names and its Actions column in view in a narrow window, with their tests, documents and checks." },
+    { "wave": 16, "tasks": ["17"], "description": "At the pull request, not before task 13 has passed: the change log entry, the other variants as the owner decides on Q4, the repository's checks." }
   ]
 }
 ```
@@ -367,7 +388,7 @@ On one JetPack 6 device, on 2026-12-13, with the component version 1.0.87 that t
   - Done on 2026-12-13, with the workflow at about 2.5 runs a second:
     - Three producer runs published 6, 18 and 45 clips, the last over 30 minutes of runs. Each clip is listed with the bytes the producer wrote, 0.1 to 4.8 s after its file was finished. On a page left open in Chromium, Firefox and WebKit during the first run, each of its six new rows appeared 1.3 to 10.2 s after its `publishedAt`, without a reload, and the clip played: 36 of 36 checks.
     - Requirement 11.5: in three rounds the minute with the ten reads had 100.0 %, 99.9 % and 100.5 % of the runs of the minute before, at about 150 runs a minute. The ten reads took about 1 s. The backend did not restart: 8 of 8 checks.
-    - The bound: `retentionBytes` was merged to 2,480,592,067, the bytes in use plus 400 MiB, for 67.5 minutes. The list showed the value 12 s after the revision was created, without a restart. The bytes in use were at most the bound in each of the 550 samples after the first pass that reached it, and between two passes the bytes on disk were at most 54 MiB above it. The 89 clips that were removed were the oldest, and a removed clip answers 404: 11 of 11 checks.
+    - The bound: `retentionBytes` was merged to 2,480,592,067, the bytes in use plus 400 MiB, for 67.5 minutes. The list showed the value 12 s after the revision was created, without a restart. The bytes in use were at most the bound in each of the 555 samples after the first pass that reached it, and between two passes the bytes on disk were at most 54 MiB above it. The 89 clips that were removed were the oldest, and a removed clip answers 404: 11 of 11 checks.
     - The nucleus handed the number over as a float with a whole value, `2.480592067E9`. After the reset the bound read 8,589,934,592 again, and the removed clips were published again.
   - _Requirements: 3.6, 7.1, 7.2, 7.3, 7.5, 8.5, 11.5_
 
@@ -429,6 +450,31 @@ On one JetPack 6 device, on 2026-12-13, with the component version 1.0.87 that t
   - The repository's checks on the pull request: tracked paths, the build gate suites, CodeQL.
   - _Requirements: 12.6_
 
+- [x] 18. Follow-up before the pull request: two points of the Clips section
+  - [x] 18.1 The kinds by their names (design 5.2, 5.3 and 21)
+    - `clipKindName` in `clips.ts`, with the four names of Requirement 8.8. A kind without a name is shown as the record has it. `clipKinds` orders the kinds by their names, and `clipMatchesText` looks in the name as well as in the kind.
+    - `ClipsPanel.tsx` shows the name in the Kind column, in the choices of the filter by kind and among the player's details.
+    - `clips.test.ts` and `details/ClipsPanel.test.tsx`: the four names; a kind without a name in the column, in the filter and in the player; the order of the choices; the text filter by the name and by the kind.
+    - A scripted browser reads the Kind column of every row against the kind of the row's record, over three clip folders: the check's folder with a clip of a kind without a name added, the records of the clips that the device of task 13 listed, and the records that the first producer's publisher writes for its clips.
+    - Done: 118 tests in the three clip test files (110 before). In Chromium 153, Firefox 155 and WebKit 26.6: 31 of 31 checks over 51 clips, 25 of 25 over 192 and 25 of 25 over 250.
+    - The names are a proposal of 2026-12-14, which the owner sees before the branch is pushed again (design 15).
+    - _Requirements: 8.2, 8.4, 8.8, 9.3, 13.3_
+  - [x] 18.2 The Actions column in view where the table is wider than its place (design 5.3 and 21)
+    - `stickyColumns={{ last: 1 }}` on the table, with the Cloud column and without it.
+    - A scripted browser opens the page in windows of 1280, 1440 and 1920 px, with nine columns and with ten, and clicks the Download links without scrolling sideways. jsdom lays nothing out, so no unit test sees the column.
+    - Done: 15 of 15 checks with nine columns and 24 of 24 with ten, in the same three browsers. At 1280 px the table is 138 to 145 px wider than its place with nine columns and 262 to 270 px with ten, and the Download link of each of the ten rows is in view, is the topmost element at its centre and answers a click. The nine columns still fit at 1440 and at 1920 px, and the ten at 1920 px.
+    - Two side measures with nine columns: the page in windows of 1024, 768, 480 and 320 px, and a window made narrower while the page is open, from 1440 to 1280 px, five times in each browser for each of two ways of looking.
+    - Done: 21 of 21 and 9 of 9 checks. The column is sticky down to a window of 480 px. In a window of 320 px the table's place is 240 px, narrower than the column and the 148 px that Cloudscape keeps for the other columns, and the links scroll with the table: Requirement 8.9 leaves that case out. After a window is made narrower the column is sticky within 0.1 s in Chromium and Firefox. In the WebKit build of the test it came within 0.3 s while the check asked the page for animation frames, and up to 5.8 s after the change while the check only read the page.
+    - _Requirements: 8.9, 9.4_
+  - [x] 18.3 Documentation
+    - `docs/workflow-clips.md`: the section Kinds, with the four names and what each kind is for. Section 22.7 of the user guide: what the Kind column shows, and that Actions stays in view in a narrow window.
+    - _Requirements: 14.1, 14.2_
+  - [x] 18.4 Checkpoint
+    - The device web UI's whole suite, types, lint, formatting and production build. The scripted browser of 10.2 and 16.5 again. The backend checks of task 5 again. The specification against the branch, the identifier scan and the tracked-paths check.
+    - Done: "Results of the follow-up" has each result.
+    - The soak's count of samples in "Results on a device" and in task 14 is now the 555 of the kept output. The text had 550, from before the judgement was made again with five more samples.
+    - _Requirements: 12.1, 12.2, 13.3, 13.5_
+
 ## Notes
 
 - No preservation-tracked file changes, so no baseline is updated. The build gate still runs, and its suites are replayed before the build (task 12).
@@ -440,4 +486,6 @@ On one JetPack 6 device, on 2026-12-13, with the component version 1.0.87 that t
 - **The upload is off on every device until its configuration turns it on.** A build from this branch uploads nothing by itself. Three of its rules are decisions the owner may want different (design 15): a key the section does not know switches the upload off, `requireFaceBlur` is off by default, and only clips of the last 24 hours are uploaded by default.
 - `maxBytesPerSecond` bounds an average, from one clip to the next, and the uploader aims at nine tenths of it. The traffic is not smoothed: an object leaves in pieces of about 1 MiB, each at the speed of the line (requirement 17.4, design 6). This is a fourth decision the owner may want different (design 15).
 - Tasks 16.1 to 16.5 use a stand-in for S3. Task 16.6 uploaded 24 clips from a device to a real bucket: it shows the device's credentials, the role's grant and the uplink for that device and that bucket, and nothing about a bucket in another region.
+- Task 18 came after the build and the device check. The component 1.0.87 does not hold it, and the next build of the branch carries it. Its four names of the kinds are a decision the owner may want different (design 15).
+- With few jest workers the device web UI's whole suite is not stable on the development machine. With 4 or 8 workers, test files that this change does not touch failed by their one-second waits, other files in each run, before task 18 and after it alike. Task 8 ran the suite with jest's own number of workers, one less than that machine's 48 cores, so that a worker ran one or two of the 55 test files. Task 18 ran it as a process of its own for each test file, four at a time, and every test passes.
 - Not verified by this plan: Safari and a browser on a phone; any variant other than JetPack 6 (Q4), apart from the uploader's S3 client, which was run in the JetPack 5 and 7 backend images; CodeQL on the branch, which runs at the pull request; the token path of the media route on a device with sign-in on; an upload to a bucket in another region.

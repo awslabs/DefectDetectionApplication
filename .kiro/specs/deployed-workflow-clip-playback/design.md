@@ -1,6 +1,6 @@
 # Design Document: Clip playback for deployed workflows on the device
 
-*Design revision 4 (2026-12-13): Parts A and B as they were built. Section 18 lists what changed in Part A against revision 1 while building, section 19 what changed in Part B against the design of revision 2, and section 20 what changed after the review of revision 3, each with its reason. Code read at `origin/main` `f076f56d`. The evidence of section 16 is in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, under `early-tests/` and `proofs/`.*
+*Design revision 5 (2026-12-14): Parts A and B as they were built, and a follow-up of two points in the Clips section before the pull request. Section 18 lists what changed in Part A against revision 1 while building, section 19 what changed in Part B against the design of revision 2, section 20 what changed after the review of revision 3, and section 21 what the follow-up changed, each with its reason. Code read at `origin/main` `f076f56d`. The evidence of section 16 is in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, under `early-tests/` and `proofs/`, and that of the follow-up in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-followup-2026-12-14/`, under `proofs/`.*
 
 ## Overview
 
@@ -61,7 +61,7 @@ What a writer can do is therefore part of the threat model: a process with that 
 The first producer's own record per clip is 18 KB to 7.9 MB, with data for every frame. A list cannot read that. The product therefore defines a record of at most 8,192 bytes that any producer can write: identity, times, the file's facts, and a few display fields.
 
 - **Names are the Portal's.** `clipId`, `startTs`, `endTs`, `durationS` and `file.{name, bytes, sha256, width, height, codec}` are the fields of `clip_ready.data` in the dashboards design (section 4.2 there), with its limits. The Clip_Id pattern is a subset of the Portal's (`[A-Za-z0-9._:-]`, 128 at most): it drops `.` and `:`, so a clip id is always one file-name stem and one URL path segment.
-- **Display fields are generic.** `kind` is a short machine label, `title` a human one, `events` a count with up to eight labels for what the producer flagged, `attributes` up to sixteen label and value pairs. The first producer puts its speed unit and its scale note into `attributes`. The product does not interpret any of them.
+- **Display fields are generic.** `kind` is a short machine label, `title` a human one, `events` a count with up to eight labels for what the producer flagged, `attributes` up to sixteen label and value pairs. The first producer puts its speed unit and its scale note into `attributes`. LocalServer's backend does not interpret any of them. The device web UI shows a name in words for four kinds, and any other kind as the record has it (5.2). The record keeps the label.
 - **`faceBlur` is a field of its own** because the owner asked for the mark on every listed clip, and because Part B can filter on it.
 - **The producer's analysis record is not part of the contract.** It stays in the producer's folder.
 
@@ -567,7 +567,8 @@ export function formatClipBytes(bytes: number): string           // "428 KB", "1
 export function clipLabel(clip: WorkflowClip): string            // title, else clipId
 export function clipVersion(clip: WorkflowClip): string          // after the last ":" of registrationId, else "-"
 export function flaggedText(clip: WorkflowClip): string          // "-", "0", "2 (crawling, lying)"
-export function clipKinds(clips: WorkflowClip[]): string[]       // distinct, sorted
+export function clipKindName(kind: string | undefined): string  // "source-rate" -> "Every frame"; a kind without a name as it is; "-" without a kind
+export function clipKinds(clips: WorkflowClip[]): string[]       // distinct, in the order of their names
 export function filterClips(clips: WorkflowClip[], filter: { kind: string | null; faces: FacesMark | null }): WorkflowClip[]
 export function clipMatchesText(clip: WorkflowClip, text: string): boolean
 export function clipsCarryUpload(clips: WorkflowClip[]): boolean
@@ -576,6 +577,22 @@ export function uploadReasonText(upload: WorkflowClipUpload): string
 ```
 
 `facesMark` is `blurred` for `true`, `not-blurred` for `false` and `not-stated` for anything else. The texts are Blurred, Not blurred and Not stated. `uploadIndicator` gives Uploaded, Pending, Failed and Skipped, and shows a state it does not know as the device sent it. `uploadReasonText` spells out the device's own reasons (`too_old`: older than the upload window; `face_blur`: not marked as blurred; `kind`: its kind is not uploaded; `too_large`: larger than the upload limit; `sha256_mismatch`: the file differs from its record) and gives any other reason, such as `AccessDenied (PutObject)`, as it is. The module has no React import, as `presentation.ts` and `detections.ts` beside it.
+
+`clipKindName` gives what the section shows for a `kind` (Requirement 8.8):
+
+| `kind` | Name |
+|---|---|
+| `source-rate` | Every frame |
+| `analyzed` | Analyzed frames |
+| `source-rate-event` | Flagged moment, every frame |
+| `analyzed-event` | Flagged moment, analyzed frames |
+
+- They are the four kinds the first producer writes: a clip with every frame of its source, a clip of the frames the workflow analyzed, and a clip around one flagged interval, cut from the one or the other.
+- A kind that is not in the table is shown as the record has it, as `uploadIndicator` shows a state it does not know. A record without a kind shows `-`.
+- `clipKinds` orders the kinds by these names, which is the order of the filter's choices.
+- `clipMatchesText` looks in the name as well as in the kind, so that a user finds a clip by the words the table shows and by the label of its record.
+- `filterClips` and the value of a choice of the filter stay the record's kind.
+- The names are in this module alone. The record, the list route and the uploader's `kinds` keep the label (1.3).
 
 ### 5.3 `src/frontend/src/components/deployed-workflow/details/ClipsPanel.tsx`
 
@@ -606,14 +623,14 @@ The split matters for the existing tests of the page. They mock the API module, 
 - **Description:** "Clips published for this workflow on this device. The device keeps up to *limit* of clips for all workflows and removes the oldest first (*used* in use). Faces shows what a clip's producer recorded. The pictures of this workflow's runs are not blurred." The part in brackets shows when `usedBytes` is known. When `total` is larger than the number of clips returned, a sentence gives both numbers. While the list has the Cloud column, a last sentence says "Cloud shows whether this device uploaded a clip."
 - **Player:** shown while a clip is selected (below).
 - **Table:** `variant="embedded"`, `trackBy="clipId"`, `selectionType="single"`. The selected item is the clip in the player, `onSelectionChange` and `onRowClick` set it. Items come from `filterClips` and then `useCollection` with `filtering.filteringFunction = clipMatchesText`, `pagination.pageSize = CLIPS_PAGE_SIZE` and a default sorting on Started, descending.
-- **Filter slot:** a `TextFilter`, a `Select` of kinds (Any kind, then `clipKinds`) and a `Select` of faces marks (Any faces mark, Blurred, Not blurred, Not stated).
+- **Filter slot:** a `TextFilter`, a `Select` of kinds (Any kind, then `clipKinds`, each labelled with `clipKindName`) and a `Select` of faces marks (Any faces mark, Blurred, Not blurred, Not stated).
 - **Empty states:** `EmptyTable` with "No clips match" when a filter leaves nothing, and with "No clips" when the list is empty while a clip is open in the player.
 
 | Column | Cell | Sortable |
 |---|---|---|
 | Started *(UTC offset)* | `format(startTs, DATE_SECOND_WITHOUT_TZ)` | yes, by `startTs` |
 | Clip | `clipLabel` | no |
-| Kind | `kind`, else `-` | no |
+| Kind | `clipKindName(kind)` | no |
 | Length | `formatClipLength(durationS)` | yes |
 | Flagged | `flaggedText` | no |
 | Faces | `StatusIndicator` from `facesIndicator` | no |
@@ -626,11 +643,19 @@ Faces and Size have a minimum width, 120 and 95 px, because a status indicator b
 
 **The Cloud column** stands beside Faces: the two marks that say how a clip of people is handled. Its indicator has `wrapText={false}`, so a state is never broken inside a word.
 
-**The table's width,** measured in Chromium, Firefox and WebKit with the navigation open (section 16):
+**The Actions column is sticky.** The table has `stickyColumns={{ last: 1 }}`, with the Cloud column and without it (Requirement 8.9).
 
-- **1440 px.** The nine columns of a device without uploads fit. The ten columns are 89 to 98 px wider than their place. The table then scrolls sideways inside the section, as a Cloudscape table does, and the page does not. While the Cloud column shows, the table has `stickyColumns={{ last: 1 }}`, so the Actions column with the Download links stays in view and the Size column is the one that scrolls.
+- Where the table fits its place, this changes nothing.
+- Where the table is wider, it scrolls sideways inside the section, as a Cloudscape table does, and does not make the page wider than the window. The Actions column with the Download links stays in view, and the columns before it scroll under it.
+- Until revision 5 the column was sticky only while the Cloud column showed. In a window of 1280 px the Download links of a device without uploads then scrolled out of view.
+- Cloudscape decides when the column is sticky: while the table is wider than its place and that place is wider than the column, 148 px and the table's padding together. The Actions column is 106 to 107 px wide, and the padding is 0 px. Measured with nine columns: the column is sticky in windows of 1024, 768 and 480 px, where the table's place is 624, 368 and 400 px. In a window of 320 px the place is 240 px, the column is not sticky, and the Download links scroll with the table (section 16). Requirement 8.9 leaves that case out.
+- Cloudscape works it out again when the table or its place changes size. A page opened in a narrow window has the column sticky from the start. After a window is made narrower while the page is open, Chromium and Firefox have it within about 0.1 s. In the WebKit build of the test it came later: within 0.3 s while the check asked the page for animation frames, and between 31 ms and 5.8 s while the check only read the page. Until then the links are out of view (section 16). Safari was not tested.
+
+**The table's width,** measured in Chromium, Firefox and WebKit with the navigation open and the kinds shown by their names (section 16). The columns take their widths from what the rows of the page hold, so the figures are those of the two clip folders of the checks:
+
+- **1440 px.** The nine columns of a device without uploads fit. The ten columns are 86 to 110 px wider than their place.
 - **1920 px.** All ten columns fit.
-- **1280 px.** The ten columns are 249 to 258 px wider than their place, with the Actions column still in view. The nine columns of a device without uploads are 137 to 144 px wider, and their Actions column is not sticky: there the Download links scroll with the table, and the player has its own Download button. The section of a device without uploads is left as it was reviewed before Part B.
+- **1280 px.** The nine columns are 134 to 145 px wider than their place, and the ten columns 246 to 270 px. In both cases the Download link of every row is in view and can be clicked without scrolling sideways.
 
 **`ClipPlayer`** renders:
 
@@ -648,7 +673,7 @@ Faces and Size have a minimum width, 120 and 95 px, because a status indicator b
 - **The component starts the clip, not the `autoplay` attribute.** `startClip` calls `play()` when the element reports `loadedmetadata`, and ignores a refusal, which leaves the start to the browser's play control. The element is muted, so a script may start it. Tested with the built media route, six ways of starting a clip in the three engines: Chromium and Firefox play with all six. The WebKit build of the test plays only when `play()` is called after the metadata has loaded and the element has no `autoplay` attribute. With the attribute it begins before it has the metadata and stops after the first frames (§16).
 - **The picture is brought into view.** The player opens above the table in which the clip was chosen. Measured in Chromium, Firefox and WebKit, in windows of 1440x900 and 1280x720: without help, 131 to 361 px of the picture's height lie outside the window after a row is chosen. So an effect that follows the chosen clip calls `scrollIntoView({ block: "nearest" })` on the element, which moves the page by the least amount, and the element's scroll margins leave room for the player's heading above it. A refresh of the list does not move the page.
 - **The box has the picture's shape from the start:** `aspect-ratio: auto <width> / <height>` from the record, and `auto 16 / 9` for a record without a picture size. Otherwise the box grows when the browser has read the file, after the page was moved, and the picture's lower edge slips out of the window again. `auto` lets the file's own shape take over once it is known.
-- Under the video a `ColumnLayout` shows started, length, kind, faces, version, picture size with codec and frame rate, file size, flagged labels, the producer, the state of the upload when the clip has `upload`, and the attributes as label and value. Every string is a React text child.
+- Under the video a `ColumnLayout` shows started, length, kind by its name, faces, version, picture size with codec and frame rate, file size, flagged labels, the producer, the state of the upload when the clip has `upload`, and the attributes as label and value. Every string is a React text child.
 - Two buttons: Download, a `Button` whose `href` is the address of the table's link, and Close, which clears the selection.
 - When `onError` fires, an `Alert` takes the place of the `video` element, which Requirement 9.5 asks for (revision 1 put it above the element): "This clip is no longer on the device. It was removed to keep the clip folder within its bound." when the clip id is not in the current list, and otherwise "This clip cannot be played in this browser. You can download it instead." Choosing the clip in the table again renders the element again, so it loads again.
 - The section keeps the selected clip object, so the player still has its details after a refresh no longer lists it.
@@ -970,8 +995,8 @@ For any workflow id that can name a clip folder, any clip id and any start time,
 
 | File | Covers |
 |---|---|
-| `clips.test.ts` | Every helper of 5.2, the three faces marks, lengths and sizes at their edges, the four upload states and their reasons |
-| `details/ClipsPanel.test.tsx` | Nothing rendered without data and with an empty list; each column; the counter and the description with and without `usedBytes`; the kind and faces filters and the text filter; ten rows a page; a selection renders one `video` with the expected address, without the `autoplay` attribute, started by `play()` on `loadedmetadata`: without a token, with the token of the token sign-in, with the local login's; the picture is brought into view when a clip is chosen and not on a refresh, and its box has the record's shape; another selection replaces it; Close removes it; the download links carry `download=true`; `onError` shows each of the two messages in place of the element, and choosing again loads again; the empty state while a clip is open; the poll interval; the Cloud column: absent without `upload`, each state with its reason, its place, its sentence, in the player's details, a reason rendered as text |
+| `clips.test.ts` | Every helper of 5.2, the three faces marks, lengths and sizes at their edges, the four upload states and their reasons, the names of the four kinds, a kind without a name, and the order of the kinds by their names |
+| `details/ClipsPanel.test.tsx` | Nothing rendered without data and with an empty list; each column; the name of each kind in the column, in the filter's choices and in the player, and a clip of a kind without a name; the counter and the description with and without `usedBytes`; the kind and faces filters and the text filter; ten rows a page; a selection renders one `video` with the expected address, without the `autoplay` attribute, started by `play()` on `loadedmetadata`: without a token, with the token of the token sign-in, with the local login's; the picture is brought into view when a clip is chosen and not on a refresh, and its box has the record's shape; another selection replaces it; Close removes it; the download links carry `download=true`; `onError` shows each of the two messages in place of the element, and choosing again loads again; the empty state while a clip is open; the poll interval; the Cloud column: absent without `upload`, each state with its reason, its place, its sentence, in the player's details, a reason rendered as text |
 | `details/DeployedWorkflowDetails.clips.test.tsx` | The section sits between the continuous panel and the Executions table when the list has clips, and is absent when it has none |
 
 The five existing test files of the page are not changed. jsdom does not play media, so the test of the start replaces `play` with a mock.
@@ -980,7 +1005,9 @@ The five existing test files of the page are not changed. jsdom does not play me
 
 - **Protocol over HTTP.** The two routes as they are shipped, in a stand-in application with the device API's middleware and exception handlers, under both framework generations, over a clip folder with first-stage clips: the list against the folder, whole reads against the records' hashes, the range forms, the requests for what is not a clip, abandoned reads, and the seventeenth answer with the list route beside it. Each run is made twice: with the upload section absent, and with the uploader on against a stand-in for the cloud, where the list carries each clip's `upload` and names no bucket and no key.
 - **The uploader with the S3 client of the backend images.** The shipped uploader, with its own client factory and transfer settings, inside a backend image without a network, against a stand-in for S3 on the loopback address, over HTTPS as a device speaks to S3 and over HTTP: first-stage clips arrive with the SHA-256 of their records, in parts of at most 8 MiB, each request with the expected owner, one object at a time; the memory an upload of 96 MiB holds; the bandwidth limit from each clip to the next, for first-stage clips and for backlogs of files of 200 KiB to 2 MiB under 1 MiB/s and under 65,536 B/s; the pieces in which the client sends an object; a request that the client repeats by itself; the worker switched off during its wait between two clips; the upload switched off in flight; failures as the client reports them; and the rate of a thread that stands in for the engine's Python work while the uploader sends.
-- **Scripted browser.** The built UI and the backend routes, started against a stand-in for the rest of the device API and a clip folder with first-stage clips. A script opens the workflow's page, chooses a clip in the section, and asserts Requirement 13.4 in Chromium, Firefox and WebKit. It judges the answers to the media requests by the device API's own count, keeps screenshots, and measures how the table lies in windows of 1280, 1440 and 1920 px. With the uploader on in the stand-in, it reads the Cloud column. A recording of one run in Chromium is made for the owner.
+- **Scripted browser.** The built UI and the backend routes, started against a stand-in for the rest of the device API and a clip folder with first-stage clips. A script opens the workflow's page, chooses a clip in the section, and asserts Requirement 13.4 in Chromium, Firefox and WebKit. It judges the answers to the media requests by the device API's own count, keeps screenshots, and measures how the table lies in windows of 1280, 1440 and 1920 px. With the uploader on in the stand-in, it reads the Cloud column. A recording of one run in Chromium is made for the owner. Two further scripts came with revision 5:
+  - One reads the Kind column of every row against the kind of the row's record. It runs over the check's clip folder with a clip of a kind without a name added, over the records of the clips that a device listed, and over the records that the first producer's publisher writes for its clips.
+  - The other opens the page in windows of 1280, 1440 and 1920 px, with nine and with ten columns. At 1280 px it clicks the Download link of every row of the first page, without scrolling sideways. Two side measures with nine columns go with it: one opens the page in windows of 1024, 768, 480 and 320 px, and one makes the window of an open page narrower, from 1440 to 1280 px, and times how soon the Actions column is sticky.
 - **Publisher rehearsal.** The producer publishes, the list is read, and every listed clip read over HTTP has the bytes the producer wrote.
 - **Cost.** The stand-in load test of section 16, as a guard against a regression, not as a unit test, because a timing test fails by chance on a busy machine. It is run with the upload section absent, and with the uploader configured and at rest.
 
@@ -1022,9 +1049,9 @@ The five existing test files of the page are not changed. jsdom does not play me
 
 They are the six of the requirements: Q1 whether Part B is built into this stage's LocalServer build; Q2 which first-stage clips are published on the lab's device; Q3 the state that device is left in; Q4 which other variants get a build and a device check before a pull request; Q5 who submits the build; Q6 when the build and the device change happen. The owner answered all six as proposed on 2026-12-12, so Part B is built. The go-ahead for the changes outside the development machine is asked for apart.
 
-Decisions of this design that the owner may want different, none of which blocks the work: the folder `/aws_dda/clips`; writing by the group `dda_admin_group` and no upload route; the bound of 8 GiB for all workflows together, with no rule by age; the removal of anything in the folder that is not a clip after 15 minutes; clips listed per workflow and not per version; the section above the Executions table and hidden without clips; `Cache-Control: no-store` on clips; in Part B, `requireFaceBlur` off by default, uploads limited to clips of the last 24 hours, an unknown key of the section switching the upload off, and `maxBytesPerSecond` bounding the average from one clip to the next, at nine tenths of its value, without smoothing the traffic.
+Decisions of this design that the owner may want different, none of which blocks the work: the folder `/aws_dda/clips`; writing by the group `dda_admin_group` and no upload route; the bound of 8 GiB for all workflows together, with no rule by age; the removal of anything in the folder that is not a clip after 15 minutes; clips listed per workflow and not per version; the section above the Executions table and hidden without clips; `Cache-Control: no-store` on clips; in Part B, `requireFaceBlur` off by default, uploads limited to clips of the last 24 hours, an unknown key of the section switching the upload off, and `maxBytesPerSecond` bounding the average from one clip to the next, at nine tenths of its value, without smoothing the traffic; and, in the Clips section, the four names of the kinds (Requirement 8.8), which the follow-up of revision 5 proposed.
 
-## 16. Evidence (2026-12-12 and 2026-12-13)
+## 16. Evidence (2026-12-12 to 2026-12-14)
 
 Read-only checks of the lab's JetPack 6 device, and tests on a development machine with a prototype of `media.py`. Nothing was changed on the device.
 
@@ -1051,7 +1078,7 @@ Found while building, with the built code on the same development machine:
 | The built routes with 16 answers held open, the database session left to the framework | FastAPI 0.109.2: the list route answers 200. FastAPI 0.162.5: the list route answers 500 after 30 s, `QueuePool limit of size 5 overflow 10 reached`. With the session closed before the answer starts (4.4): 200 under both. |
 | Six ways of starting a clip through the built media route, elements made as React makes them: the `autoplay` attribute with `preload` as `metadata`, as `auto` and absent; `play()` on `loadedmetadata`, with and without the attribute; `play()` at once | Chromium 153 and Firefox 155 play and seek with all six. WebKit 26.6 (Linux build) plays and seeks only with `play()` on `loadedmetadata` and no `autoplay` attribute. With the other five it stops at 0.17 s and reports `stalled`. |
 | Where the player opens when a row is chosen: Chromium, Firefox and WebKit, windows of 1440x900, 1280x720 and 1920x1080, a row chosen from the top of the page and one chosen from the table | Without help a part of the picture lies outside the window in all 18 cases, 131 to 361 px of its height. With the page moved and the box shaped from the record (5.3), the whole picture is inside the window in all 18. |
-| How far the table is wider than its place: Chromium, Firefox and WebKit, windows 1280, 1440 and 1920 px wide, the navigation open | Nine columns, a device without uploads: 137 to 144 px at 1280, where the Download links are outside the part that shows; 0 px at 1440 and at 1920. Ten columns, with Cloud: 249 to 258 px at 1280 and 89 to 98 px at 1440, the Actions column sticky and the Download links in view; 0 px at 1920. The page itself is never wider than the window, and no state word is broken. |
+| Until revision 5, how far the table is wider than its place: Chromium, Firefox and WebKit, windows 1280, 1440 and 1920 px wide, the navigation open | Nine columns, a device without uploads: 137 to 144 px at 1280, where the Download links are outside the part that shows; 0 px at 1440 and at 1920. Ten columns, with Cloud: 249 to 258 px at 1280 and 89 to 98 px at 1440, the Actions column sticky and the Download links in view; 0 px at 1920. The page itself is never wider than the window, and no state word is broken. |
 
 Part B, with the built uploader, in three backend images that the development machine holds, each without a network and against a stand-in for S3 on the loopback address. Every check ran over HTTPS, as a device speaks to S3, behind a certificate made for the check, and over HTTP:
 
@@ -1075,6 +1102,17 @@ Part B, with the built uploader, in three backend images that the development ma
 | A bucket of another owner; a record refused with `SlowDown` | Three tries, each refused, state `pending` with `AccessDenied (CreateMultipartUpload)`. `pending` with `SlowDown (PutObject)`, then `uploaded` at the next round. The refused record was asked for twice in each of its three tries, which is the client's one repeat, and once in the next round. The upload state names neither the bucket nor a key. |
 | Beside a thread that stands in for the engine's Python work, as in the cost test above: every clip and the 96 MiB file uploaded again, 433 MB, with no limit set | The uploads ran at 53 to 83 MB/s, and the thread kept 0.82 to 0.96 of its rate at rest, in the three images and over both transports. The stand-in for S3 runs in the same process, so the work of receiving is in that figure. A guard, not a pass mark. |
 
+Found in the follow-up of revision 5, with the built code on the same development machine, in Chromium 153, Firefox 155 and WebKit 26.6:
+
+| What | Result |
+|---|---|
+| The Kind column against the kind of each row's record, every row of every page, over three clip folders: the check's folder of 51 clips, one of them of a kind without a name; the records of the 192 clips that a device listed; the records that the first producer's publisher writes for its 250 clips | Every row shows the name of its record's kind. In the three folders: 9, 73 and 79 rows read Analyzed frames, 12, 71 and 78 Every frame, 14, 24 and 48 Flagged moment, analyzed frames, and 15, 24 and 45 Flagged moment, every frame. The clip of the kind without a name is listed with the kind of its record. The filter offers the kinds by their names, and each choice lists exactly the clips of that kind. |
+| How far the table is wider than its place, with the kinds shown by their names: a page opened in windows 1280, 1440 and 1920 px wide, the navigation open, the check's folder with a clip of a kind without a name as its newest | Nine columns, a device without uploads: 138 to 145 px at 1280; 0 px at 1440 and at 1920. Ten columns, with Cloud: 262 to 270 px at 1280 and 102 to 110 px at 1440; 0 px at 1920. Wherever the table is wider than its place, the Actions column is sticky. The page itself is never wider than the window, and no state word is broken. |
+| The same measures in the scripted browser of the first table of this section, run again on the same build, whose folder has no such clip | Nine columns: 134 to 140 px at 1280; 0 px at 1440 and at 1920. Ten columns: 246 to 254 px at 1280 and 86 to 94 px at 1440; 0 px at 1920. The Actions column is sticky wherever the table is wider than its place, and the Download links are in view. The figures differ from the row above by what the rows of the page hold. |
+| The Download links in those windows, with neither the table nor the page scrolled sideways | In every case the link of each of the ten rows lies inside the part of the table that shows, and the topmost element at its centre is the link. A click there made the browser ask the device for that clip with `download=true`: at 1280 px for each of the ten rows, at 1440 and 1920 px for the first and the last. Chromium and Firefox began a download, which the check cancelled, and the WebKit build opened the clip. |
+| A window made narrower while the page is open, from 1440 px, where the nine columns fit and nothing is sticky, to 1280 px: five times in each browser with the check only reading the page every 50 ms, and five times with it waiting for an animation frame of the page before each reading | Chromium and Firefox: the Actions column is sticky and the links are in view 11 to 103 ms after the change, either way. The WebKit build: 268 to 300 ms after it with the animation frames. With the page only read: 31 to 34 ms in three trials, 322 ms in one and 5.8 s in one, and until then the links are outside the part that shows. The width check makes the same change once with nine columns and once with ten, waiting for animation frames: 44 to 51 ms in Chromium and Firefox, 416 and 352 ms in the WebKit build. A page opened at 1280 px had the column sticky at its first reading in all 15 trials. |
+| Narrower windows, nine columns: a page opened in windows 1024, 768, 480 and 320 px wide. At 480 and 320 px the page opens with its navigation over the content, which this change does not touch, and the check closes the navigation first | At 1024, 768 and 480 px the table's place is 624, 368 and 400 px, the table is 394 to 657 px wider, the Actions column is sticky, and the Download link of each of the ten rows is in view and is the topmost element at its centre. At 320 px the place is 240 px, less than the column's 106 to 107 px and 148 px together: the column is not sticky, as Cloudscape's rule has it, and no link is in view until the table is scrolled sideways. The page is never wider than the window. |
+
 The results of the tests of the built code are in `tasks.md`.
 
 Not tested: Safari, a browser on a phone, any device other than the lab's JetPack 6 device, the cost on a device beside a running workflow, and an upload to a real bucket: the device's credentials, the role's grant, the bucket's region and the uplink.
@@ -1097,6 +1135,8 @@ Not tested: Safari, a browser on a phone, any device other than the lab's JetPac
 | 6.1 to 6.4 | §1.4, §4.4 | `test_clip_routes.py`; documentation |
 | 7.1 to 7.10 | §4.3 | `test_clip_retention.py`; the soak on a device |
 | 8.1 to 8.7 | §5.3, §5.4 | `ClipsPanel.test.tsx`, `DeployedWorkflowDetails.clips.test.tsx` |
+| 8.8 | §5.2, §5.3 | `clips.test.ts`, `ClipsPanel.test.tsx`; the scripted browser |
+| 8.9 | §5.3 | the scripted browser |
 | 9.1 to 9.6 | §5.3 | `ClipsPanel.test.tsx`; the scripted browser |
 | 10.1 to 10.4 | §5.2, §5.3 | `clips.test.ts`, `ClipsPanel.test.tsx`, `test_clip_routes.py` |
 | 11.1 to 11.4 | §4.2, §4.3, §4.5 | `test_clip_media.py`, `test_clip_engine_wiring.py` |
@@ -1171,3 +1211,16 @@ The review of revision 3 measured that the upload exceeded `maxBytesPerSecond` f
 | Requirement 17.4 says what the limit bounds: the average from one clip to the next, with the bytes leaving in pieces of about 1 MiB | R17.4 | "SHALL stay within it" promised more than a wait between clips can hold: the S3 client hands a body over in pieces of 1 MiB, each at the speed of the line. |
 | The wait counts with the nine tenths that the transfer is limited to | §6 | With the whole limit the worker ran at 0.984 to 0.9999 of it. That leaves no room for the first byte of a clip in parts, which leaves a moment after the part was read, or for a request that the client repeats. |
 | The checks of Part B run over HTTPS as well as over HTTP | §12, §16 | A device speaks HTTPS to S3. The client then reads the media once and sends it in pieces of 1 MiB with a checksum trailer. Over HTTP it reads it three times and the limiter works in pieces of 256 KiB, so the limit behaves differently. Revision 3 was measured over HTTP alone. |
+
+## 21. Changes in revision 5, a follow-up before the pull request
+
+The check on a device left two points of the Clips section open, and the owner asked for them to be settled before the pull request. These are the changes, each with its reason. Requirements 8.2, 8.4 and 9.3 were brought in step, and 8.8 and 8.9 are new.
+
+| Change | Where | Why |
+|---|---|---|
+| The Kind column, the filter by kind and the player show a name in words for the four kinds of the first producer: `clipKindName` | R8.2, R8.4, R8.8, R9.3, §5.2, §5.3 | The column showed the record's label, such as `source-rate-event`, which says nothing to somebody who has not read the producer's documentation. |
+| A kind without a name is shown as the record has it | R8.8, §5.2 | `kind` stays a label that any producer may choose (1.3). A clip of another producer is listed like any other. |
+| The names are the page's alone: the record, the list route and the uploader's `kinds` keep the label | R8.8, §1.3, §5.2 | The clips that exist keep their records, and a configuration that names a kind stays valid. |
+| The filter's choices are in the order of their names, and the text filter looks in the name as well as in the label | R8.4, §5.2 | A user reads and types what the table shows. The label still finds its clips. |
+| The Actions column is sticky with the Cloud column and without it | R8.9, §5.3 | In a window of 1280 px the nine columns are wider than their place, and the Download links scrolled out of view (§16). Revision 4 had left that case as it was. |
+| Requirement 8.9 leaves out a place narrower than the Actions column and 148 px together | R8.9, §5.3 | Cloudscape does not make a column sticky there. Measured in a window of 320 px, where the table's place is 240 px (§16). |
