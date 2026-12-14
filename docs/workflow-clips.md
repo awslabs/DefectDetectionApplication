@@ -97,7 +97,7 @@ The record is a UTF-8 JSON object with the schema name `dda.clip.v1`.
 | `file.codec` | no | a string of at most 32 characters |
 | `file.fps` | no | a number above 0 and at most 240 |
 | `registrationId` | no | the deployed version that made the clip, `<workflow id>:<version>`, at most 384 characters |
-| `kind` | no | a label for the sort of clip, `[a-z0-9][a-z0-9-]{0,31}` in full |
+| `kind` | no | a label for the sort of clip, `[a-z0-9][a-z0-9-]{0,31}` in full ([Kinds](#kinds)) |
 | `title` | no | a string of 1 to 120 characters |
 | `faceBlur` | no | `true`, `false` or `null` |
 | `events.count` | no | how many intervals the publisher flagged in the clip, a whole number from 0 to 100,000 |
@@ -353,6 +353,24 @@ Clips are behind the same sign-in as the rest of the device API. **On a device
 with open access, anyone who can reach the device API can list and play clips,
 as they can view the pictures of the runs today.** Enable local login or the
 token sign-in of the station to restrict both.
+
+## Kinds
+
+`kind` is a label that the clip's producer chooses. The Clips section shows a
+name in words for the four kinds below: in its **Kind** column, in its filter
+by kind and in the player. It shows any other kind as the record has it, and
+lists the clip like any other.
+
+| `kind` | Shown as | For a clip |
+|---|---|---|
+| `source-rate` | Every frame | with every frame of the source, at the source's frame rate |
+| `analyzed` | Analyzed frames | of the frames the workflow analyzed, and no others |
+| `source-rate-event` | Flagged moment, every frame | around one flagged interval, cut from a clip with every frame |
+| `analyzed-event` | Flagged moment, analyzed frames | around one flagged interval, cut from a clip of the analyzed frames |
+
+The names are the page's alone. The record, the list route and the upload's
+`kinds` keep the label: to upload only the clips shown as **Every frame**,
+set `kinds` to `["source-rate"]`.
 
 ## Faces
 
