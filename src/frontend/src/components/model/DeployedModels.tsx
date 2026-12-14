@@ -34,6 +34,7 @@ import { listFeatureConfigurations } from "api/FeatureConfigurationAPI";
 
 import EdgeUICollectionPreferences from "components/collection-preferences/EdgeUICollectionPreferences";
 import EmptyTable from "../empty-table/EmptyTable";
+import ReasoningEffortPanel from "./ReasoningEffortPanel";
 import {
   FeatureConfiguration,
   FeatureConfigurationType,
@@ -49,6 +50,7 @@ type ModelTableItem = {
 
 type ModelTableHeaderProps = {
   numAllItems: number;
+  hasLlmModel: boolean;
 };
 
 export default function DeployedModels(): JSX.Element {
@@ -78,6 +80,10 @@ export default function DeployedModels(): JSX.Element {
   const [pageSize, setPageSize] = React.useState(defaultPageSize);
 
   const models = listQuery.data ?? [];
+  // Both LLM engines, vLLM and llama.cpp, report their models as VllmModel.
+  const hasLlmModel = models.some(
+    (model) => model.type === FeatureConfigurationType.VllmModel,
+  );
   const { items, collectionProps, filterProps, paginationProps } =
     useCollection(models, {
       pagination: { pageSize: pageSize },
@@ -102,7 +108,12 @@ export default function DeployedModels(): JSX.Element {
     <Table
       loading={listQuery.isFetching}
       loadingText="Loading deployed models"
-      header={<ModelTableHeader numAllItems={models.length} />}
+      header={
+        <ModelTableHeader
+          numAllItems={models.length}
+          hasLlmModel={hasLlmModel}
+        />
+      }
       columnDefinitions={[
         {
           id: "friendlyName",
@@ -176,6 +187,7 @@ function ModelTableHeader(props: ModelTableHeaderProps): JSX.Element {
       >
         Deployed models
       </Header>
+      <ReasoningEffortPanel enabled={props.hasLlmModel} />
     </SpaceBetween>
   );
 }
