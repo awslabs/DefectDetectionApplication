@@ -24,11 +24,13 @@ Tests):
   public injectable seam);
 - a real ``VllmRuntimeServer`` on an ephemeral loopback port;
 - a real ``VllmReconciler`` running its ACTUAL HTTP path: the harness
-  (fakes.maybe_start_reconciler) injects only ``port`` and a fast
-  ``backoff`` — NO ``request_fn`` — so every reconciler load is a real
-  ``requests.post`` against the real server's loopback model-control
-  endpoint (the Decision 1 invariant, exercised over real sockets here;
-  the other 4.x suites use the in-process ``request_fn`` seam);
+  (fakes.maybe_start_reconciler) injects only ``port``, a fast
+  ``backoff`` and ``lifecycle_grace=0`` (the pass does not wait for the
+  model components' lifecycle) — NO ``request_fn`` — so every reconciler
+  load is a real ``requests.post`` against the real server's loopback
+  model-control endpoint (the Decision 1 invariant, exercised over real
+  sockets here; the other 4.x suites use the in-process ``request_fn``
+  seam);
 - the backend restart is simulated by tearing all three down and
   rebuilding them over the SURVIVING directory tree;
 - generate (``POST /v2/models/{m}/generate``) and

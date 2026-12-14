@@ -40,7 +40,8 @@ Pieces:
   backend" harness: a FRESH ``VllmRuntimeManager`` over the surviving
   tree, a REAL ``VllmRuntimeServer`` on an ephemeral loopback port, and —
   when the fixed tree provides ``vllm_runtime.reconciler`` — the
-  reconciler started with a fast test backoff. On the unfixed tree the
+  reconciler started with a fast test backoff and without its wait for
+  the model components' lifecycle. On the unfixed tree the
   reconciler is simply absent and the harness mirrors today's
   ``app.py::start_vllm_runtime()`` wiring verbatim.
 - :func:`import_with_awsiot_stubs` — the established sys.modules-stubbing
@@ -71,9 +72,10 @@ GENERATED_TEXT = "fake-generated-text"
 
 #: How long the harness waits for a model to reach a terminal state after
 #: the "restart". The fake engine loads instantly and the fixed tree's
-#: reconciler is started with FAST_TEST_BACKOFF, so a passing run needs a
-#: fraction of this; on the unfixed tree the budget is burned in full and
-#: the state observed at exhaustion is the counterexample.
+#: reconciler is started with FAST_TEST_BACKOFF and no lifecycle wait, so
+#: a passing run needs a fraction of this; on the unfixed tree the budget
+#: is burned in full and the state observed at exhaustion is the
+#: counterexample.
 WAIT_BUDGET_SECONDS = 3.0
 
 #: Poll interval for the wait helpers.
@@ -212,7 +214,14 @@ def maybe_start_reconciler(manager: VllmRuntimeManager, port: int):
     Constructor kwargs are matched against the live signature so the
     harness follows the real seam (design File 1: ``VllmReconciler(
     manager, port=..., backoff=..., request_fn=None)``) without pinning
-    it byte-for-byte before it exists.
+    it byte-for-byte before it exists. ``lifecycle_grace=0`` skips the
+    reconciler's wait for the model components' lifecycle, so the pass
+    runs at once in real time; the wait itself is covered by
+    ``test_property_reconciler_lifecycle.py`` and
+    ``test_fixcheck_device_order_single_load.py``.
+
+    The pass's thread is kept on the returned reconciler as
+    ``pass_thread`` so that :meth:`RestartedBackend.stop` can join it.
     """
     try:
         module = importlib.import_module("vllm_runtime.reconciler")
@@ -227,10 +236,12 @@ def maybe_start_reconciler(manager: VllmRuntimeManager, port: int):
         kwargs["port"] = port
     if "backoff" in parameters:
         kwargs["backoff"] = FAST_TEST_BACKOFF
+    if "lifecycle_grace" in parameters:
+        kwargs["lifecycle_grace"] = 0
     reconciler = reconciler_cls(manager, **kwargs)
     start = getattr(reconciler, "start", None)
     if callable(start):
-        start()
+        reconciler.pass_thread = start()
     return reconciler
 
 
@@ -269,6 +280,12 @@ class RestartedBackend:
                 stop()
             except Exception:  # noqa: BLE001 - teardown must never mask a test
                 pass
+        # Join the reconciler's pass while the server still answers it,
+        # so no "vllm-reconciler" thread outlives the test that started
+        # it (the vLLM-free inertness pin counts those threads).
+        pass_thread = getattr(self.reconciler, "pass_thread", None)
+        if pass_thread is not None:
+            pass_thread.join(WAIT_BUDGET_SECONDS)
         self.server.stop()
 
     def wait_for_terminal_state(

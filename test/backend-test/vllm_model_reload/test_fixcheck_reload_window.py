@@ -201,6 +201,7 @@ def test_generate_during_reload_window_gets_409_loading_then_serves(tmp_path):
     server = VllmRuntimeServer(manager, port=port)
     url = "http://127.0.0.1:{}/v2/models/{}/generate".format(port, MODEL_NAME)
     body = {"text_input": "hello"}
+    reconciler_thread = None
     try:
         server.start()
 
@@ -225,9 +226,10 @@ def test_generate_during_reload_window_gets_409_loading_then_serves(tmp_path):
 
         # Open the window proper: the reconciler re-drives the load
         # through the loopback endpoint; the slow factory holds the load
-        # in flight.
-        VllmReconciler(
-            manager, port=port, backoff=FAST_TEST_BACKOFF
+        # in flight. lifecycle_grace=0: the pass starts at once, without
+        # its wait for the model components' lifecycle.
+        reconciler_thread = VllmReconciler(
+            manager, port=port, backoff=FAST_TEST_BACKOFF, lifecycle_grace=0
         ).start()
         assert factory.entered.wait(WINDOW_OPEN_TIMEOUT_SECONDS), (
             "harness precondition failed: the reconciler never drove the "
@@ -277,6 +279,8 @@ def test_generate_during_reload_window_gets_409_loading_then_serves(tmp_path):
         assert factory.call_count == 1
     finally:
         factory.release.set()  # never leave the reconciler thread gated
+        if reconciler_thread is not None:
+            reconciler_thread.join(WINDOW_OPEN_TIMEOUT_SECONDS)
         server.stop()
 
 
@@ -392,6 +396,7 @@ def test_workflow_llm_binding_poll_loop_rides_through_reload_window(
     runtime_port = free_port()
     runtime_server = VllmRuntimeServer(manager, port=runtime_port)
     api_server = _TextGenApiServer(manager, release_gate=factory.release.set)
+    reconciler_thread = None
     try:
         runtime_server.start()
         api_server.start()
@@ -410,9 +415,11 @@ def test_workflow_llm_binding_poll_loop_rides_through_reload_window(
         )
 
         # Open the reconciliation window: the reconciler's re-driven load
-        # is held in flight by the gated factory.
-        VllmReconciler(
-            manager, port=runtime_port, backoff=FAST_TEST_BACKOFF
+        # is held in flight by the gated factory (lifecycle_grace=0: no
+        # wait for the model components' lifecycle).
+        reconciler_thread = VllmReconciler(
+            manager, port=runtime_port, backoff=FAST_TEST_BACKOFF,
+            lifecycle_grace=0,
         ).start()
         assert factory.entered.wait(WINDOW_OPEN_TIMEOUT_SECONDS), (
             "harness precondition failed: the reconciler never drove the "
@@ -465,5 +472,7 @@ def test_workflow_llm_binding_poll_loop_rides_through_reload_window(
         assert factory.call_count == 1
     finally:
         factory.release.set()  # never leave the reconciler thread gated
+        if reconciler_thread is not None:
+            reconciler_thread.join(WINDOW_OPEN_TIMEOUT_SECONDS)
         api_server.stop()
         runtime_server.stop()
