@@ -21,7 +21,8 @@
  * (deployed-workflow-clip-playback Requirements 8 to 10 and 18.3): the clips
  * that a producer published for the workflow on this device, in a table,
  * with one player above it. While the device uploads clips, the table has a
- * Cloud column with the state of each upload.
+ * Cloud column with the state of each upload. Where the table is wider than
+ * its place, it scrolls sideways and its Actions column stays in view.
  *
  * - `ClipsPanel` only asks the device for the list, every 10 s, and renders
  *   nothing while it has none. Most workflows have no producer, and their
@@ -558,9 +559,10 @@ function ClipsSection({
           {...collectionProps}
           variant="embedded"
           wrapLines
-          // Ten columns are wider than a small window, and the table then
-          // scrolls sideways: the Download links stay in view.
-          stickyColumns={showCloud ? { last: 1 } : undefined}
+          // The columns are wider than a small window, with the Cloud
+          // column and without it. The table then scrolls sideways, and
+          // the Download links stay in view.
+          stickyColumns={{ last: 1 }}
           trackBy="clipId"
           selectionType="single"
           selectedItems={playing ? [playing] : []}
