@@ -586,6 +586,10 @@ COPY stream_ingest ./stream_ingest
 # Dockerfile.jp6, Requirement 1.5) even though the vLLM hook above is
 # disabled: app.py's capability probe governs runtime behavior.
 COPY vllm_runtime ./vllm_runtime
+# llama.cpp runtime package (llamacpp-engine-support): every backend image
+# carries every top-level backend package. Only an image with the llama.cpp
+# engine binary imports it; app.py's engine probe decides.
+COPY llamacpp_runtime ./llamacpp_runtime
 COPY local_auth ./local_auth
 COPY user_accounts_sync ./user_accounts_sync
 COPY mcp_edge ./mcp_edge

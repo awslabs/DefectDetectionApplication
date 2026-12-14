@@ -196,3 +196,35 @@ How to fix (intended change):
 Do this proactively: whenever a change touches any preservation-tracked file
 above, update its baseline in the same commit so the build gate never fails on
 an intended edit.
+
+## Build script baselines: update the baseline when you intentionally change a pinned script
+
+`test/backend-test/build_save_pkgs` pins five scripts against baselines in
+`test/backend-test/build_save_pkgs/baselines/`:
+- `scripts/portal-build-agent.sh`, `publish-ecr-only.sh`,
+  `com.dda.InferenceUploader/build-and-publish.sh`, `src/edgemlsdk/build.sh`
+  -> one file each, named after the script's path with `/` replaced by `_`
+  plus `.sha256.txt` (e.g. `scripts_portal-build-agent.sh.sha256.txt`). Each
+  records the sha256 of the whole script, on one line.
+- `build-custom.sh` -> `build_custom_save_masked.txt`, which records the
+  script's text without its image save block (around `save_image_tar`). Only
+  a change outside that block makes this baseline stale.
+
+A change to one of these scripts must update its baseline **in the same
+commit**, although the suite's code and its failure message call the
+baselines frozen. The gate in `build-custom.sh` does not run this suite, so
+no build fails on a stale baseline here. When the change is **intended**:
+1. For a sha256 baseline, write the script's new hash as its one line:
+   `sha256sum <script> | cut -d' ' -f1 > <baseline>`.
+2. For `build_custom_save_masked.txt`, delete the file and run the suite
+   (step 3) once. The suite writes the file anew.
+3. Run the suite. It needs pytest and Hypothesis, and no image:
+   ```
+   python3 -m pytest test/backend-test/build_save_pkgs \
+     -p no:cacheprovider --noconftest -q
+   ```
+   It fails while a baseline does not match its script. The message names the
+   baseline file, not the script, and the sha256 test stops at the first
+   baseline that does not match.
+4. Commit the baseline with the script, and say in the commit which baseline
+   was updated and why. Do NOT weaken or delete the test.
