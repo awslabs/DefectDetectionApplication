@@ -19,8 +19,9 @@ tests compare both sides with the service models that botocore ships, which
 are the definition of the real APIs:
 
 * every request the tools made during an export, an import and a refused
-  second import names an operation of the service and passes botocore's own
-  parameter validation (names, types, required members);
+  second import, and every request of the one-command script around them,
+  names an operation of the service and passes botocore's own parameter
+  validation (names, types, required members);
 * every response the fakes gave has only members the operation returns, of
   the right type, so the tools read nothing the real service does not send;
 * every error code the tools tell apart is an error of ECR or Greengrass, and
@@ -35,7 +36,9 @@ are the definition of the real APIs:
 * a real botocore client sends a write again when the connection closes
   before the answer, with the same body and the same client token, counts
   that retry in the answer it then gets, and the import reads the documented
-  answer to such a second request as its own write.
+  answer to such a second request as its own write;
+* the upload of the one-command script asserts the bucket owner in every
+  request boto3 makes of it, for a file sent whole and for one sent in parts.
 
 No AWS call is made: the models are read from the installed botocore,
 creating a client needs neither credentials nor network, and the responses of
@@ -76,6 +79,7 @@ import export_localserver_build as exporter  # noqa: E402
 import import_localserver_build as importer  # noqa: E402
 import localserver_build_transfer as transfer  # noqa: E402
 import localserver_transfer_fakes as fakes  # noqa: E402
+import upload_and_import_localserver_build as script  # noqa: E402
 from botocore import xform_name  # noqa: E402
 from botocore.validate import ParamValidator  # noqa: E402
 from localserver_transfer_fakes import (  # noqa: E402
@@ -99,6 +103,8 @@ S3_ERROR_CODES = {
     "NoSuchKey",
     "InvalidRange",
     "BadDigest",
+    "NoSuchBucketPolicy",
+    "NoSuchPublicAccessBlockConfiguration",
 }
 
 
@@ -136,6 +142,15 @@ def calls(tmp_path_factory, models):
     importer.import_build(*arguments, sleep=lambda seconds: None)
     with pytest.raises(transfer.Refused):
         importer.import_build(*arguments, sleep=lambda seconds: None)
+    # What the one-command script asks beyond that: of the staging bucket
+    # before it uploads, and of the destination when it checks the result.
+    export = script.load_export(export_dir)
+    script.check_staging_bucket(clients.s3, STAGING, DESTINATION, DESTINATION_REGION)
+    script.upload(clients.s3, export, STAGING, prefix, DESTINATION)
+    assert script.check_result(clients, export, DESTINATION_REGION, DESTINATION, "aws")
+    # The upload is `upload_file` of boto3, which is no operation of S3. The
+    # copy is staged already, so the script sent nothing.
+    assert "upload_file" not in {call.operation for call in world.calls}
     return world.calls
 
 
@@ -154,11 +169,14 @@ def test_the_run_covers_every_operation_the_tools_call(calls):
         ("greengrassv2", "create_component_version"),
         ("greengrassv2", "describe_component"),
         ("greengrassv2", "tag_resource"),
+        ("greengrassv2", "list_tags_for_resource"),
         ("s3", "head_bucket"),
         ("s3", "head_object"),
         ("s3", "get_object"),
         ("s3", "list_objects_v2"),
         ("s3", "put_object"),
+        ("s3", "get_public_access_block"),
+        ("s3", "get_bucket_policy"),
         ("ecr", "describe_images"),
         ("ecr", "batch_get_image"),
         ("ecr", "get_download_url_for_layer"),
@@ -644,6 +662,91 @@ def test_component_version_request_that_botocore_sends_again_has_the_same_client
         f"tagged {arn} with dda-portal:managed=true",
     ]
     assert pending == []
+
+
+# --------------------------------------------------------------------------- #
+# The upload of the one-command script
+# --------------------------------------------------------------------------- #
+def test_upload_of_boto3_asserts_the_bucket_owner_in_every_request(
+    tmp_path, real_clients, monkeypatch
+):
+    """The script uploads with `upload_file`, which boto3 adds to its S3
+    clients and which the in-memory AWS only stands in for. boto3 sends a
+    small file in one request and a large one in parts. Every request of
+    both must assert the bucket owner: bucket names are global, and a bucket
+    of another account must never receive an export. The answers are canned
+    at the `before-send` event, and nothing is sent."""
+    from botocore.awsrequest import AWSResponse
+
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    folder = tmp_path / "export"
+    folder.mkdir()
+    # boto3 sends a file of more than 8 MiB in parts.
+    contents = {"recipe.json": b"{}", "images/blob": b"\0" * (9 * 1024 * 1024)}
+    contents[transfer.DESCRIPTION_FILE] = b'{"kind": "stands in for a description"}'
+    for path, content in contents.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_bytes(content)
+    sizes = {path: len(content) for path, content in contents.items()}
+    export = script.Export(str(folder), {}, "0" * 64, sizes, None)
+    prefix = "localserver-builds/a-build/"
+    staged = {}
+    sent = []
+
+    def xml(text):
+        return text.encode("utf-8")
+
+    def answer(request, **_):
+        url = urlsplit(request.url)
+        key = url.path.lstrip("/")
+        owner = request.headers.get("x-amz-expected-bucket-owner")
+        owner = owner.decode("ascii") if isinstance(owner, bytes) else owner
+        headers, body = {"ETag": '"etag"'}, b""
+        if request.method == "GET" and "list-type=2" in url.query:
+            operation = "ListObjectsV2"
+            entries = "".join(
+                f"<Contents><Key>{name}</Key><Size>{size}</Size>"
+                "<LastModified>2999-01-01T00:00:00.000Z</LastModified></Contents>"
+                for name, size in staged.items()
+            )
+            body = xml(
+                f"<ListBucketResult><IsTruncated>false</IsTruncated>{entries}</ListBucketResult>"
+            )
+        elif request.method == "POST" and url.query == "uploads":
+            operation = "CreateMultipartUpload"
+            body = xml(
+                "<InitiateMultipartUploadResult><UploadId>an-upload</UploadId>"
+                "</InitiateMultipartUploadResult>"
+            )
+        elif request.method == "PUT" and "partNumber=" in url.query:
+            operation = "UploadPart"
+        elif request.method == "POST" and "uploadId=" in url.query:
+            operation = "CompleteMultipartUpload"
+            staged[key] = sizes[key[len(prefix) :]]
+            body = xml(
+                "<CompleteMultipartUploadResult><ETag>&quot;etag&quot;</ETag>"
+                "</CompleteMultipartUploadResult>"
+            )
+        else:
+            assert request.method == "PUT" and not url.query, request.url
+            operation = "PutObject"
+            staged[key] = sizes[key[len(prefix) :]]
+        sent.append((operation, url.hostname, owner))
+        return AWSResponse(request.url, 200, headers, SimpleNamespace(stream=lambda: [body]))
+
+    real_clients.s3.meta.events.register("before-send.s3", answer)
+    script.upload(real_clients.s3, export, STAGING, prefix, DESTINATION)
+
+    assert staged == {prefix + path: size for path, size in sizes.items()}
+    operations = [operation for operation, _, _ in sent]
+    assert operations.count("PutObject") == 2
+    assert operations.count("CreateMultipartUpload") == 1
+    assert operations.count("UploadPart") == 2
+    assert operations.count("CompleteMultipartUpload") == 1
+    assert operations[0] == operations[-1] == "ListObjectsV2"
+    assert len(sent) == 8
+    host = f"{STAGING}.s3.{DESTINATION_REGION}.amazonaws.com"
+    assert {(bucket, owner) for _, bucket, owner in sent} == {(host, DESTINATION)}
 
 
 def test_error_of_botocore_is_reported_in_one_line():

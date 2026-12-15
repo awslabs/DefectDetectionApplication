@@ -896,7 +896,11 @@ def test_main_rejects_an_incomplete_command_line(arguments, capsys):
     capsys.readouterr()
 
 
-TOOL_SCRIPTS = ["export_localserver_build.py", "import_localserver_build.py"]
+TOOL_SCRIPTS = [
+    "export_localserver_build.py",
+    "import_localserver_build.py",
+    "upload_and_import_localserver_build.py",
+]
 
 
 def _run_python(*arguments):

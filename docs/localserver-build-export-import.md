@@ -16,6 +16,10 @@ them. Neither side needs Docker, a build server or a particular CPU
 architecture, because the images are copied as the files a registry stores,
 through the AWS API.
 
+A third file, `upload_and_import_localserver_build.py`, runs the upload, the
+import and the checks of the result as
+[one command](#upload-import-and-check-in-one-command).
+
 Use it when a build that exists in one of your accounts should run on devices
 of another of your accounts, and a rebuild there would cost hours or would not
 produce the same build. The tools do not publish anything: every bucket and
@@ -63,11 +67,47 @@ shape.
   [Where to run it](#where-to-run-it).
 - The folder `scripts/localserver-build-transfer/` from this repository
   wherever a tool runs. Each tool loads `localserver_build_transfer.py` from
-  its own folder, so keep the three files together.
+  its own folder, and the one-command script loads the import tool, so keep
+  the four files together.
 
 Both tools take the Region as an argument and never fall back to the Region of
 the profile or the environment. The permissions each one needs are listed
 under [Permissions](#permissions).
+
+No step needs a device or a device name. A build is imported into an account
+and a Region, and any device of the build's target that is registered there
+can deploy the imported version.
+
+### Credentials
+
+The tools and the script use the credentials of the shell they run in, as the
+AWS CLI does.
+
+- **A profile.** For a tool, set `AWS_PROFILE=<name>` for the command. The
+  one-command script takes `--profile <name>`.
+- **Exported access keys win over `AWS_PROFILE`.** If the shell has
+  `AWS_ACCESS_KEY_ID` exported, those keys are used and the profile is not.
+  Exported keys do not refresh: once they have expired, every call fails with
+  `ExpiredToken`, although the profile would still work. Remove them with
+  `unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN`. The
+  script's `--profile` leaves them aside for its own run and does not change
+  the shell.
+- **A sign-in that runs out.** The credentials of a profile refresh for as
+  long as the sign-in behind the profile lasts. When it has run out, sign in
+  again, with `aws login --profile <name>` or `aws sso login --profile
+  <name>`, whichever the profile uses, and start the command again. Every
+  step can be started again: see [If an import stops](#if-an-import-stops).
+  From an EC2 instance, the upload, the dry run and the import of a 15.9 GB
+  build took about ten minutes together.
+- **A profile that the AWS CLI can use and the tools cannot.** The tools use
+  `boto3`. An installed `boto3` that is older than the profile's kind of
+  sign-in finds no credentials in it. Then give the shell the keys of the
+  profile, and use no profile:
+  `eval "$(aws configure export-credentials --profile <name> --format env)"`.
+  These keys do not refresh.
+- **The account.** The import and the script take the destination account as
+  `--account`, and stop before any write when the credentials belong to
+  another one.
 
 ## 1. Export
 
@@ -160,6 +200,74 @@ does, and prints the same count and the same three checksums. It fails if a
 file is missing, if a file is in the folder that the description does not
 list, or if a size or sha256 differs.
 
+## Upload, import and check in one command
+
+`upload_and_import_localserver_build.py` runs sections 2 to 4 below as one
+command. Run it with credentials for the destination account, on the machine
+that holds the export folder, from a directory outside that folder:
+
+```bash
+python3 scripts/localserver-build-transfer/upload_and_import_localserver_build.py \
+  --export-dir ~/localserver-build-exports/aws.edgeml.dda.LocalServer.arm64JP7-1.0.60 \
+  --region <region> \
+  --account <destination-account-id> \
+  --staging-bucket <staging-bucket>
+```
+
+Add `--profile <name>` to take the credentials from a profile. The script
+takes no device name.
+
+| Step | What it does | It stops when |
+|------|--------------|---------------|
+| 1. Credentials | Asks STS which account the credentials belong to | They do not work, or they belong to another account than `--account` |
+| 2. Staging bucket | Asks S3 for the bucket, with `--account` asserted as its owner, reads the Region S3 names for it and its Block Public Access settings, and shows the bucket policy | The bucket does not exist, another account owns it, it is in another Region than `--region`, or one of the four settings is off |
+| 3. Upload | Sends the files of the export to `s3://<staging-bucket>/localserver-builds/<component>-<version>`, the description last. A file that is staged with its size, and is not older there than in the folder, is not sent again. Every request asserts the bucket owner | A file of the export is not staged afterwards |
+| 4. Dry run | Runs the import with `--dry-run` and with `--expect-description-sha256`, taken from the export folder | A check of the import fails. Nothing was written |
+| 5. Import | Runs the import. Its output also goes to `import-<component>-<version>-<time>.log` in the current directory | The import stops. The log lists what was written |
+| 6. Check the result | Compares both image tags with the digest and the size the export recorded, the state of the component version with `DEPLOYABLE`, the Portal tag, the sha256 of the S3 artifact, and the recipe with the exported one in which the registry and the bucket are those of the destination | A line says `DIFFERENT` |
+
+Each comparison prints one line, `OK` or `DIFFERENT`. A run that went through
+ends with `DONE.` and exit status 0.
+
+| Exit status | Meaning |
+|-------------|---------|
+| 0 | Uploaded, imported, and every check of the result passed |
+| 1 | Stopped. The last lines say at which step and what to do |
+| 2 | Usage error |
+| 3 | The import refused, in the dry run or after it. It wrote nothing |
+
+Things to know:
+
+- **The export folder is what the result is compared with.** The script takes
+  the name of the build, the digests, the sizes and the checksums from the
+  `export-description.json` and the `recipe.json` in `--export-dir`, and none
+  from the staged copy. It hands the sha256 of that description to the
+  import, so a staged copy that is not a copy of the folder is refused.
+- **It can be started again at any point.** The upload sends what is missing.
+  The dry run writes nothing and shows where the destination stands. If it
+  passes, the import goes on and skips the blobs that have arrived. If it
+  refuses with `already exists`, the build may be imported already: see the
+  next point, and [If an import stops](#if-an-import-stops).
+- **`--check-only` runs steps 1 and 6 only**, for a build that is imported
+  already. It only reads, and it needs no staging bucket.
+- **A second run on an imported build changes nothing.** It finds every file
+  staged, the dry run refuses, and the run ends with exit status 3.
+- **It never deletes.** The staged copy stays until you remove it. Keep it
+  private for as long as it exists.
+- **Where it runs.** The script runs the import on the machine that holds the
+  export folder. The upload sends every byte once from there, and the import
+  then moves every byte through the same machine again, as
+  [Where to run it](#where-to-run-it) describes. If that machine is far from
+  the destination Region, upload from there as in section 2, and run the
+  import of section 3 in the destination Region.
+- **The upload writes only in a Region you name.** The AWS SDK follows a
+  bucket to the Region it is in, so the script asks S3 where the staging
+  bucket is and uploads nothing if that is not `--region`. For a staging
+  bucket in another Region, name that Region with `--staging-region`.
+- `--staging-prefix <folder>` stages under another folder than
+  `localserver-builds`. `--accept-higher-version` and `--jobs N` are passed on
+  to the import.
+
 ## 2. Upload the folder to the destination account
 
 Upload the folder of one build, as it is, to a bucket that the destination
@@ -175,6 +283,30 @@ Keep the bucket private, with Block Public Access on. The export holds the
 application and the third-party software of its base images, which for the
 Jetson targets includes NVIDIA software under NVIDIA's license terms. It is
 meant for your own accounts, not for publication.
+
+`aws s3 sync` has no option that asserts who owns the bucket, and a bucket
+name can belong to any account. Before the upload, see that the destination
+account owns the bucket and that public access to it is blocked:
+
+```bash
+# True True True True
+aws s3api get-public-access-block --region <region> --bucket <staging-bucket> \
+  --expected-bucket-owner <destination-account-id> --output text \
+  --query 'PublicAccessBlockConfiguration.[BlockPublicAcls,IgnorePublicAcls,BlockPublicPolicy,RestrictPublicBuckets]'
+```
+
+An error `(403)` means that another account owns the bucket, or that these
+credentials may not read its settings: do not upload to it. If a setting is
+`False`, or the bucket has no such configuration, this blocks public access:
+
+```bash
+aws s3api put-public-access-block --region <region> --bucket <staging-bucket> \
+  --expected-bucket-owner <destination-account-id> \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+```
+
+Block Public Access does not stop what the bucket policy grants to another
+account. The one-command script makes both checks and shows the policy.
 
 ## 3. Import
 
@@ -331,7 +463,19 @@ copy. The import checks the staged files against the description that was
 uploaded with them, which shows that the copy is intact, not that it is the
 build you exported.
 
-With credentials for the destination account, in the Region of the import:
+The one-command script makes every comparison of this section in its last
+step, against the export folder, and makes them again with `--check-only`:
+
+```bash
+python3 scripts/localserver-build-transfer/upload_and_import_localserver_build.py \
+  --export-dir ~/localserver-build-exports/aws.edgeml.dda.LocalServer.arm64JP7-1.0.60 \
+  --region <region> \
+  --account <destination-account-id> \
+  --check-only
+```
+
+By hand, with credentials for the destination account, in the Region of the
+import:
 
 ```bash
 # The "digest" of that image in the export-description.json of the export
@@ -515,10 +659,23 @@ The import:
 | ECR | `ecr:DescribeRepositories`, `ecr:CreateRepository`, `ecr:DescribeImages`, `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage` |
 | Greengrass | `greengrass:ListComponentVersions`, `greengrass:CreateComponentVersion`, `greengrass:DescribeComponent`, `greengrass:TagResource` |
 
+The one-command script, beyond what the import needs:
+
+| Service | Actions |
+|---------|---------|
+| S3, staging bucket | `s3:GetBucketPublicAccessBlock`, `s3:GetBucketPolicy`, `s3:PutObject`, `s3:AbortMultipartUpload` |
+| Greengrass | `greengrass:GetComponent`, `greengrass:ListTagsForResource` |
+
+With `--check-only` it needs `sts:GetCallerIdentity`, `ecr:DescribeImages`,
+`s3:GetObject` on the component bucket, and `greengrass:DescribeComponent`,
+`greengrass:GetComponent` and `greengrass:ListTagsForResource`. Without
+`s3:GetBucketPolicy` the script goes on and says that it could not read the
+policy.
+
 ## Tests
 
-The tools are tested against an in-memory AWS, so the tests need no
-credentials and make no AWS call. From the repository root:
+The tools and the one-command script are tested against an in-memory AWS, so
+the tests need no credentials and make no AWS call. From the repository root:
 
 ```bash
 python3 -m pytest --noconftest test/backend-test/localserver_build_export_import

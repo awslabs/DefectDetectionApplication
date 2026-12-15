@@ -27,6 +27,8 @@ The fakes are strict where a mistake of the tools would matter:
 * S3 serves a bucket to a client made for any Region, which is what a boto3
   client sees because it follows the redirect S3 answers with, and names the
   Region the bucket is in when asked with HeadBucket;
+* `upload_file`, which boto3 adds to its S3 clients, stores a file only if
+  its `ExtraArgs` assert the bucket owner;
 * `PutObject` with `IfNoneMatch="*"` answers 412 when the key is taken, and
   is a parameter the client does not know when `world.conditional_put` is
   False, as it is to botocore before 1.35.2;
@@ -90,6 +92,7 @@ WRITE_OPERATIONS = frozenset(
         "complete_layer_upload",
         "put_image",
         "put_object",
+        "upload_file",
         "create_component_version",
         "tag_resource",
     }
@@ -131,11 +134,28 @@ class Call(NamedTuple):
     error: Optional[str]
 
 
+PUBLIC_ACCESS_BLOCK_SETTINGS = (
+    "BlockPublicAcls",
+    "IgnorePublicAcls",
+    "BlockPublicPolicy",
+    "RestrictPublicBuckets",
+)
+
+
 class FakeBucket:
     def __init__(self, owner: str, region: str) -> None:
         self.owner = owner
         self.region = region
         self.objects: Dict[str, bytes] = {}
+        # key -> when the object was put, for the objects put through a
+        # client. An object a test puts in place directly counts as new.
+        self.modified: Dict[str, datetime] = {}
+        # Block Public Access is on for a new bucket. None stands for a
+        # bucket that has no such configuration.
+        self.public_access_block: Optional[Dict[str, bool]] = dict.fromkeys(
+            PUBLIC_ACCESS_BLOCK_SETTINGS, True
+        )
+        self.policy: Optional[str] = None
 
 
 class FakeRepository:
@@ -400,16 +420,53 @@ class FakeS3(_FakeClient):
         keys = sorted(key for key in bucket.objects if key.startswith(Prefix))
         start = int(ContinuationToken) if ContinuationToken else 0
         page = keys[start : start + self.world.list_page_size]
+        now = datetime.now(timezone.utc)
         response: Dict[str, Any] = {
             "Name": Bucket,
             "Prefix": Prefix,
             "KeyCount": len(page),
-            "Contents": [{"Key": key, "Size": len(bucket.objects[key])} for key in page],
+            "Contents": [
+                {
+                    "Key": key,
+                    "Size": len(bucket.objects[key]),
+                    "LastModified": bucket.modified.get(key, now),
+                }
+                for key in page
+            ],
             "IsTruncated": start + len(page) < len(keys),
         }
         if response["IsTruncated"]:
             response["NextContinuationToken"] = str(start + len(page))
         return response
+
+    def _get_public_access_block(self, Bucket: str, ExpectedBucketOwner: str) -> Dict[str, Any]:
+        bucket = self._bucket(Bucket, ExpectedBucketOwner)
+        if bucket.public_access_block is None:
+            raise FakeClientError(
+                "NoSuchPublicAccessBlockConfiguration",
+                "The public access block configuration was not found",
+                404,
+            )
+        return {"PublicAccessBlockConfiguration": dict(bucket.public_access_block)}
+
+    def _get_bucket_policy(self, Bucket: str, ExpectedBucketOwner: str) -> Dict[str, Any]:
+        bucket = self._bucket(Bucket, ExpectedBucketOwner)
+        if bucket.policy is None:
+            raise FakeClientError("NoSuchBucketPolicy", "The bucket policy does not exist", 404)
+        return {"Policy": bucket.policy}
+
+    def _upload_file(
+        self, Filename: str, Bucket: str, Key: str, ExtraArgs: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """What boto3 adds to its S3 clients: it sends a file in one request
+        or in parts, and passes the entries of ExtraArgs on with each of
+        them. The fake takes the bucket owner from there, so an upload that
+        does not assert it fails."""
+        bucket = self._bucket(Bucket, ExtraArgs["ExpectedBucketOwner"])
+        with open(Filename, "rb") as handle:
+            bucket.objects[Key] = handle.read()
+        bucket.modified[Key] = datetime.now(timezone.utc)
+        return {}
 
     def _put_object(
         self,
@@ -813,6 +870,15 @@ class FakeGreengrass(_FakeClient):
             )
         component.tags.update(tags)
         return {}
+
+    def _list_tags_for_resource(self, resourceArn: str) -> Dict[str, Any]:
+        name, _ = self._parse(resourceArn)
+        component = self.world.components.get((self.account, self.region), {}).get(name)
+        if component is None or not component.versions:
+            raise FakeClientError(
+                "ResourceNotFoundException", "The requested resource was not found", 404
+            )
+        return {"tags": dict(component.tags)}
 
 
 # --------------------------------------------------------------------------- #
