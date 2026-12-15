@@ -129,8 +129,25 @@ from workflow_engine import runtime as workflow_engine_runtime
 # VLLM_ENABLE layer). Images without vLLM (arm64 CPU, jp5-default, x86 variants)
 # skip the import, the router registration, and the manager startup below —
 # exactly the pre-feature startup sequence.
-VLLM_AVAILABLE = importlib.util.find_spec("vllm") is not None
-if VLLM_AVAILABLE:
+#
+# llama.cpp capability probe (llamacpp-engine-support, Requirements 3.1, 3.2,
+# 15.2): an image without the vllm wheel whose build installed the llama.cpp
+# engine binary (Dockerfile.x86_64_nvidia) serves the same router from the
+# llama.cpp runtime. available_engines() returns the vLLM answer as it was
+# computed here before, so an image without the engine binary keeps its value,
+# its router set and its startup sequence. The probe module imports the
+# standard library only; the llamacpp_runtime package is imported inside
+# start_llamacpp_runtime(), on an image that has the engine.
+from utils import text_generation_engines
+VLLM_AVAILABLE, LLAMACPP_AVAILABLE = text_generation_engines.available_engines(
+    importlib.util.find_spec, os.access)
+if VLLM_AVAILABLE and text_generation_engines.engine_binary_executable(os.access):
+    # An image has one text-generation engine. With both present the probe
+    # answers for vLLM alone, and this line says so.
+    logger.error(
+        "[LLAMACPP RUNTIME DISABLED] both the vllm package and the llama.cpp "
+        "engine binary are present; only the vLLM runtime starts")
+if VLLM_AVAILABLE or LLAMACPP_AVAILABLE:
     from endpoints import text_generation
 
 import dao.sqlite_db.models as models
@@ -197,9 +214,17 @@ app.include_router(mcp_proxy.router)
 app.include_router(health.router)
 # Text_Generation_API: registered beside the existing routers only when the
 # capability probe found the vllm wheel; vLLM-free images keep the
-# pre-feature router set (Requirements 4.1, 8.3).
-if VLLM_AVAILABLE:
+# pre-feature router set (Requirements 4.1, 8.3). An image with the llama.cpp
+# engine registers it too (llamacpp-engine-support, Requirement 3.1).
+if VLLM_AVAILABLE or LLAMACPP_AVAILABLE:
     app.include_router(text_generation.router)
+# Reasoning_Settings_API (llamacpp-engine-support, Requirements 4.18, 4.19):
+# the two routes of the device reasoning setting, only where llama.cpp is the
+# image's text-generation engine. Every other image keeps its router set and
+# answers 404 on these paths.
+if LLAMACPP_AVAILABLE:
+    from endpoints import text_generation_settings
+    app.include_router(text_generation_settings.router)
 
 # Quality Station HMI static bundle (quality-station-hmi, Requirement 6.7):
 # serve the pre-built HMI single-page app same-origin with the API it
@@ -359,6 +384,46 @@ def start_vllm_runtime():
         return None
 
 
+def start_llamacpp_runtime():
+    """
+    Start the llama.cpp runtime on an image that has the llama.cpp engine
+    binary and no vllm wheel (llamacpp-engine-support, Requirements 3.1,
+    3.2): the LlamaCppRuntimeManager plus its loopback Control_Server, then
+    install the manager into the Text_Generation_API router and the
+    feature-config status merge, the two hooks the vLLM runtime uses. The
+    manager gets the device reasoning setting, which reads its stored level
+    here and is installed into the Reasoning_Settings_API router once the
+    manager is (Requirements 4.16, 4.18). On every other image this returns
+    at once and imports nothing. Failures are contained: the vision stack
+    and every existing router start exactly as before, and the
+    text-generation and settings routes answer 503 (Requirement 3.9).
+    """
+    if not LLAMACPP_AVAILABLE:
+        return None
+    try:
+        from llamacpp_runtime.control_server import ControlServer
+        from llamacpp_runtime.manager import LlamaCppRuntimeManager
+        from llamacpp_runtime.reasoning_setting import ReasoningEffortSetting
+        from utils import feature_configs_utils
+
+        # A read that fails here leaves the default level in effect; the
+        # load worker and the settings routes read the row again.
+        reasoning_setting = ReasoningEffortSetting()
+        reasoning_setting.ensure_loaded()
+        manager = LlamaCppRuntimeManager(reasoning_setting=reasoning_setting)
+        llamacpp_server = ControlServer(manager)
+        llamacpp_server.start()
+        text_generation.set_runtime(manager)
+        feature_configs_utils.set_vllm_manager(manager)
+        text_generation_settings.set_reasoning_setting(reasoning_setting)
+        logger.info("llama.cpp runtime manager started.")
+        return llamacpp_server
+    except Exception:
+        logger.error("[LLAMACPP RUNTIME STARTUP FAILED]")
+        logger.error(traceback.format_exc())
+        return None
+
+
 def setup_workflow_digital_inputs():
     logger.info("Setting up digital input workflows")
     with SessionLocal() as session:
@@ -447,7 +512,13 @@ if __name__ == "__main__":  # pragma: no cover
     # startup failure (None, Requirement 4.3) never flips the backend
     # unhealthy, while a started-then-dead runtime does.
     vllm_server = start_vllm_runtime()
-    health.set_vllm_server(vllm_server)
+    # Start the llama.cpp runtime (no-op on every image without the llama.cpp
+    # engine binary, and on an image with the vllm wheel). An image starts at
+    # most one of the two, so the health gate covers whichever started: the
+    # Control_Server has the host and port the gate's probe reads
+    # (llamacpp-engine-support, Requirements 3.1, 3.2, 3.9).
+    llamacpp_server = start_llamacpp_runtime()
+    health.set_vllm_server(vllm_server or llamacpp_server)
     # Start the Triton model-load watchdog (triton-model-cleanup-wedge D6):
     # wedge detection and the default-on self-heal. Triton devices only, and
     # contained: LocalServer starts as before if it cannot be started.
@@ -467,7 +538,9 @@ if __name__ == "__main__":  # pragma: no cover
             backend_base_url=("https://127.0.0.1:5443"
                               if utils.is_authorization_enabled_on_station()
                               else "http://127.0.0.1:5000"),
-            features={"vllm"} if VLLM_AVAILABLE else set(),
+            # The token means "the text-generation API is present", whichever
+            # engine serves it (llamacpp-engine-support).
+            features={"vllm"} if VLLM_AVAILABLE or LLAMACPP_AVAILABLE else set(),
             component_version=system.get_local_server_component_version())
     except Exception:
         logger.exception("MCP supervisor could not be started; LocalServer runs without it")
@@ -491,6 +564,21 @@ if __name__ == "__main__":  # pragma: no cover
         if vllm_server is not None:
             try:
                 vllm_server.stop()
+            except Exception:
+                logger.error(traceback.format_exc())
+        # Stop the llama.cpp runtime: its Control_Server first, so that no
+        # load is requested any more, then every engine process. The engines
+        # are processes of their own, which os._exit below would leave
+        # running. shutdown() is bounded: every engine is signalled, and one
+        # that still runs after the stop grace period is killed
+        # (llamacpp-engine-support, Requirement 3.10).
+        if llamacpp_server is not None:
+            try:
+                llamacpp_server.stop()
+            except Exception:
+                logger.error(traceback.format_exc())
+            try:
+                llamacpp_server.manager.shutdown()
             except Exception:
                 logger.error(traceback.format_exc())
         # Stop the MCP child (SIGTERM, then SIGKILL after 10 s).
