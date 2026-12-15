@@ -25,7 +25,7 @@ import tool as it is. No AWS call is made. The tests cover:
   access keys;
 * credentials of another account, a sign-in that has run out before the run
   or during it, and a run that is started again;
-* the staging bucket: its owner, Block Public Access, its policy;
+* the staging bucket: its owner, its Region, Block Public Access, its policy;
 * the upload: every request asserts the bucket owner, files that are staged
   already are not sent again, and a second run changes nothing;
 * a staged copy that is not a copy of the export folder;

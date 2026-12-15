@@ -1365,6 +1365,132 @@ def test_write_that_ends_without_an_answer_is_named_as_not_known_to_be_written(s
     assert journal[-1] == f"created component version {COMPONENT_ARN}:versions:{VERSION}"
 
 
+def _expired(request):
+    raise FakeClientError("ExpiredToken", "The security token included in the request is expired")
+
+
+def _fail_the_look_for_the_tag(world):
+    """In a repository that the import creates, the tag is looked for right
+    before the put, and then after an answer that leaves open whether the put
+    arrived."""
+    looks = []
+
+    def hook(request):
+        if "imageTag" in request["imageIds"][0] and request["repositoryName"] == "dda/flask-app":
+            looks.append(request)
+            if len(looks) == 2:
+                _expired(request)
+
+    world.hooks["describe_images"] = hook
+
+
+def _fail_the_look_for_the_repository(world):
+    """Two looks during the checks, one right before the create, and one
+    after ECR answered that the repository exists."""
+    looks = []
+
+    def hook(request):
+        looks.append(request)
+        if len(looks) == 4:
+            _expired(request)
+
+    world.hooks["describe_repositories"] = hook
+
+
+def _fail_the_look_for_the_s3_artifact(world):
+    """The import reads an object of the component bucket only to see whether
+    it is the artifact it has just put."""
+
+    def hook(request):
+        if request["Bucket"] == COMPONENT_BUCKET:
+            _expired(request)
+
+    world.hooks["get_object"] = hook
+
+
+def _repository_is_there(staged):
+    return "dda/flask-app" in staged.world.registry(DESTINATION, DESTINATION_REGION)
+
+
+def _tag_is_there(staged):
+    repository = staged.world.registry(DESTINATION, DESTINATION_REGION).get("dda/flask-app")
+    return repository is not None and repository.tags == {
+        staged.build.tag: staged.build.digests["dda/flask-app"]
+    }
+
+
+def _s3_artifact_is_there(staged):
+    return staged.world.buckets[COMPONENT_BUCKET].objects == {
+        staged.build.key: staged.build.zip_bytes
+    }
+
+
+@pytest.mark.parametrize(
+    "operation, when, fail_the_look, answer, what, is_there",
+    [
+        (
+            "create_repository",
+            None,
+            _fail_the_look_for_the_repository,
+            "RepositoryAlreadyExistsException",
+            "created repository dda/flask-app",
+            _repository_is_there,
+        ),
+        (
+            "put_image",
+            _tagged,
+            _fail_the_look_for_the_tag,
+            "ImageAlreadyExistsException",
+            f"put {REGISTRY}/dda/flask-app:arm64JP7-1.0.60 ",
+            _tag_is_there,
+        ),
+        (
+            "put_object",
+            None,
+            _fail_the_look_for_the_s3_artifact,
+            "PreconditionFailed",
+            f"put s3://{COMPONENT_BUCKET}/{COMPONENT}/{VERSION}/",
+            _s3_artifact_is_there,
+        ),
+    ],
+    ids=["repository", "tag", "S3 artifact"],
+)
+def test_write_whose_look_fails_too_stays_named_as_not_known_to_be_written(
+    staged, operation, when, fail_the_look, answer, what, is_there
+):
+    """The second request is answered with an error, and the look that would
+    show whether the first one arrived fails as well. The error of the look
+    is no answer to the write: the import stops, and the write, which was
+    made, is named."""
+    assert not is_there(staged)
+    staged.world.lose_answer(operation, when)
+    fail_the_look(staged.world)
+    journal, pending = [], []
+    with pytest.raises(TransferError) as failure:
+        run_import(staged.world, journal=journal, pending=pending)
+    assert re.fullmatch(
+        rf"it is not known whether .* was written\. The answer was {answer}, "
+        r"and the look for it failed: ExpiredToken: .*",
+        str(failure.value),
+    )
+    (named,) = pending
+    assert named.startswith(what) and named not in journal
+    # The first request did write.
+    assert is_there(staged)
+
+
+def test_put_that_ecr_refuses_on_a_request_sent_once_is_not_looked_for(staged):
+    """An error that answers a request sent once is a refusal. Nothing was
+    put, and there is nothing to look for."""
+    _fail_on(staged.world, "put_image", 1, code="LayersNotFoundException")
+    journal, pending = [], []
+    with pytest.raises(TransferError, match="ECR did not accept the image manifest .* in dda"):
+        run_import(staged.world, journal=journal, pending=pending)
+    assert pending == []
+    last = staged.world.calls[-1]
+    assert (last.operation, last.error) == ("put_image", "LayersNotFoundException")
+
+
 def test_tag_that_is_taken_while_the_put_is_refused_is_not_this_imports(staged):
     """ECR answers a put under a tag that exists in a repository with
     immutable tags with an error. The import then reads the tag. It points at

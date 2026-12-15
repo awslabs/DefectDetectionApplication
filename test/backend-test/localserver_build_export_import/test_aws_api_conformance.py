@@ -230,10 +230,12 @@ def test_every_error_code_the_tools_tell_apart_is_an_error_of_the_services(model
         "localserver_build_transfer.py",
         "export_localserver_build.py",
         "import_localserver_build.py",
+        "upload_and_import_localserver_build.py",
     ):
         with open(os.path.join(TOOLS, tool), encoding="utf-8") as handle:
             used.update(re.findall(r'"([A-Za-z]+Exception)"', handle.read()))
     assert used >= {
+        "ImageAlreadyExistsException",
         "ImageNotFoundException",
         "LayerAlreadyExistsException",
         "RepositoryAlreadyExistsException",
@@ -551,27 +553,26 @@ def test_untagged_put_that_botocore_sends_again_is_found_in_the_repository(real_
 
 
 def test_repository_that_botocore_asks_for_twice_counts_as_created(real_clients, canned):
+    """The import has just seen that the repository does not exist. The
+    first request creates it and its answer is lost, and ECR answers the
+    second with RepositoryAlreadyExistsException. The import reads the
+    address of the repository and takes it for its own."""
     register, sent = canned
     uri = f"{transfer.registry_host(DESTINATION, DESTINATION_REGION)}/dda/flask-app"
     register(
         real_clients.ecr,
         {
-            "DescribeRepositories": [
-                ecr_error("RepositoryNotFoundException"),
-                (200, ECR_JSON, {"repositories": [{"repositoryUri": uri}]}),
-            ],
             "CreateRepository": [LOST, ecr_error("RepositoryAlreadyExistsException")],
+            "DescribeRepositories": [(200, ECR_JSON, {"repositories": [{"repositoryUri": uri}]})],
         },
     )
-    registry = transfer.registry_host(DESTINATION, DESTINATION_REGION)
-    assert importer._create_repository(real_clients.ecr, "dda/flask-app", registry) is True
+    assert importer._create_repository(real_clients.ecr, "dda/flask-app") == uri
     assert [operation for operation, _ in sent] == [
-        "DescribeRepositories",
         "CreateRepository",
         "CreateRepository",
         "DescribeRepositories",
     ]
-    assert sent[1] == sent[2]
+    assert sent[0] == sent[1]
 
 
 def test_botocore_counts_in_an_answer_how_often_it_sent_the_request_again(real_clients, canned):

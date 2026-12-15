@@ -133,6 +133,9 @@ LAYER_CHECK_BATCH = 100
 _NOT_FOUND = ("404", "NoSuchBucket", "NoSuchKey", "NotFound")
 _FORBIDDEN = ("403", "AccessDenied", "Forbidden")
 _PRECONDITION_FAILED = ("412", "PreconditionFailed")
+# What ECR answers a put with when the image, or the image under that tag,
+# is in the repository already.
+_IMAGE_EXISTS = ("ImageAlreadyExistsException", "ImageTagAlreadyExistsException")
 
 
 class _NotWritten(TransferError):
@@ -560,30 +563,42 @@ def _log_sent_twice(what: str, code: str) -> None:
     )
 
 
-def _create_repository(ecr: Any, repository: str, registry: str) -> bool:
-    """Create a repository with the default settings, as the publish scripts
-    do. False when it turned out to exist by now: something else created it
-    after the checks, and it is not this import's.
+def _look(read: Callable[[], Any], what: str, answer: str) -> Any:
+    """Look for what a write left behind, after an answer that leaves open
+    whether the write arrived. If the look fails as well, it stays open: the
+    error that is raised says so, and cannot pass for an answer to the write
+    itself."""
+    try:
+        return read()
+    except Exception as error:
+        line = error_line(error)
+        if line is None:
+            raise
+        raise TransferError(
+            f"it is not known whether {what} was written. The answer was {answer}, "
+            f"and the look for it failed: {line}"
+        ) from None
 
-    The repository is looked for once more right before it is created. If
-    ECR then answers that it exists already, it came into being in between,
+
+def _create_repository(ecr: Any, repository: str) -> str:
+    """Create a repository with the default settings, as the publish scripts
+    do, and return its address. The caller has just seen that the repository
+    does not exist.
+
+    If ECR answers that it exists already, it came into being in between,
     which is what the second of two identical requests finds. botocore sends
     a request again when the answer to it was lost, so that repository is
     counted as created by this import."""
-    uri = _repository_uri(ecr, repository)
-    created = uri is None
-    if created:
-        try:
-            uri = ecr.create_repository(repositoryName=repository)["repository"]["repositoryUri"]
-        except Exception as error:
-            code = aws_error_code(error)
-            if code != "RepositoryAlreadyExistsException":
-                raise
-            _log_sent_twice(f"Repository {repository}", code)
-            uri = _repository_uri(ecr, repository)
-    if uri != f"{registry}/{repository}":
-        raise TransferError(f"repository {repository} is at {uri}, not at {registry}/{repository}")
-    return created
+    try:
+        created = ecr.create_repository(repositoryName=repository)
+    except Exception as error:
+        code = aws_error_code(error)
+        if code != "RepositoryAlreadyExistsException":
+            raise
+        uri = _look(lambda: _repository_uri(ecr, repository), f"repository {repository}", code)
+        _log_sent_twice(f"Repository {repository}", code)
+        return str(uri)
+    return str(created["repository"]["repositoryUri"])
 
 
 def _missing_blobs(ecr: Any, image: ImageExport) -> List[Blob]:
@@ -701,12 +716,14 @@ def _put_manifest(ecr: Any, repository: str, manifest: Manifest, tag: Optional[s
     has just seen that the manifest, or for a tagged put the tag, is not in
     the repository.
 
-    If ECR answers with an error, the import looks whether the put arrived
-    all the same: the manifest is in the repository, or the tag points at it.
-    That is what the second of two identical requests leaves behind, with
-    ImageAlreadyExistsException as its answer, and botocore sends a request
-    again when the answer to it was lost. Then the put is this import's, and
-    the import goes on. Otherwise nothing was put, and the import stops."""
+    An error that answers a request sent once is a refusal, and nothing was
+    put. That is different when botocore sent the request more than once, or
+    when ECR says that the image exists already: botocore sends a request
+    again when the answer to it was lost, and ECR answers the second of two
+    identical puts with ImageAlreadyExistsException. The import then looks
+    whether the put arrived: the manifest is in the repository, or the tag
+    points at it. If so, the put is this import's, and the import goes on.
+    If not, nothing was put, and the import stops."""
     request = {
         "repositoryName": repository,
         "imageManifest": manifest.content.decode("utf-8"),
@@ -722,14 +739,18 @@ def _put_manifest(ecr: Any, repository: str, manifest: Manifest, tag: Optional[s
         code = aws_error_code(error)
         if code is None:
             raise
+        refusal = f"ECR did not accept the {name} in {repository}: {aws_error_text(error)}"
+        if _was_refused(error) and code not in _IMAGE_EXISTS:
+            raise _NotWritten(refusal) from None
+        what = f"the {name} in {repository}"
         if tag is None:
-            arrived = _manifest_exists(ecr, repository, manifest.digest)
+            arrived = _look(lambda: _manifest_exists(ecr, repository, manifest.digest), what, code)
         else:
-            arrived = _tag_digest(ecr, repository, tag) == manifest.digest
+            arrived = _look(
+                lambda: _tag_digest(ecr, repository, tag) == manifest.digest, what, code
+            )
         if not arrived:
-            raise _NotWritten(
-                f"ECR did not accept the {name} in {repository}: {aws_error_text(error)}"
-            ) from None
+            raise _NotWritten(refusal) from None
         _log_sent_twice(f"The {name} in {repository}", code)
         return
     stored = response.get("image", {}).get("imageId", {}).get("imageDigest")
@@ -775,11 +796,20 @@ def _write(
     for image in content.images:
         if plan.repositories[image.repository]:
             continue
-        line = f"created repository {image.repository}"
-        with _in_flight(pending, line):
-            created = _create_repository(ecr, image.repository, plan.registry)
-        if created:
+        # Looked for once more, right before it is created. A repository that
+        # is there by now was created by something else since the checks: it
+        # is used, and it is not this import's write.
+        uri = _repository_uri(ecr, image.repository)
+        if uri is None:
+            line = f"created repository {image.repository}"
+            with _in_flight(pending, line):
+                uri = _create_repository(ecr, image.repository)
             journal.append(line)
+        if uri != f"{plan.registry}/{image.repository}":
+            raise TransferError(
+                f"repository {image.repository} is at {uri}, "
+                f"not at {plan.registry}/{image.repository}"
+            )
     for image in content.images:
         _upload_blobs(ecr, plan.staged, image, jobs, journal)
         for manifest in image.graph.manifests[:-1]:
@@ -826,15 +856,21 @@ def _write(
             try:
                 clients.s3.put_object(**request)
             except Exception as error:
-                if aws_error_code(error) not in _PRECONDITION_FAILED:
+                code = aws_error_code(error)
+                if code not in _PRECONDITION_FAILED:
                     raise
                 # The key was free a moment ago and is taken now. botocore sends
                 # a put again when the answer to it was lost, and S3 refuses that
                 # second one: then the object has the bytes of this artifact.
-                found = _size_and_sha256(clients.s3, plan.bucket, artifact.key, plan.account)
+                key = artifact.key
+                found = _look(
+                    lambda: _size_and_sha256(clients.s3, plan.bucket, key, plan.account),
+                    uri,
+                    str(code),
+                )
                 if found != content.files[artifact.path]:
                     raise _NotWritten(appeared) from None
-                _log_sent_twice(uri, str(aws_error_code(error)))
+                _log_sent_twice(uri, str(code))
         journal.append(line)
     line = f"created component version {plan.component_arn}:versions:{content.version}"
     with _in_flight(pending, line):
