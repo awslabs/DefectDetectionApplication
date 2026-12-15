@@ -157,10 +157,14 @@ fi
 
 # Manage permissions for DDA directories
 DDA_GREENGRASS_DIR="${DDA_ROOT_DIR}/greengrass"
+# The llama.cpp runtime sets the owners and modes of its own directory. Its
+# engine runs as the DDA system user without supplementary groups, so it could
+# not enter a directory that only the admin user and group may enter.
+DDA_LLAMACPP_DIR="${DDA_ROOT_DIR}/llamacpp"
 for directory in `find ${DDA_ROOT_DIR}/ -maxdepth 1 -mindepth 1 -type d`
 do
     # user directories
-    if [ $directory != $DDA_GREENGRASS_DIR ] ; then
+    if [ $directory != $DDA_GREENGRASS_DIR ] && [ $directory != $DDA_LLAMACPP_DIR ] ; then
         chown -R $DDA_ADMIN_USER:$DDA_ADMIN_GROUP $directory
         chmod -R 770 $directory
     fi

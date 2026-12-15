@@ -46,23 +46,31 @@ There are two ways to run them:
    `Backend unit tests passed.` Set `SKIP_BACKEND_TESTS=1` to skip them (for
    example on an offline host, because the step pip-installs the test
    dependencies).
-2. By hand, against an existing flask-app image, from the repository root. Use
-   the image's backend interpreter: `python3.11`, or `python3.10` for a JP6
-   image.
+2. By hand, against an existing flask-app image, from the repository root.
+   `python3` is the backend's interpreter in every flask-app image.
 
 ```bash
-docker run --rm -v "$PWD":/repo -w /repo --entrypoint bash flask-app -c '
-  python3.11 -m pip install --no-cache-dir --quiet pytest pytest-cov sarge testfixtures hypothesis
-  export PYTHONPATH=/repo/src/backend
+docker run --rm -v "$PWD":/work/repo -w /work/repo --entrypoint bash flask-app -c '
+  python3 -m pip install --no-cache-dir --quiet pytest pytest-cov sarge testfixtures hypothesis
+  export PYTHONPATH=/work/repo/src/backend
   export LD_LIBRARY_PATH=/opt/tritonserver/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}
-  python3.11 -m pytest test/backend-test/... -v
+  python3 -m pytest test/backend-test/... -v
 '
 ```
 
 Notes for the in-image run:
 
-- The working directory must be the repository root (`/repo`). `conftest.py`
-  and the test helpers build paths from `os.getcwd()`.
+- The working directory must be the repository root (`/work/repo`).
+  `conftest.py` and the test helpers build paths from `os.getcwd()`.
+- Mount the checkout at `/work/repo`, not at `/repo`. The image keeps its own
+  copy of the backend in `/`. A checkout with an `__init__.py` in its root
+  (any commit from before that file was deleted) makes pytest 8 and later put
+  the parent of the mount point first on `sys.path`. At `/repo` that parent
+  is `/`, and tests then import the image's backend instead of the
+  checkout's.
+- `test/backend-test/conftest.py` fails a run in which a backend module was
+  imported from outside the checkout, and names the module and its file. The
+  check does not run under `--noconftest`.
 - `LD_LIBRARY_PATH` must include `/opt/tritonserver/lib`, or collection fails
   with `ImportError: libtritonserver.so: cannot open shared object file`.
 - For coverage, add for example `--cov=src/backend --cov-report=term-missing`.
