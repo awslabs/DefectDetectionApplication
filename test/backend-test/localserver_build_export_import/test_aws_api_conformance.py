@@ -31,12 +31,21 @@ are the definition of the real APIs:
 * the Region of a bucket is the one S3 names, also after a real botocore
   client followed S3's redirect to a bucket in another Region;
 * the put of the S3 artifact is conditional exactly when the installed
-  botocore knows the parameter.
+  botocore knows the parameter;
+* a real botocore client sends a write again when the connection closes
+  before the answer, with the same body and the same client token, counts
+  that retry in the answer it then gets, and the import reads the documented
+  answer to such a second request as its own write.
 
 No AWS call is made: the models are read from the installed botocore,
 creating a client needs neither credentials nor network, and the responses of
 the real clients are canned, with botocore's Stubber or as HTTP answers at
 its `before-send` event. The tests skip when botocore is not installed.
+
+What these tests cannot show is what ECR and Greengrass answer to a request
+that arrives twice. The canned answers are the ones their API references
+give: ImageAlreadyExistsException, RepositoryAlreadyExistsException, and for
+a client token that Greengrass has seen, the result of the first request.
 
 Run from the repository root:
 
@@ -44,6 +53,7 @@ Run from the repository root:
 """
 import hashlib
 import io
+import json
 import os
 import re
 import sys
@@ -206,8 +216,9 @@ def test_every_error_code_the_tools_tell_apart_is_an_error_of_the_services(model
         with open(os.path.join(TOOLS, tool), encoding="utf-8") as handle:
             used.update(re.findall(r'"([A-Za-z]+Exception)"', handle.read()))
     assert used >= {
-        "ImageAlreadyExistsException",
+        "ImageNotFoundException",
         "LayerAlreadyExistsException",
+        "RepositoryAlreadyExistsException",
         "ResourceNotFoundException",
     }
     assert used <= modelled, sorted(used - modelled)
@@ -405,6 +416,234 @@ def test_put_of_the_s3_artifact_is_conditional_exactly_when_botocore_knows_the_p
     shape = models["s3"].operation_model("PutObject").input_shape
     accepted = not ParamValidator().validate(request, shape).has_errors()
     assert importer._takes_if_none_match(real_clients.s3) is accepted
+
+
+# --------------------------------------------------------------------------- #
+# Requests that botocore sends twice
+# --------------------------------------------------------------------------- #
+ECR_JSON = {"content-type": "application/x-amz-json-1.1"}
+LOST = None
+
+
+def ecr_error(code):
+    return 400, ECR_JSON, {"__type": code, "message": f"canned {code}"}
+
+
+@pytest.fixture
+def canned(monkeypatch):
+    """Give a real client canned answers, per operation, at its `before-send`
+    event. botocore builds, signs and retries as it does against AWS, and
+    nothing is sent. LOST stands for a request that arrived and whose answer
+    did not: botocore finds the connection closed, which is one of the ways
+    it sees a lost answer. Returns the function that registers the answers,
+    and the list of what the client sent."""
+    from botocore.awsrequest import AWSResponse
+    from botocore.exceptions import ConnectionClosedError
+
+    # botocore waits between two attempts.
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    sent = []
+
+    def register(client, answers):
+        service = client.meta.service_model.service_id.hyphenize()
+
+        def answer_for(operation):
+            def answer(request, **_):
+                body = request.body
+                sent.append((operation, body.decode("utf-8") if isinstance(body, bytes) else body))
+                reply = answers[operation].pop(0)
+                if reply is LOST:
+                    raise ConnectionClosedError(endpoint_url=request.url)
+                status, headers, document = reply
+                content = json.dumps(document).encode("utf-8")
+                return AWSResponse(
+                    request.url, status, headers, SimpleNamespace(stream=lambda: [content])
+                )
+
+            return answer
+
+        for operation in answers:
+            client.meta.events.register(f"before-send.{service}.{operation}", answer_for(operation))
+
+    return register, sent
+
+
+def _index_manifest():
+    content = b'{"schemaVersion": 2, "manifests": []}'
+    return transfer.Manifest(fakes.digest(content), transfer.OCI_INDEX, content, "index", None)
+
+
+def test_tagged_put_that_botocore_sends_again_is_found_by_reading_the_tag(real_clients, canned):
+    """The first put arrives and its answer is lost. botocore sends it again,
+    and ECR answers the second one with ImageAlreadyExistsException. The
+    import reads the tag, finds the digest of the manifest, and goes on."""
+    register, sent = canned
+    manifest = _index_manifest()
+    register(
+        real_clients.ecr,
+        {
+            "PutImage": [LOST, ecr_error("ImageAlreadyExistsException")],
+            "DescribeImages": [
+                (200, ECR_JSON, {"imageDetails": [{"imageDigest": manifest.digest}]})
+            ],
+        },
+    )
+    importer._put_manifest(real_clients.ecr, "dda/flask-app", manifest, "arm64JP7-1.0.60")
+    assert [operation for operation, _ in sent] == ["PutImage", "PutImage", "DescribeImages"]
+    # The second request is the first one, byte for byte.
+    assert sent[0] == sent[1]
+    assert json.loads(sent[0][1])["imageTag"] == "arm64JP7-1.0.60"
+    assert json.loads(sent[2][1]) == {
+        "repositoryName": "dda/flask-app",
+        "imageIds": [{"imageTag": "arm64JP7-1.0.60"}],
+    }
+
+
+def test_tagged_put_is_not_taken_for_written_when_the_tag_points_elsewhere(real_clients, canned):
+    register, _ = canned
+    manifest = _index_manifest()
+    register(
+        real_clients.ecr,
+        {
+            "PutImage": [LOST, ecr_error("ImageAlreadyExistsException")],
+            "DescribeImages": [
+                (200, ECR_JSON, {"imageDetails": [{"imageDigest": "sha256:" + "b" * 64}]})
+            ],
+        },
+    )
+    with pytest.raises(transfer.TransferError, match="ECR did not accept the index manifest"):
+        importer._put_manifest(real_clients.ecr, "dda/flask-app", manifest, "arm64JP7-1.0.60")
+
+
+def test_untagged_put_that_botocore_sends_again_is_found_in_the_repository(real_clients, canned):
+    register, sent = canned
+    manifest = _index_manifest()
+    register(
+        real_clients.ecr,
+        {
+            "PutImage": [LOST, ecr_error("ImageAlreadyExistsException")],
+            "DescribeImages": [
+                (200, ECR_JSON, {"imageDetails": [{"imageDigest": manifest.digest}]})
+            ],
+        },
+    )
+    importer._put_manifest(real_clients.ecr, "dda/flask-app", manifest, None)
+    assert sent[0] == sent[1] and "imageTag" not in json.loads(sent[0][1])
+    assert json.loads(sent[2][1])["imageIds"] == [{"imageDigest": manifest.digest}]
+
+
+def test_repository_that_botocore_asks_for_twice_counts_as_created(real_clients, canned):
+    register, sent = canned
+    uri = f"{transfer.registry_host(DESTINATION, DESTINATION_REGION)}/dda/flask-app"
+    register(
+        real_clients.ecr,
+        {
+            "DescribeRepositories": [
+                ecr_error("RepositoryNotFoundException"),
+                (200, ECR_JSON, {"repositories": [{"repositoryUri": uri}]}),
+            ],
+            "CreateRepository": [LOST, ecr_error("RepositoryAlreadyExistsException")],
+        },
+    )
+    registry = transfer.registry_host(DESTINATION, DESTINATION_REGION)
+    assert importer._create_repository(real_clients.ecr, "dda/flask-app", registry) is True
+    assert [operation for operation, _ in sent] == [
+        "DescribeRepositories",
+        "CreateRepository",
+        "CreateRepository",
+        "DescribeRepositories",
+    ]
+    assert sent[1] == sent[2]
+
+
+def test_botocore_counts_in_an_answer_how_often_it_sent_the_request_again(real_clients, canned):
+    """An error that answers a request sent once says that nothing was
+    written. After a retry it says nothing about the first request, and
+    neither does an error that is no answer at all."""
+    from botocore.exceptions import ClientError, ConnectionClosedError
+
+    register, sent = canned
+    # A code that botocore does not take for throttling, which it retries.
+    refused = ecr_error("InvalidParameterException")
+    attempts = real_clients.ecr.meta.config.retries["total_max_attempts"]
+    register(real_clients.ecr, {"CreateRepository": [refused, LOST, refused] + [LOST] * attempts})
+    with pytest.raises(ClientError) as once:
+        real_clients.ecr.create_repository(repositoryName="dda/flask-app")
+    assert once.value.response["ResponseMetadata"]["RetryAttempts"] == 0
+    assert importer._was_refused(once.value) is True
+    with pytest.raises(ClientError) as twice:
+        real_clients.ecr.create_repository(repositoryName="dda/flask-app")
+    assert twice.value.response["ResponseMetadata"]["RetryAttempts"] == 1
+    assert importer._was_refused(twice.value) is False
+    with pytest.raises(ConnectionClosedError) as never:
+        real_clients.ecr.create_repository(repositoryName="dda/flask-app")
+    assert importer._was_refused(never.value) is False
+    # One request, then two, then as many as the tools let botocore send.
+    assert len(sent) == 1 + 2 + attempts
+
+
+def test_component_version_request_that_botocore_sends_again_has_the_same_client_token(
+    tmp_path, real_clients, canned
+):
+    """A whole import with a Greengrass client of boto3. The answer to
+    CreateComponentVersion is lost, and botocore sends the request again with
+    the client token of the first. Greengrass answers a token it has seen
+    with the result of the first request, which is the canned second answer,
+    so the import goes on and lists the version."""
+    world = fakes.FakeWorld()
+    fakes.publish_build(world, LAB, LAB_REGION, COMPONENT, VERSION)
+    export_dir = exporter.export_build(
+        world.clients(LAB, LAB_REGION),
+        LAB_REGION,
+        COMPONENT,
+        VERSION,
+        str(tmp_path),
+        open_url=world.open_layer_url,
+    )
+    prefix = f"builds/{COMPONENT}-{VERSION}/"
+    fakes.stage_export(world, export_dir, STAGING, prefix, DESTINATION, DESTINATION_REGION)
+    world.add_bucket(
+        f"dda-component-{DESTINATION_REGION}-{DESTINATION}", DESTINATION, DESTINATION_REGION
+    )
+    arn = transfer.component_arn("aws", DESTINATION_REGION, DESTINATION, COMPONENT)
+    created = {
+        "arn": f"{arn}:versions:{VERSION}",
+        "componentName": COMPONENT,
+        "componentVersion": VERSION,
+        "status": {"componentState": "DEPLOYABLE"},
+    }
+    register, sent = canned
+    register(
+        real_clients.greengrass,
+        {
+            "ListComponentVersions": [(200, {}, {"componentVersions": []})],
+            "CreateComponentVersion": [LOST, (201, {}, created)],
+            "DescribeComponent": [(200, {}, created)],
+            "TagResource": [(200, {}, {})],
+        },
+    )
+    fake = world.clients(DESTINATION, DESTINATION_REGION)
+    clients = transfer.Clients(fake.sts, fake.ecr, fake.s3, real_clients.greengrass)
+    journal, pending = [], []
+    importer.import_build(
+        clients,
+        DESTINATION_REGION,
+        DESTINATION,
+        f"s3://{STAGING}/{prefix}",
+        journal=journal,
+        pending=pending,
+        sleep=lambda seconds: None,
+    )
+    requests = [
+        json.loads(body) for operation, body in sent if operation == "CreateComponentVersion"
+    ]
+    assert len(requests) == 2 and requests[0] == requests[1]
+    assert re.fullmatch(r"[a-zA-Z0-9-]{1,64}", requests[0]["clientToken"])
+    assert journal[-2:] == [
+        f"created component version {arn}:versions:{VERSION}",
+        f"tagged {arn} with dda-portal:managed=true",
+    ]
+    assert pending == []
 
 
 def test_error_of_botocore_is_reported_in_one_line():

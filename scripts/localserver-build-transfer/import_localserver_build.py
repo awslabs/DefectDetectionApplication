@@ -24,12 +24,15 @@ destination in place of those of the source. No rebuild and no Docker.
 See docs/localserver-build-export-import.md.
 
     import_localserver_build.py --region REGION --account ACCOUNT_ID \\
-        --source s3://BUCKET/PREFIX/NAME-N.N.N [--dry-run]
+        --source s3://BUCKET/PREFIX/NAME-N.N.N [--dry-run] \\
+        [--expect-description-sha256 SHA256]
 
 Nothing is written until every check has passed:
 
 * the credentials belong to ACCOUNT_ID, and that account owns the staging
   bucket and the component bucket (every S3 call asserts the bucket owner);
+* the staged `export-description.json` has the sha256 given with
+  `--expect-description-sha256`, when that is given;
 * the component bucket is in REGION, going by what S3 answers and not by
   the name of the bucket;
 * the component version does not exist, and no higher version exists unless
@@ -41,11 +44,27 @@ A failed check ends the run with exit status 3 and a list of what failed.
 The import never overwrites or deletes anything. `--dry-run` stops after the
 checks.
 
+The checks end with the sha256 of the staged description, recipe and S3
+artifact. The export printed the same lines. The staged files are checked
+against the staged description, so they are the exported ones only if that
+description is the exported one: compare its sha256 with the export folder,
+or pass it with `--expect-description-sha256`.
+
 Then, in this order: missing repositories are created, the blobs are copied
 from S3 to ECR (blobs a repository already has are skipped) and the manifests
 below the tagged one are put, and only then the two tags, the S3 artifact, the
 component version and the Portal tag on the component. A run that stops before
 the tags can be started again as it is.
+
+Every byte of the build passes through the machine that runs the import: the
+whole staged copy is read for the sha256 check, and each blob a repository
+lacks is read once more and sent to ECR. Run it close to the destination
+Region.
+
+botocore sends a request again when the answer to it was lost. The second
+request then finds what the first one wrote. Where the import can see that
+what is there is its own write, it goes on and lists the write. Where it
+cannot, it stops and names the write it was waiting for.
 
 Runs on Python 3.9 or later with boto3. Exit status: 0 imported (or, with
 `--dry-run`, every check passed), 1 stopped on an error (what was written
@@ -55,13 +74,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 from localserver_build_transfer import (
     ACCOUNT_RE,
@@ -71,6 +92,7 @@ from localserver_build_transfer import (
     PORTAL_TAG_VALUE,
     READ_CHUNK,
     REGION_RE,
+    SHA256_RE,
     Blob,
     Clients,
     ExportContent,
@@ -82,6 +104,7 @@ from localserver_build_transfer import (
     aws_error_text,
     blob_path,
     caller_identity,
+    checksum_lines,
     component_arn,
     component_bucket_name,
     digest_hex,
@@ -95,6 +118,7 @@ from localserver_build_transfer import (
     read_export,
     registry_host,
     rewrite_recipe,
+    sha256_hex,
     version_key,
 )
 
@@ -109,6 +133,38 @@ LAYER_CHECK_BATCH = 100
 _NOT_FOUND = ("404", "NoSuchBucket", "NoSuchKey", "NotFound")
 _FORBIDDEN = ("403", "AccessDenied", "Forbidden")
 _PRECONDITION_FAILED = ("412", "PreconditionFailed")
+
+
+class _NotWritten(TransferError):
+    """A write was not made: the import looked, and it is not there."""
+
+
+def _was_refused(error: BaseException) -> bool:
+    """True when `error` is the answer of a service to a request that was
+    sent once. That request was refused and wrote nothing. botocore sends a
+    request again when the answer to it was lost, and counts that in the
+    answer it then gets: such an answer says nothing about the first request,
+    which may have arrived and written."""
+    if aws_error_code(error) is None:
+        return False
+    metadata = getattr(error, "response").get("ResponseMetadata") or {}
+    return not metadata.get("RetryAttempts")
+
+
+@contextlib.contextmanager
+def _in_flight(pending: List[str], line: str) -> Iterator[None]:
+    """Name a write for as long as its request is under way. The name is
+    taken back when the write was made, and when it is known not to be made.
+    When the request ends in any other way, the write may have been made,
+    and the name stays for the report of the stopped import."""
+    pending.append(line)
+    try:
+        yield
+    except BaseException as error:
+        if isinstance(error, _NotWritten) or _was_refused(error):
+            pending.remove(line)
+        raise
+    pending.remove(line)
 
 
 def _size_and_sha256(s3: Any, bucket: str, key: str, account: str) -> Tuple[int, str]:
@@ -343,7 +399,13 @@ def _target_recipe(content: ExportContent, registry: str, bucket: str, account: 
 
 
 def _prepare(
-    clients: Clients, region: str, account: str, source: str, accept_higher_version: bool, jobs: int
+    clients: Clients,
+    region: str,
+    account: str,
+    source: str,
+    accept_higher_version: bool,
+    jobs: int,
+    expected_sha256: Optional[str],
 ) -> Plan:
     """Run every check, the cheap ones first. Raises Refused with every
     reason the failing step found: the credentials, the staged copy against
@@ -357,7 +419,7 @@ def _prepare(
     if problem:
         raise Refused([problem])
     try:
-        description = parse_description(staged.read(DESCRIPTION_FILE))
+        stored = staged.read(DESCRIPTION_FILE)
     except Exception as error:
         if aws_error_code(error) not in _NOT_FOUND:
             raise
@@ -367,6 +429,17 @@ def _prepare(
                 "--source must be the folder of one exported build"
             ]
         ) from None
+    # Every other staged file is checked against this description, so the
+    # staged copy is the export it is meant to be only if the description is.
+    description_sha256 = sha256_hex(stored)
+    if expected_sha256 is not None and description_sha256 != expected_sha256:
+        raise Refused(
+            [
+                f"{staged.uri(DESCRIPTION_FILE)} has sha256 {description_sha256}, "
+                f"not {expected_sha256}: the staged copy is not the export that sha256 is of"
+            ]
+        )
+    description = parse_description(stored)
     sizes = staged.sizes()
     problems = []
     for entry in description["files"]:
@@ -451,6 +524,13 @@ def _prepare(
         log(f"  s3://{target_bucket}/{artifact.key}")
     log(f"  {target_arn}:versions:{content.version}, tagged {PORTAL_TAG_KEY}={PORTAL_TAG_VALUE}")
 
+    staged_bytes = sum(size for size, _ in content.files.values())
+    blob_bytes = sum(blob.size for image in content.images for blob in image.graph.blobs)
+    log(
+        f"Every byte passes through this machine. The check reads {format_size(staged_bytes)} "
+        "from S3. The import then reads each blob a repository lacks once more and sends it "
+        f"to ECR: at most {format_size(blob_bytes)}"
+    )
     log(f"Checking the sha256 of every staged file ({jobs} at a time)")
     paths = sorted(content.files, key=lambda path: -content.files[path][0])
     with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -459,19 +539,48 @@ def _prepare(
                 problems.append(f"{path} does not have the recorded size and sha256")
     if problems:
         raise Refused(problems)
+    log(
+        "sha256 of the staged description, recipe and S3 artifact. "
+        "The export printed the same lines if this is a copy of it:"
+    )
+    for line in checksum_lines(description_sha256, description):
+        log(f"  {line}")
+    if expected_sha256 is not None:
+        log("The description is the one that --expect-description-sha256 names")
     return Plan(content, staged, account, registry, target_bucket, recipe, target_arn, repositories)
+
+
+def _log_sent_twice(what: str, code: str) -> None:
+    """Say why a write is counted as made although the answer to it was an
+    error."""
+    log(
+        f"{what} was not there a moment before and is there now, although the answer was "
+        f"{code}. botocore sends a request again when the answer to it was lost, so this "
+        "counts as a write of this import"
+    )
 
 
 def _create_repository(ecr: Any, repository: str, registry: str) -> bool:
     """Create a repository with the default settings, as the publish scripts
-    do. False when it turned out to exist by now."""
-    created = True
-    try:
-        uri = ecr.create_repository(repositoryName=repository)["repository"]["repositoryUri"]
-    except Exception as error:
-        if aws_error_code(error) != "RepositoryAlreadyExistsException":
-            raise
-        created, uri = False, _repository_uri(ecr, repository)
+    do. False when it turned out to exist by now: something else created it
+    after the checks, and it is not this import's.
+
+    The repository is looked for once more right before it is created. If
+    ECR then answers that it exists already, it came into being in between,
+    which is what the second of two identical requests finds. botocore sends
+    a request again when the answer to it was lost, so that repository is
+    counted as created by this import."""
+    uri = _repository_uri(ecr, repository)
+    created = uri is None
+    if created:
+        try:
+            uri = ecr.create_repository(repositoryName=repository)["repository"]["repositoryUri"]
+        except Exception as error:
+            code = aws_error_code(error)
+            if code != "RepositoryAlreadyExistsException":
+                raise
+            _log_sent_twice(f"Repository {repository}", code)
+            uri = _repository_uri(ecr, repository)
     if uri != f"{registry}/{repository}":
         raise TransferError(f"repository {repository} is at {uri}, not at {registry}/{repository}")
     return created
@@ -575,10 +684,29 @@ def _upload_blobs(
             )
 
 
-def _put_manifest(ecr: Any, repository: str, manifest: Manifest, tag: Optional[str]) -> bool:
-    """Put one manifest, with its digest so that ECR checks it. A manifest put
-    without a tag may be there already (two builds can share an image
-    manifest): that is the same content, and False is returned."""
+def _manifest_exists(ecr: Any, repository: str, digest: str) -> bool:
+    """Whether the repository holds the manifest with this digest, with or
+    without a tag."""
+    try:
+        ecr.describe_images(repositoryName=repository, imageIds=[{"imageDigest": digest}])
+    except Exception as error:
+        if aws_error_code(error) == "ImageNotFoundException":
+            return False
+        raise
+    return True
+
+
+def _put_manifest(ecr: Any, repository: str, manifest: Manifest, tag: Optional[str]) -> None:
+    """Put one manifest, with its digest so that ECR checks it. The caller
+    has just seen that the manifest, or for a tagged put the tag, is not in
+    the repository.
+
+    If ECR answers with an error, the import looks whether the put arrived
+    all the same: the manifest is in the repository, or the tag points at it.
+    That is what the second of two identical requests leaves behind, with
+    ImageAlreadyExistsException as its answer, and botocore sends a request
+    again when the answer to it was lost. Then the put is this import's, and
+    the import goes on. Otherwise nothing was put, and the import stops."""
     request = {
         "repositoryName": repository,
         "imageManifest": manifest.content.decode("utf-8"),
@@ -592,17 +720,21 @@ def _put_manifest(ecr: Any, repository: str, manifest: Manifest, tag: Optional[s
         response = ecr.put_image(**request)
     except Exception as error:
         code = aws_error_code(error)
-        if code == "ImageAlreadyExistsException" and tag is None:
-            return False
         if code is None:
             raise
-        raise TransferError(
-            f"ECR did not accept the {name} in {repository}: {aws_error_text(error)}"
-        ) from None
+        if tag is None:
+            arrived = _manifest_exists(ecr, repository, manifest.digest)
+        else:
+            arrived = _tag_digest(ecr, repository, tag) == manifest.digest
+        if not arrived:
+            raise _NotWritten(
+                f"ECR did not accept the {name} in {repository}: {aws_error_text(error)}"
+            ) from None
+        _log_sent_twice(f"The {name} in {repository}", code)
+        return
     stored = response.get("image", {}).get("imageId", {}).get("imageDigest")
     if stored != manifest.digest:
         raise TransferError(f"ECR stored the {name} in {repository} as {stored}")
-    return True
 
 
 def _wait_until_deployable(greengrass: Any, arn: str, sleep: Callable[[float], None]) -> None:
@@ -625,33 +757,51 @@ def _wait_until_deployable(greengrass: Any, arn: str, sleep: Callable[[float], N
 
 
 def _write(
-    clients: Clients, plan: Plan, jobs: int, journal: List[str], sleep: Callable[[float], None]
+    clients: Clients,
+    plan: Plan,
+    jobs: int,
+    journal: List[str],
+    pending: List[str],
+    sleep: Callable[[float], None],
 ) -> None:
     """Everything the import writes, in an order that keeps a stopped run
     harmless: no tag and no component version exists before every blob and
-    every manifest below the tagged one is in place."""
+    every manifest below the tagged one is in place. Each write is noted in
+    `journal` when it is made, under the line that `pending` holds while its
+    request is under way."""
     ecr, content = clients.ecr, plan.content
     # Asked before the first write, not when the S3 artifact is put.
     if_none_match = _takes_if_none_match(clients.s3)
     for image in content.images:
-        if not plan.repositories[image.repository] and _create_repository(
-            ecr, image.repository, plan.registry
-        ):
-            journal.append(f"created repository {image.repository}")
+        if plan.repositories[image.repository]:
+            continue
+        line = f"created repository {image.repository}"
+        with _in_flight(pending, line):
+            created = _create_repository(ecr, image.repository, plan.registry)
+        if created:
+            journal.append(line)
     for image in content.images:
         _upload_blobs(ecr, plan.staged, image, jobs, journal)
         for manifest in image.graph.manifests[:-1]:
-            if _put_manifest(ecr, image.repository, manifest, None):
-                journal.append(
-                    f"put {manifest.role} manifest {manifest.digest} "
-                    f"in repository {image.repository}, untagged"
-                )
+            # Two builds can share an image manifest. One that is there is
+            # the same content, and it is not this import's write.
+            if _manifest_exists(ecr, image.repository, manifest.digest):
+                continue
+            line = (
+                f"put {manifest.role} manifest {manifest.digest} "
+                f"in repository {image.repository}, untagged"
+            )
+            with _in_flight(pending, line):
+                _put_manifest(ecr, image.repository, manifest, None)
+            journal.append(line)
     for image in content.images:
         name = f"{plan.registry}/{image.repository}:{image.tag}"
         if _tag_digest(ecr, image.repository, image.tag) is not None:
             raise TransferError(f"{name} appeared during the import and was not overwritten")
-        _put_manifest(ecr, image.repository, image.graph.manifests[-1], image.tag)
-        journal.append(f"put {name} ({image.digest})")
+        line = f"put {name} ({image.digest})"
+        with _in_flight(pending, line):
+            _put_manifest(ecr, image.repository, image.graph.manifests[-1], image.tag)
+        journal.append(line)
     for artifact in content.artifacts:
         uri = f"s3://{plan.bucket}/{artifact.key}"
         appeared = f"{uri} appeared during the import and was not overwritten"
@@ -671,25 +821,40 @@ def _write(
         if if_none_match:
             # S3 then refuses the put if an object has appeared since the look above.
             request["IfNoneMatch"] = "*"
-        try:
-            clients.s3.put_object(**request)
-        except Exception as error:
-            if aws_error_code(error) not in _PRECONDITION_FAILED:
-                raise
-            # The key was free a moment ago and is taken now. botocore sends a
-            # put again when the answer to it was lost, and S3 refuses that
-            # second one: then the object has the bytes of this artifact.
-            found = _size_and_sha256(clients.s3, plan.bucket, artifact.key, plan.account)
-            if found != content.files[artifact.path]:
-                raise TransferError(appeared) from None
-        journal.append(f"put {uri}")
-    arn = clients.greengrass.create_component_version(inlineRecipe=plan.recipe)["arn"]
+        line = f"put {uri}"
+        with _in_flight(pending, line):
+            try:
+                clients.s3.put_object(**request)
+            except Exception as error:
+                if aws_error_code(error) not in _PRECONDITION_FAILED:
+                    raise
+                # The key was free a moment ago and is taken now. botocore sends
+                # a put again when the answer to it was lost, and S3 refuses that
+                # second one: then the object has the bytes of this artifact.
+                found = _size_and_sha256(clients.s3, plan.bucket, artifact.key, plan.account)
+                if found != content.files[artifact.path]:
+                    raise _NotWritten(appeared) from None
+                _log_sent_twice(uri, str(aws_error_code(error)))
+        journal.append(line)
+    line = f"created component version {plan.component_arn}:versions:{content.version}"
+    with _in_flight(pending, line):
+        # Greengrass processes requests that carry the same client token
+        # once, and answers a later one with the result it kept of the first.
+        # So the request that botocore sends again after a lost answer is not
+        # refused as a second version. botocore adds a token of its own when
+        # none is given. This one is new for every run of the import, so that
+        # a version that was deleted meanwhile is created again.
+        arn = clients.greengrass.create_component_version(
+            inlineRecipe=plan.recipe, clientToken=str(uuid.uuid4())
+        )["arn"]
     journal.append(f"created component version {arn}")
     _wait_until_deployable(clients.greengrass, arn, sleep)
-    clients.greengrass.tag_resource(
-        resourceArn=plan.component_arn, tags={PORTAL_TAG_KEY: PORTAL_TAG_VALUE}
-    )
-    journal.append(f"tagged {plan.component_arn} with {PORTAL_TAG_KEY}={PORTAL_TAG_VALUE}")
+    line = f"tagged {plan.component_arn} with {PORTAL_TAG_KEY}={PORTAL_TAG_VALUE}"
+    with _in_flight(pending, line):
+        clients.greengrass.tag_resource(
+            resourceArn=plan.component_arn, tags={PORTAL_TAG_KEY: PORTAL_TAG_VALUE}
+        )
+    journal.append(line)
     for image in content.images:
         name = f"{plan.registry}/{image.repository}:{image.tag}"
         if _tag_digest(ecr, image.repository, image.tag) != image.digest:
@@ -707,16 +872,31 @@ def import_build(
     jobs: int = DEFAULT_JOBS,
     journal: Optional[List[str]] = None,
     sleep: Callable[[float], None] = time.sleep,
+    expect_description_sha256: Optional[str] = None,
+    pending: Optional[List[str]] = None,
 ) -> None:
     """Import the export staged at `source` into `account` in `region`.
     Raises Refused when a check fails; nothing has been written then. Every
-    write is noted in `journal` as it is made."""
+    write is noted in `journal` as it is made. While the request of a write
+    is under way, `pending` holds the line it will be noted under: if the
+    import stops there, the write may have been made.
+
+    `expect_description_sha256` is the sha256 of `export-description.json` in
+    the export folder. With it, a staged copy whose description is another
+    one is refused."""
     if not REGION_RE.fullmatch(region) or not ACCOUNT_RE.fullmatch(account):
         raise TransferError(
             f"'{region}' and '{account}' are not a Region name and a 12-digit account ID"
         )
+    expected = expect_description_sha256
+    if expected is not None:
+        expected = expected.lower()
+        if not SHA256_RE.fullmatch(expected):
+            raise TransferError(
+                f"'{expect_description_sha256}' is not a sha256 of 64 hexadecimal digits"
+            )
     try:
-        plan = _prepare(clients, region, account, source, accept_higher_version, jobs)
+        plan = _prepare(clients, region, account, source, accept_higher_version, jobs, expected)
     except Refused:
         raise
     except TransferError as error:
@@ -724,7 +904,14 @@ def import_build(
     if dry_run:
         log("Dry run: every check passed. Nothing was written.")
         return
-    _write(clients, plan, jobs, journal if journal is not None else [], sleep)
+    _write(
+        clients,
+        plan,
+        jobs,
+        journal if journal is not None else [],
+        pending if pending is not None else [],
+        sleep,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -760,6 +947,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--dry-run", action="store_true", help="run every check and write nothing")
     parser.add_argument(
+        "--expect-description-sha256",
+        metavar="SHA256",
+        help="the sha256 of export-description.json in the export folder you kept, which the "
+        "export printed; the import is refused if the staged description has another one",
+    )
+    parser.add_argument(
         "--jobs",
         type=int,
         choices=range(1, MAX_JOBS + 1),
@@ -774,14 +967,25 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     journal: List[str] = []
+    pending: List[str] = []
 
     def report_writes() -> None:
-        if not journal:
+        if not journal and not pending:
             print("Nothing was written.", file=sys.stderr)
             return
-        print("Written before the import stopped:", file=sys.stderr)
-        for line in journal:
-            print(f"  {line}", file=sys.stderr)
+        if journal:
+            print("Written before the import stopped:", file=sys.stderr)
+            for line in journal:
+                print(f"  {line}", file=sys.stderr)
+        if pending:
+            print(
+                "Not known to be written. The import stopped while it waited for the answer "
+                "to this write, so look before you repeat or remove anything. It would be "
+                "listed as:",
+                file=sys.stderr,
+            )
+            for line in pending:
+                print(f"  {line}", file=sys.stderr)
 
     try:
         import_build(
@@ -793,6 +997,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             dry_run=args.dry_run,
             jobs=args.jobs,
             journal=journal,
+            expect_description_sha256=args.expect_description_sha256,
+            pending=pending,
         )
     except Refused as refusal:
         print("REFUSED. Nothing was written.", file=sys.stderr)

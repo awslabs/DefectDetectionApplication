@@ -30,16 +30,25 @@ made. The tests cover:
   staged copy that differs from the export;
 * that the import never overwrites: a second import is refused, and a tag or
   an S3 artifact that appears while the import runs is left as it is;
-* the order of the writes, and what a stopped import leaves behind.
+* the order of the writes, and what a stopped import leaves behind;
+* the comparison with the export folder that was kept: the checksums the
+  import prints, and a staged copy whose recipe and zip were replaced
+  together with its description;
+* that every byte of a build passes through the machine that runs the import;
+* requests that botocore sends a second time because the answer to the first
+  was lost: the import goes on where it can see that the write is its own,
+  and names the write it was waiting for where it cannot.
 
 Run from the repository root:
 
     python3 -m pytest --noconftest test/backend-test/localserver_build_export_import
 """
 import base64
+import collections
 import hashlib
 import json
 import os
+import re
 import sys
 from types import SimpleNamespace
 
@@ -1057,6 +1066,404 @@ def test_component_version_that_never_becomes_deployable_is_reported(staged):
 
 
 # --------------------------------------------------------------------------- #
+# The staged copy against the export folder that was kept
+# --------------------------------------------------------------------------- #
+ZIP_PATH = f"artifacts/{COMPONENT}-aarch64.zip"
+
+
+def _checksum_lines(output):
+    """The lines `<sha256>  <path>` that follow the line that announces them."""
+    lines = output.splitlines()
+    (start,) = [number for number, line in enumerate(lines) if line.startswith("sha256 of the ")]
+    found = []
+    for line in lines[start + 1 :]:
+        if not line.startswith("  "):
+            break
+        found.append(line.strip())
+    return found
+
+
+def _kept_description_sha256(tmp_path):
+    """The sha256 of the description in the export folder, which never left
+    the exporting side."""
+    kept = tmp_path / f"{COMPONENT}-{VERSION}" / DESCRIPTION_FILE
+    return hashlib.sha256(kept.read_bytes()).hexdigest()
+
+
+def test_checks_end_with_the_checksums_that_the_export_printed(tmp_path, capsys):
+    world = fakes.FakeWorld()
+    export_and_stage(world, tmp_path)
+    exported = _checksum_lines(capsys.readouterr().out)
+    world.add_bucket(COMPONENT_BUCKET, DESTINATION, DESTINATION_REGION)
+    run_import(world, dry_run=True)
+    lines = capsys.readouterr().out.splitlines()
+    staged_lines = _checksum_lines("\n".join(lines))
+    assert staged_lines == exported
+    assert [line.split("  ")[1] for line in staged_lines] == [
+        DESCRIPTION_FILE,
+        "recipe.json",
+        ZIP_PATH,
+    ]
+    # They are what sha256sum prints in the export folder that was kept.
+    for line in staged_lines:
+        sha256, path = line.split("  ")
+        kept = tmp_path / f"{COMPONENT}-{VERSION}" / path
+        assert hashlib.sha256(kept.read_bytes()).hexdigest() == sha256
+    # They come once every staged file was checked, and the dry run ends
+    # as before.
+    checked = lines.index("Checking the sha256 of every staged file (4 at a time)")
+    assert lines[checked + 1].startswith("sha256 of the staged description, recipe and S3 artifact")
+    assert lines[-1] == "Dry run: every check passed. Nothing was written."
+
+
+def _replace_recipe_and_zip_with_the_description(world):
+    """What whoever can write to the staging prefix can do: replace the
+    recipe and the zip, and adjust the description that lists their size and
+    sha256. The staged copy is then consistent in itself."""
+    objects = staging(world)
+    recipe = objects[PREFIX + "recipe.json"].replace(b"chmod +x", b"touch /tmp/owned; chmod +x")
+    assert recipe != objects[PREFIX + "recipe.json"]
+    replaced = {"recipe.json": recipe, ZIP_PATH: b"PK\x03\x04 another Compose file"}
+    description = json.loads(objects[PREFIX + DESCRIPTION_FILE])
+    for entry in description["files"]:
+        if entry["path"] in replaced:
+            content = replaced[entry["path"]]
+            objects[PREFIX + entry["path"]] = content
+            entry.update(size=len(content), sha256=hashlib.sha256(content).hexdigest())
+    objects[PREFIX + DESCRIPTION_FILE] = (json.dumps(description, indent=2) + "\n").encode("utf-8")
+    return replaced
+
+
+def test_replaced_recipe_and_zip_are_found_by_the_sha256_of_the_description_that_was_kept(
+    staged, tmp_path, capsys
+):
+    """The image digests of such a copy are those of the export, so comparing
+    them finds nothing. The description is another one."""
+    kept = _kept_description_sha256(tmp_path)
+    replaced = _replace_recipe_and_zip_with_the_description(staged.world)
+    # Every check of the staged copy against its own description passes, and
+    # the import would write the same image tags and digests.
+    run_import(staged.world, dry_run=True)
+    output = capsys.readouterr().out
+    for repository in REPOSITORIES:
+        assert f"{repository}:{staged.build.tag} {staged.build.digests[repository]}" in output
+    # The lines it ends with are not the lines of the export.
+    printed = _checksum_lines(output)
+    assert printed[0] != f"{kept}  {DESCRIPTION_FILE}"
+    assert printed[1:] == [
+        f"{hashlib.sha256(content).hexdigest()}  {path}" for path, content in replaced.items()
+    ]
+    # Given the sha256 of the description that was kept, the import refuses
+    # as soon as it has read the staged one.
+    del staged.world.calls[:]
+    (reason,) = assert_refused(
+        staged.world,
+        "the staged copy is not the export that sha256 is of",
+        expect_description_sha256=kept,
+    )
+    assert reason.startswith(
+        f"{SOURCE}{DESCRIPTION_FILE} has sha256 {printed[0].split()[0]}, not {kept}: "
+    )
+    assert [call.operation for call in staged.world.calls] == [
+        "get_caller_identity",
+        "head_bucket",
+        "get_object",
+    ]
+
+
+def test_staged_copy_of_the_export_is_imported_with_the_sha256_of_its_description(
+    staged, tmp_path, capsys
+):
+    # In upper case too, as some tools print it.
+    journal = run_import(
+        staged.world, expect_description_sha256=_kept_description_sha256(tmp_path).upper()
+    )
+    assert journal[-1] == f"tagged {COMPONENT_ARN} with dda-portal:managed=true"
+    assert (
+        "The description is the one that --expect-description-sha256 names"
+        in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("value", ["", "abc", "g" * 64, "0" * 63, "0" * 65, "sha256:" + "0" * 64])
+def test_expected_sha256_of_another_form_is_refused_before_any_call(staged, value):
+    with pytest.raises(TransferError, match="is not a sha256 of 64 hexadecimal digits"):
+        run_import(staged.world, expect_description_sha256=value)
+    assert staged.world.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# Where the bytes travel
+# --------------------------------------------------------------------------- #
+def test_every_byte_of_the_build_passes_through_the_machine_that_runs_the_import(staged, capsys):
+    """The import reads every staged file once to check it, reads every blob
+    a repository lacks once more, and sends that to ECR. It says so, with the
+    two amounts, before it reads anything of size."""
+    run_import(staged.world)
+    lines = capsys.readouterr().out.splitlines()
+    (said,) = [line for line in lines if line.startswith("Every byte passes through this machine")]
+    assert lines.index(said) < lines.index("Checking the sha256 of every staged file (4 at a time)")
+    read_for_the_check, sent_to_ecr = (
+        int(number.replace(",", "")) for number in re.findall(r"([0-9][0-9,]*) bytes", said)
+    )
+
+    objects = staging(staged.world)
+    whole, in_ranges = collections.Counter(), collections.Counter()
+    for call in calls(staged.world, "get_object"):
+        counter = in_ranges if "Range" in call.request else whole
+        counter[call.request["Key"]] += call.response["ContentLength"]
+    # Down, for the check: every staged file, whole.
+    listed = {key: body for key, body in objects.items() if key != PREFIX + DESCRIPTION_FILE}
+    assert read_for_the_check == sum(len(body) for body in listed.values())
+    assert all(whole[key] >= len(body) for key, body in listed.items())
+    # Down once more, in ranges, and up: every blob, because the repositories
+    # of this destination had none.
+    uploaded = sum(
+        len(call.request["layerPartBlob"]) for call in calls(staged.world, "upload_layer_part")
+    )
+    assert sent_to_ecr == uploaded == sum(in_ranges.values())
+    assert all(in_ranges[key] == len(objects[key]) == whole[key] for key in in_ranges)
+    assert len(in_ranges) == 12  # seven blobs of one image, five of the other
+
+
+# --------------------------------------------------------------------------- #
+# Requests that botocore sends twice
+# --------------------------------------------------------------------------- #
+def _staged_world(tmp_path, name):
+    """A world of its own, with the same build staged as in every other."""
+    world = fakes.FakeWorld()
+    export_and_stage(world, tmp_path / name)
+    world.add_bucket(COMPONENT_BUCKET, DESTINATION, DESTINATION_REGION)
+    del world.calls[:]
+    return world
+
+
+def _destination_state(world):
+    """What an import can change. The staged copies of two worlds differ in
+    the time their descriptions record."""
+    state = world.state()
+    return (
+        state["registries"][(DESTINATION, DESTINATION_REGION)],
+        state["components"][(DESTINATION, DESTINATION_REGION)],
+        state["buckets"][COMPONENT_BUCKET],
+    )
+
+
+def _untagged(request):
+    return "imageTag" not in request
+
+
+def _tagged(request):
+    return "imageTag" in request
+
+
+@pytest.mark.parametrize(
+    "operation, when, answer_to_the_second_request",
+    [
+        ("create_repository", None, "RepositoryAlreadyExistsException"),
+        ("put_image", _untagged, "ImageAlreadyExistsException"),
+        ("put_image", _tagged, "ImageAlreadyExistsException"),
+        ("put_object", None, "PreconditionFailed"),
+        ("create_component_version", None, None),
+        ("tag_resource", None, None),
+    ],
+    ids=[
+        "repository",
+        "manifest without a tag",
+        "tag",
+        "S3 artifact",
+        "component version",
+        "Portal tag",
+    ],
+)
+def test_write_that_is_sent_twice_leaves_the_import_and_its_list_of_writes_as_they_are(
+    tmp_path, operation, when, answer_to_the_second_request
+):
+    """botocore sends a request again when the answer to it was lost. The
+    second request finds what the first one wrote, and most services answer
+    it with an error. The import ends as an undisturbed one does, with the
+    same list of writes and the same destination."""
+    undisturbed = _staged_world(tmp_path, "undisturbed")
+    expected = run_import(undisturbed)
+
+    world = _staged_world(tmp_path, "sent twice")
+    world.lose_answer(operation, when)
+    journal, pending = [], []
+    run_import(world, journal=journal, pending=pending)
+    assert journal == expected
+    assert pending == []
+    assert _destination_state(world) == _destination_state(undisturbed)
+
+    matching = [call for call in calls(world, operation) if when is None or when(call.request)]
+    control = [call for call in calls(undisturbed, operation) if when is None or when(call.request)]
+    assert len(matching) == len(control) + 1
+    first, second = matching[:2]
+    assert first.request == second.request and first.error is None
+    assert second.error == answer_to_the_second_request
+
+
+def test_request_for_the_component_version_carries_a_client_token_that_its_repeat_shares(tmp_path):
+    """Greengrass processes requests with one client token once, and answers
+    the second with what it kept of the first."""
+    world = _staged_world(tmp_path, "sent twice")
+    world.lose_answer("create_component_version")
+    run_import(world)
+    first, second = calls(world, "create_component_version")
+    assert first.request["clientToken"] == second.request["clientToken"]
+    assert re.fullmatch(r"[a-zA-Z0-9-]{1,64}", first.request["clientToken"])
+    assert first.response == second.response
+    # Another run has another token, so that it creates a version that was
+    # deleted since, and is not answered from what Greengrass kept.
+    another = _staged_world(tmp_path, "another run")
+    run_import(another)
+    (created,) = calls(another, "create_component_version")
+    assert created.request["clientToken"] != first.request["clientToken"]
+
+
+def test_component_version_whose_repeat_is_refused_is_named_as_not_known_to_be_written(tmp_path):
+    """If Greengrass did not know the second request by its client token, it
+    would refuse it, although the first one created the version. The import
+    cannot tell this from a version that something else created, so it stops,
+    and names the write it was waiting for."""
+    world = _staged_world(tmp_path, "sent twice")
+    world.honor_client_tokens = False
+    world.lose_answer("create_component_version")
+    journal, pending = [], []
+    with pytest.raises(FakeClientError) as failure:
+        run_import(world, journal=journal, pending=pending)
+    assert failure.value.code == "ConflictException"
+    assert pending == [f"created component version {COMPONENT_ARN}:versions:{VERSION}"]
+    assert journal[-1].startswith(f"put s3://{COMPONENT_BUCKET}/")
+    # The write it names was made.
+    assert VERSION in world.component(DESTINATION, DESTINATION_REGION, COMPONENT).versions
+    assert calls(world, "tag_resource") == []
+
+
+def test_write_that_a_service_refuses_is_not_named_as_possibly_written(staged):
+    """An error that answers a request sent once says that nothing was
+    written."""
+    _fail_on(staged.world, "create_component_version", 1, code="ValidationException")
+    journal, pending = [], []
+    with pytest.raises(FakeClientError):
+        run_import(staged.world, journal=journal, pending=pending)
+    assert pending == []
+    assert not [line for line in journal if "component version" in line]
+
+
+def test_write_that_ends_without_an_answer_is_named_as_not_known_to_be_written(staged):
+    class NoAnswer(Exception):
+        """Stands for what botocore raises when no attempt got an answer."""
+
+    def no_answer(request):
+        raise NoAnswer()
+
+    staged.world.hooks["tag_resource"] = no_answer
+    journal, pending = [], []
+    with pytest.raises(NoAnswer):
+        run_import(staged.world, journal=journal, pending=pending)
+    assert pending == [f"tagged {COMPONENT_ARN} with dda-portal:managed=true"]
+    assert journal[-1] == f"created component version {COMPONENT_ARN}:versions:{VERSION}"
+
+
+def test_tag_that_is_taken_while_the_put_is_refused_is_not_this_imports(staged):
+    """ECR answers a put under a tag that exists in a repository with
+    immutable tags with an error. The import then reads the tag. It points at
+    another image, so the put did not arrive and nothing is overwritten."""
+    built_here = {}
+
+    def taken_meanwhile(request):
+        if "imageTag" in request:
+            repository = destination(staged.world, "dda/flask-app")
+            built_here["digest"], _ = fakes.push_image(
+                repository, staged.build.tag, "published meanwhile", (9,), "f" * 40
+            )
+            raise FakeClientError("ImageTagAlreadyExistsException", "The tag already exists")
+
+    staged.world.hooks["put_image"] = taken_meanwhile
+    journal, pending = [], []
+    with pytest.raises(TransferError, match="ECR did not accept the index manifest .* with tag"):
+        run_import(staged.world, journal=journal, pending=pending)
+    assert pending == []
+    assert destination(staged.world, "dda/flask-app").tags == {
+        staged.build.tag: built_here["digest"]
+    }
+    assert not [line for line in journal if line.startswith(f"put {REGISTRY}")]
+
+
+def test_repository_that_appears_after_the_checks_is_not_listed_as_created(staged):
+    """The import looks for a repository once more right before it creates
+    it. One that something else created since the checks is used, and is not
+    in the list of what the import wrote."""
+    looks = []
+
+    def created_meanwhile(request):
+        looks.append(request["repositoryNames"])
+        # Two looks during the checks, then the one right before the create.
+        if len(looks) == 3:
+            staged.world.add_repository(DESTINATION, DESTINATION_REGION, "dda/flask-app")
+
+    staged.world.hooks["describe_repositories"] = created_meanwhile
+    journal = run_import(staged.world)
+    assert looks[2] == ["dda/flask-app"]
+    assert [
+        call.request["repositoryName"] for call in calls(staged.world, "create_repository")
+    ] == ["dda/react-webapp"]
+    assert [line for line in journal if line.startswith("created repository")] == [
+        "created repository dda/react-webapp"
+    ]
+    for repository in REPOSITORIES:
+        assert destination(staged.world, repository).tags == {
+            staged.build.tag: staged.build.digests[repository]
+        }
+
+
+def test_manifest_that_the_repository_has_is_not_put_again(tmp_path):
+    """Two builds can share an image manifest. The second import finds it in
+    the repository, sends no put for it and does not list it."""
+    world = fakes.FakeWorld()
+    world.add_bucket(COMPONENT_BUCKET, DESTINATION, DESTINATION_REGION)
+    builds = {}
+    for variant, version in (("arm64JP6", "1.0.85"), ("arm64JP5", "1.0.62")):
+        builds[variant], source = export_and_stage(
+            world,
+            tmp_path,
+            f"aws.edgeml.dda.LocalServer.{variant}",
+            version,
+            frontend_seed="one frontend",
+        )
+        if variant == "arm64JP5":
+            del world.calls[:]
+        run_import(world, source=source)
+    shared = builds["arm64JP5"].image_digests["dda/react-webapp"]
+    assert shared == builds["arm64JP6"].image_digests["dda/react-webapp"]
+    assert shared not in [call.request["imageDigest"] for call in calls(world, "put_image")]
+    assert len(calls(world, "put_image")) == 5
+
+
+def test_part_of_a_blob_that_is_sent_twice_stops_the_import_before_any_tag(staged):
+    """ECR takes the parts of a blob in order, so it refuses a part that
+    arrives a second time. The import does not handle this: it stops while
+    nothing of the build is visible, and the same command copies the blobs
+    that are missing."""
+    staged.world.lose_answer("upload_layer_part")
+    journal, pending = [], []
+    with pytest.raises(FakeClientError) as failure:
+        run_import(staged.world, journal=journal, pending=pending, jobs=1)
+    assert failure.value.code == "InvalidLayerPartException"
+    assert pending == []
+    assert [line for line in journal if not line.startswith("created repository")] == []
+    for repository in REPOSITORIES:
+        assert destination(staged.world, repository).tags == {}
+    assert staged.world.buckets[COMPONENT_BUCKET].objects == {}
+
+    run_import(staged.world)
+    for repository in REPOSITORIES:
+        assert destination(staged.world, repository).tags == {
+            staged.build.tag: staged.build.digests[repository]
+        }
+
+
+# --------------------------------------------------------------------------- #
 # Command line and helpers
 # --------------------------------------------------------------------------- #
 ARGUMENTS = ["--region", DESTINATION_REGION, "--account", DESTINATION, "--source", SOURCE]
@@ -1114,6 +1521,63 @@ def test_main_exits_1_on_an_error_and_lists_what_was_written_until_then(
     assert error.startswith("ERROR: ValidationException: injected into create_component_version\n")
     assert "Written before the import stopped:\n  created repository dda/flask-app\n" in error
     assert f"  put s3://{COMPONENT_BUCKET}/{staged.build.key}\n" in error
+    # Greengrass refused the request, so the version is not in doubt.
+    assert "Not known to be written" not in error
+
+
+NOT_KNOWN = (
+    "Not known to be written. The import stopped while it waited for the answer to this write, "
+    "so look before you repeat or remove anything. It would be listed as:\n"
+)
+
+
+def test_main_names_the_write_it_was_waiting_for_when_it_stops(staged, command_line, capsys):
+    staged.world.honor_client_tokens = False
+    staged.world.lose_answer("create_component_version")
+    assert importer.main(ARGUMENTS) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("ERROR: ConflictException: The component version already exists\n")
+    assert "Written before the import stopped:\n  created repository dda/flask-app\n" in error
+    assert error.endswith(
+        NOT_KNOWN + f"  created component version {COMPONENT_ARN}:versions:{VERSION}\n"
+    )
+
+
+def test_main_does_not_say_that_nothing_was_written_when_the_first_write_is_in_doubt(
+    staged, command_line, capsys
+):
+    class NoAnswer(Exception):
+        """Stands for what botocore raises when no attempt got an answer."""
+
+    def no_answer(request):
+        raise NoAnswer()
+
+    staged.world.hooks["create_repository"] = no_answer
+    with pytest.raises(NoAnswer):
+        importer.main(ARGUMENTS)
+    error = capsys.readouterr().err
+    assert error == (
+        "ERROR: the import stopped on an unexpected error\n"
+        + NOT_KNOWN
+        + "  created repository dda/flask-app\n"
+    )
+
+
+def test_main_takes_the_sha256_of_the_description_that_was_kept(
+    staged, command_line, tmp_path, capsys
+):
+    kept = _kept_description_sha256(tmp_path)
+    expecting = ARGUMENTS + ["--dry-run", "--expect-description-sha256"]
+    assert importer.main(expecting + ["0" * 64]) == 3
+    error = capsys.readouterr().err
+    assert error.startswith("REFUSED. Nothing was written.\n")
+    assert f"not {'0' * 64}: the staged copy is not the export that sha256 is of\n" in error
+    assert importer.main(expecting + [kept]) == 0
+    assert f"  {kept}  {DESCRIPTION_FILE}\n" in capsys.readouterr().out
+    assert importer.main(expecting + ["not a sha256"]) == 1
+    assert capsys.readouterr().err == (
+        "ERROR: 'not a sha256' is not a sha256 of 64 hexadecimal digits\nNothing was written.\n"
+    )
 
 
 def test_main_says_when_an_error_came_before_any_write(staged, command_line, capsys):

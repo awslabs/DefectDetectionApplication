@@ -663,6 +663,201 @@ def test_verify_of_a_folder_without_an_export_fails(tmp_path, capsys):
 
 
 # --------------------------------------------------------------------------- #
+# The read-back comes from the disk, not from the page cache
+# --------------------------------------------------------------------------- #
+def _inode(path):
+    return os.stat(path).st_ino
+
+
+def _record_syncs_and_drops(monkeypatch, export_dir):
+    """Record every fsync and every page cache drop the export tool asks for,
+    by inode, each with whether the description was in the folder by then."""
+    synced, dropped = {}, {}
+    description = os.path.join(export_dir, DESCRIPTION_FILE)
+    real_fsync = os.fsync
+
+    def fsync(descriptor):
+        synced.setdefault(os.fstat(descriptor).st_ino, os.path.exists(description))
+        real_fsync(descriptor)
+
+    def posix_fadvise(descriptor, offset, length, advice):
+        assert (offset, length, advice) == (0, 0, os.POSIX_FADV_DONTNEED)
+        dropped.setdefault(os.fstat(descriptor).st_ino, os.path.exists(description))
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "posix_fadvise", posix_fadvise, raising=False)
+    monkeypatch.setattr(os, "POSIX_FADV_DONTNEED", 4, raising=False)
+    return synced, dropped
+
+
+def test_every_file_is_synced_and_dropped_from_the_page_cache_before_the_description_is_written(
+    world, build, tmp_path, monkeypatch
+):
+    """A file that was just written is read back from memory unless it is
+    written out and dropped from the page cache first. The export does both
+    for every file, and syncs every folder, before it reads the files back
+    and writes the description that says the export is complete."""
+    export_dir = str(tmp_path / f"{COMPONENT}-{VERSION}")
+    synced, dropped = _record_syncs_and_drops(monkeypatch, export_dir)
+    assert run_export(world, tmp_path) == export_dir
+    files = set(files_below(export_dir)) - {DESCRIPTION_FILE}
+    assert len(files) == 24
+    for path in files:
+        inode = _inode(os.path.join(export_dir, path))
+        assert synced[inode] is False and dropped[inode] is False, path
+    for folder, _, _ in os.walk(export_dir):
+        assert synced[_inode(folder)] is False, folder
+    # The description is synced before it gets its name, and is then read
+    # back from the disk as well.
+    assert _inode(os.path.join(export_dir, DESCRIPTION_FILE)) in dropped
+
+
+def test_verify_syncs_and_drops_every_file_before_it_reads_it(world, build, tmp_path, monkeypatch):
+    export_dir = run_export(world, tmp_path)
+    synced, dropped = _record_syncs_and_drops(monkeypatch, export_dir)
+    assert exporter.verify_export(export_dir) == []
+    inodes = {_inode(os.path.join(export_dir, path)) for path in files_below(export_dir)}
+    assert len(inodes) == 25
+    assert inodes <= set(synced) and inodes <= set(dropped)
+
+
+def _fetched_from_storage(folder):
+    """Whether a file in `folder` that is synced and dropped from the page
+    cache is then fetched from storage, going by the kernel's own count. It
+    is not on a file system that the kernel keeps in memory, and the count
+    exists on Linux only."""
+    probe = os.path.join(folder, "probe")
+    with open(probe, "wb") as handle:
+        handle.write(os.urandom(1024 * 1024))
+    before = exporter._storage_bytes_read()
+    content = exporter._read_from_disk(probe)
+    after = exporter._storage_bytes_read()
+    os.remove(probe)
+    return before is not None and after is not None and after - before >= len(content)
+
+
+def test_read_back_is_fetched_from_storage_going_by_the_count_of_the_kernel(
+    world, tmp_path, monkeypatch, capsys
+):
+    """The export and `--verify` say how many bytes the kernel fetched from
+    storage for the read-back. Without the sync and the drop the same files
+    are served from the page cache, which is what the tool did before."""
+    if not _fetched_from_storage(str(tmp_path)):
+        pytest.skip("this file system or platform does not show a read from the disk")
+    # Large enough that nothing else the process reads from the disk meanwhile
+    # could be taken for it.
+    fakes.publish_build(world, LAB, LAB_REGION, COMPONENT, VERSION, backend_layers=(600_000, 9))
+    export_dir = run_export(world, tmp_path)
+    total = sum(entry["size"] for entry in read_description(export_dir)["files"])
+    assert total > 600_000
+    read_back = f"Read back {total:,} bytes "
+
+    def fetched(output):
+        (line,) = [line for line in output.splitlines() if line.startswith(read_back)]
+        return line
+
+    assert "from the disk: the kernel fetched " in fetched(capsys.readouterr().out)
+    assert exporter.main(["--verify", export_dir]) == 0
+    assert "from the disk: the kernel fetched " in fetched(capsys.readouterr().out)
+
+    monkeypatch.setattr(exporter, "_sync_and_drop", lambda descriptor: None)
+    assert exporter.main(["--verify", export_dir]) == 0
+    assert "but not all of them from the disk: " in fetched(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    "before, after, expected",
+    [
+        (1000, 6000, "Read back 4,096 bytes (4.10 KB) from the disk: the kernel fetched 5,000"),
+        (1000, 5096, "Read back 4,096 bytes (4.10 KB) from the disk: the kernel fetched 4,096"),
+        (1000, 1000, "but not all of them from the disk: the kernel fetched only 0 bytes"),
+        (1000, 5095, "but not all of them from the disk: the kernel fetched only 4,095 bytes"),
+        (None, 5096, "Whether they came from the disk or from memory is not known"),
+        (1000, None, "Whether they came from the disk or from memory is not known"),
+    ],
+    ids=["more", "all", "none", "one byte less", "no count before", "no count after"],
+)
+def test_read_back_line_goes_by_what_the_kernel_fetched_from_storage(
+    monkeypatch, before, after, expected
+):
+    monkeypatch.setattr(exporter, "_storage_bytes_read", lambda: after)
+    assert expected in exporter._read_back_line(4096, before)
+
+
+def test_export_on_a_platform_that_cannot_drop_the_page_cache_still_completes(
+    world, build, tmp_path, monkeypatch, capsys
+):
+    """macOS and Windows have no posix_fadvise, and they do not count what a
+    process reads from storage."""
+    monkeypatch.delattr(os, "posix_fadvise", raising=False)
+    monkeypatch.setattr(exporter, "_storage_bytes_read", lambda: None)
+    export_dir = run_export(world, tmp_path)
+    assert exporter.verify_export(export_dir) == []
+    assert "is not known on this platform" in capsys.readouterr().out
+
+
+def test_sync_that_the_platform_refuses_does_not_stop_a_read_back(
+    world, build, tmp_path, monkeypatch
+):
+    """Windows syncs only a file that is open for writing, and does not open a
+    folder."""
+
+    def refuse(*arguments):
+        raise OSError(9, "Bad file descriptor")
+
+    export_dir = run_export(world, tmp_path)
+    monkeypatch.setattr(os, "fsync", refuse)
+    monkeypatch.setattr(os, "posix_fadvise", refuse, raising=False)
+    assert exporter.verify_export(export_dir) == []
+    exporter._sync_folder(export_dir)
+    exporter._sync_folder(os.path.join(export_dir, "no such folder"))
+
+
+# --------------------------------------------------------------------------- #
+# The checksums an import is compared with
+# --------------------------------------------------------------------------- #
+def _checksum_lines(output):
+    """The lines `<sha256>  <path>` that follow the line that announces them."""
+    lines = output.splitlines()
+    (start,) = [number for number, line in enumerate(lines) if line.startswith("sha256 of the ")]
+    found = []
+    for line in lines[start + 1 :]:
+        if not line.startswith("  "):
+            break
+        found.append(line.strip())
+    return found
+
+
+def _sha256sum(export_dir, *paths):
+    """What `sha256sum <paths>` prints in the folder of an export."""
+    files = files_below(export_dir)
+    return [f"{hashlib.sha256(files[path]).hexdigest()}  {path}" for path in paths]
+
+
+def test_export_ends_with_the_sha256_of_the_description_the_recipe_and_the_zip(
+    world, build, tmp_path, capsys
+):
+    export_dir = run_export(world, tmp_path)
+    output = capsys.readouterr().out
+    assert _checksum_lines(output) == _sha256sum(
+        export_dir, DESCRIPTION_FILE, "recipe.json", f"artifacts/{COMPONENT}-aarch64.zip"
+    )
+    assert output.splitlines()[-1].startswith("Export complete: 25 files")
+
+
+def test_verify_prints_the_same_checksums_and_still_ends_with_what_it_verified(
+    world, build, tmp_path, capsys
+):
+    export_dir = run_export(world, tmp_path)
+    exported = _checksum_lines(capsys.readouterr().out)
+    assert exporter.main(["--verify", export_dir]) == 0
+    output = capsys.readouterr().out
+    assert _checksum_lines(output) == exported
+    assert output.splitlines()[-1].startswith("Verified: 24 files, ")
+    assert output.splitlines()[-1].endswith("each with its recorded size and sha256")
+
+
+# --------------------------------------------------------------------------- #
 # Command line
 # --------------------------------------------------------------------------- #
 def test_main_exports_with_the_clients_of_the_given_region(

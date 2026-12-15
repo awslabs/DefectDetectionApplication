@@ -36,7 +36,16 @@ The fakes are strict where a mistake of the tools would matter:
   the manifests it lists are;
 * Greengrass creates a component version only if its S3 artifacts are in a
   bucket of the same account and Region, records their `Digest` itself, and
-  reports the version DEPLOYABLE only after `world.deployable_after` polls.
+  reports the version DEPLOYABLE only after `world.deployable_after` polls;
+* Greengrass answers a `CreateComponentVersion` request whose client token
+  an earlier request carried with the result of that request, as its API
+  reference says, and with ConflictException when
+  `world.honor_client_tokens` is False.
+
+`world.lose_answer(operation)` makes the next call of an operation one whose
+answer is lost: the request is carried out and then arrives a second time,
+which is what botocore does when no answer comes. The caller gets the answer
+to the second request, with one retry counted in it.
 
 Every request and its response is appended to `world.calls`, which is how the
 tests tell reads from writes and how test_aws_api_conformance.py compares the
@@ -157,6 +166,15 @@ class FakeWorld:
         # operation -> callable(request), run before the operation; it may
         # raise FakeClientError or change the world.
         self.hooks: Dict[str, Callable[[Dict[str, Any]], None]] = {}
+        # operation -> callable(request) -> bool: the next call of the
+        # operation for which it holds loses its answer (see lose_answer).
+        self.lost_answers: Dict[str, Callable[[Dict[str, Any]], bool]] = {}
+        # (account, Region, client token) -> the response Greengrass keeps of
+        # a CreateComponentVersion request that carried the token.
+        self.client_tokens: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        # Whether Greengrass answers a request with a client token it has
+        # seen from what it kept, as its API reference says it does.
+        self.honor_client_tokens = True
         self.part_size = 16
         self.list_page_size = 3
         self.deployable_after = 2
@@ -194,6 +212,16 @@ class FakeWorld:
 
     def writes(self, start: int = 0) -> List[Call]:
         return [call for call in self.calls[start:] if call.operation in WRITE_OPERATIONS]
+
+    def lose_answer(
+        self, operation: str, when: Optional[Callable[[Dict[str, Any]], bool]] = None
+    ) -> None:
+        """Lose the answer to the next call of `operation`, or to the next
+        one for whose request `when` holds. The request is carried out, and
+        then it arrives a second time, because botocore sends a request again
+        when no answer comes. The caller gets the answer to the second
+        request, in which botocore counts one retry."""
+        self.lost_answers[operation] = when or (lambda request: True)
 
     def state(self) -> Dict[str, Any]:
         """Everything a write could change, for before/after comparisons."""
@@ -248,28 +276,49 @@ class _FakeClient:
         self, operation: str, handler: Callable[..., Dict[str, Any]], **request: Any
     ) -> Dict[str, Any]:
         with self.world.lock:
+            lost = self.world.lost_answers.get(operation)
+            if lost is None or not lost(request):
+                return self._attempt(operation, handler, request, retries=0)
+            del self.world.lost_answers[operation]
+            # The request arrives and is carried out, and its answer is lost,
+            # whatever it was. botocore then sends the same request again.
             try:
-                hook = self.world.hooks.get(operation)
-                if hook is not None:
-                    hook(request)
-                response = handler(self, **request)
-            except FakeClientError as error:
-                self.world.calls.append(
-                    Call(
-                        self.service,
-                        operation,
-                        self.account,
-                        self.region,
-                        request,
-                        None,
-                        error.code,
-                    )
-                )
-                raise
+                self._attempt(operation, handler, request, retries=0)
+            except FakeClientError:
+                pass
+            return self._attempt(operation, handler, request, retries=1)
+
+    def _attempt(
+        self,
+        operation: str,
+        handler: Callable[..., Dict[str, Any]],
+        request: Dict[str, Any],
+        retries: int,
+    ) -> Dict[str, Any]:
+        try:
+            hook = self.world.hooks.get(operation)
+            if hook is not None:
+                hook(request)
+            response = handler(self, **request)
+        except FakeClientError as error:
+            # botocore notes in every answer how often it sent the request again.
+            error.response["ResponseMetadata"]["RetryAttempts"] = retries
             self.world.calls.append(
-                Call(self.service, operation, self.account, self.region, request, response, None)
+                Call(
+                    self.service,
+                    operation,
+                    self.account,
+                    self.region,
+                    request,
+                    None,
+                    error.code,
+                )
             )
-            return response
+            raise
+        self.world.calls.append(
+            Call(self.service, operation, self.account, self.region, request, response, None)
+        )
+        return response
 
 
 class FakeSts(_FakeClient):
@@ -692,7 +741,14 @@ class FakeGreengrass(_FakeClient):
             response["nextToken"] = str(start + len(page))
         return response
 
-    def _create_component_version(self, inlineRecipe: bytes) -> Dict[str, Any]:
+    def _create_component_version(
+        self, inlineRecipe: bytes, clientToken: Optional[str] = None
+    ) -> Dict[str, Any]:
+        # A request with a client token that an earlier, successful request
+        # carried is answered with what was kept of that one.
+        kept = self.world.client_tokens.get((self.account, self.region, str(clientToken)))
+        if kept is not None and self.world.honor_client_tokens:
+            return copy.deepcopy(kept)
         recipe = json.loads(bytes(inlineRecipe).decode("utf-8"))
         name, version = recipe["ComponentName"], recipe["ComponentVersion"]
         component = self.world.component(self.account, self.region, name)
@@ -725,13 +781,18 @@ class FakeGreengrass(_FakeClient):
         arn = (
             f"arn:aws:greengrass:{self.region}:{self.account}:components:{name}:versions:{version}"
         )
-        return {
+        response = {
             "arn": arn,
             "componentName": name,
             "componentVersion": version,
             "creationTimestamp": datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
             "status": self._status(component.versions[version]),
         }
+        if clientToken is not None:
+            self.world.client_tokens[(self.account, self.region, clientToken)] = copy.deepcopy(
+                response
+            )
+        return response
 
     def _describe_component(self, arn: str) -> Dict[str, Any]:
         name, version, entry = self._version(arn)

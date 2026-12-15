@@ -57,7 +57,10 @@ shape.
 - For the export: credentials for the account that holds the build, and free
   disk space for the build. A Jetson build is between 6 and 16 GB.
 - For the import: credentials for the destination account. The import needs
-  almost no disk, because it copies from S3 to ECR in parts.
+  almost no disk, because it copies from S3 to ECR in parts. It does need
+  the network: every byte of the build passes through the machine it runs
+  on, so run it close to the destination Region. See
+  [Where to run it](#where-to-run-it).
 - The folder `scripts/localserver-build-transfer/` from this repository
   wherever a tool runs. Each tool loads `localserver_build_transfer.py` from
   its own folder, so keep the three files together.
@@ -108,14 +111,41 @@ Things to know:
 - The S3 artifact is read with the caller's account asserted as the bucket
   owner, and it must have the digest Greengrass recorded in the recipe.
 - Every manifest and blob is checked against its digest as it is written.
-  Before the description is written, every file is read back from disk and
-  compared. A folder that has an `export-description.json` is therefore a
-  complete export.
+  Before the description is written, every file is synced to the disk,
+  dropped from the page cache, read back and compared. A file that was just
+  written is otherwise read back from memory, which shows what was written
+  and not what the disk holds. A folder that has an
+  `export-description.json` is therefore a complete export that has reached
+  the disk.
+- The export says where the read-back came from. Linux counts the bytes it
+  fetches from storage for a process, and the export prints that count:
+  `Read back <size> from the disk: the kernel fetched <size> from storage
+  for it`. If the count is below the size of the files, the line says that
+  not all of them came from the disk. That happens in a folder that the
+  kernel keeps in memory, such as a `tmpfs`. macOS and Windows neither drop
+  a file from the page cache nor count, and there the line says that it is
+  not known where the bytes came from.
 - If an export stops, run the same command again. Blobs that are already in
   the folder are checked and kept. A complete export is never overwritten:
   remove the folder to export the same build again.
 - The download address ECR hands out for each blob is a presigned URL. The
   tool neither prints nor stores it.
+
+The export ends with three checksums, in the form `sha256sum` prints them in
+the export folder:
+
+```
+sha256 of the description, the recipe and the S3 artifact. An import of this export prints the same lines:
+  <sha256>  export-description.json
+  <sha256>  recipe.json
+  <sha256>  artifacts/aws.edgeml.dda.LocalServer.arm64JP7-aarch64.zip
+Export complete: <number> files, <size>, in <folder>
+```
+
+Keep the folder. The first of the three lines is what an import is compared
+with: the description lists the sha256 of every other file, so a copy with
+the same description is a copy of this export. `--verify`, below, prints the
+lines again at any time.
 
 Check an export at any later time, for example before uploading it. This makes
 no AWS call:
@@ -125,8 +155,10 @@ python3 scripts/localserver-build-transfer/export_localserver_build.py \
   --verify ~/localserver-build-exports/aws.edgeml.dda.LocalServer.arm64JP7-1.0.60
 ```
 
-It fails if a file is missing, if a file is in the folder that the description
-does not list, or if a size or sha256 differs.
+It syncs every file, drops it from the page cache and reads it, as the export
+does, and prints the same count and the same three checksums. It fails if a
+file is missing, if a file is in the folder that the description does not
+list, or if a size or sha256 differs.
 
 ## 2. Upload the folder to the destination account
 
@@ -158,9 +190,38 @@ python3 scripts/localserver-build-transfer/import_localserver_build.py \
 ```
 
 The dry run lists what the import will write, with the digest each image
-tag will get. Compare those digests with the export folder you kept, as
-[Check the result](#4-check-the-result) describes, and then run the same
-command without `--dry-run`.
+tag will get, and ends with the three checksum lines of the staged copy:
+
+```
+sha256 of the staged description, recipe and S3 artifact. The export printed the same lines if this is a copy of it:
+  <sha256>  export-description.json
+  <sha256>  recipe.json
+  <sha256>  artifacts/aws.edgeml.dda.LocalServer.arm64JP7-aarch64.zip
+Dry run: every check passed. Nothing was written.
+```
+
+Compare the first line with the one the export printed for the folder you
+kept. The import checks every staged file against the staged description. If
+that description is the exported one, every staged file is the exported one:
+the recipe, the zip and both images. If it is another one, the staged copy
+is not your export, although each of its files fits its description. The
+image digests alone do not show this, because a recipe or a zip can be
+replaced without touching an image.
+
+To have the import make the comparison, give it the sha256 of the description
+in the export folder:
+
+```bash
+python3 scripts/localserver-build-transfer/import_localserver_build.py \
+  --region <region> \
+  --account <destination-account-id> \
+  --source s3://<staging-bucket>/localserver-builds/aws.edgeml.dda.LocalServer.arm64JP7-1.0.60 \
+  --expect-description-sha256 <sha256-of-export-description.json> \
+  --dry-run
+```
+
+It then refuses a staged copy whose description has another sha256, before it
+reads any other staged file. Then run the same command without `--dry-run`.
 
 `--region` must be the Region the devices are registered in. A core device
 pulls a private ECR image only from its own Region, and Greengrass does not
@@ -180,20 +241,23 @@ Nothing is written until all of these have passed:
    import asks S3 where the bucket is and does not go by its name, because
    the AWS SDK follows a bucket to the Region it is in and would write
    there. The staging bucket may be in any Region: it is only read.
-3. Every file the description lists is in the staging folder with its recorded
+3. The staged `export-description.json` has the sha256 given with
+   `--expect-description-sha256`. Without that option this check is yours to
+   make, with the checksum lines at the end of the checks.
+4. Every file the description lists is in the staging folder with its recorded
    size, and the recipe and the image manifests fit the description.
-4. The component version does not exist in the destination.
-5. No higher version of the component exists there. The Portal offers the
+5. The component version does not exist in the destination.
+6. No higher version of the component exists there. The Portal offers the
    highest version as the latest, so an import below it would not be what
    **Create Deployment** proposes. Pass `--accept-higher-version` to import
    anyway.
-6. Neither image tag exists, even with the same digest, and the S3 artifact
+7. Neither image tag exists, even with the same digest, and the S3 artifact
    does not exist.
-7. Every staged file has the sha256 the export recorded. This reads the whole
+8. Every staged file has the sha256 the export recorded. This reads the whole
    staged copy once.
 
 A failed check ends the run with exit status 3 and the list of what failed.
-What is in the way in the destination (the component bucket and checks 4 to 6)
+What is in the way in the destination (the component bucket and checks 5 to 7)
 is reported together. The import never overwrites and never deletes: a second
 import of the same build is refused and changes nothing.
 
@@ -202,12 +266,15 @@ import of the same build is refused and changes nothing.
 In this order:
 
 1. The repositories `dda/flask-app` and `dda/react-webapp`, with the default
-   settings, if they are missing.
+   settings, if they are missing. Each is looked for once more right before
+   it is created.
 2. The blobs of each image, copied from S3 to ECR in the part size ECR names.
    Blobs a repository already has are skipped. Each blob is hashed again while
    it is copied, and ECR checks its digest when the upload completes.
 3. The manifests below the tagged one (the image manifest and the attestation
-   manifest of an image index), each with its digest and without a tag.
+   manifest of an image index), each with its digest and without a tag. A
+   manifest that the repository holds already, because another build shares
+   it, is left as it is and is not listed.
 4. The tagged manifest of each image. The tag is checked again right before.
 5. The S3 artifact, at the same key, with its sha256 for S3 to verify. The
    key is checked again right before, and the put carries `If-None-Match: *`,
@@ -215,7 +282,9 @@ In this order:
    than 1.35.2 does not know that condition, and then only the check right
    before applies.
 6. The component version, from the recipe with the registry and the bucket of
-   the destination. The import waits until Greengrass reports it `DEPLOYABLE`.
+   the destination. The request carries a client token, with which Greengrass
+   creates one version even if the request arrives twice. The import waits
+   until Greengrass reports the version `DEPLOYABLE`.
 7. The tag `dda-portal:managed=true` on the component, which is what makes the
    Portal list it.
 
@@ -231,19 +300,36 @@ files are checked or copied at a time (default 4).
 
 ### Where to run it
 
-Anywhere with Python, `boto3` and credentials for the destination account. In
-AWS CloudShell, a session ends after 20 to 30 minutes without keyboard or
-pointer input, even while a process runs. Keep the session active while a
-large build is imported, or run the import on a machine of your own.
+Every byte of a build passes through the machine that runs the import. The
+import reads the whole staged copy from S3 once, to check the sha256 of every
+file. It then reads each blob that a repository lacks a second time, in
+parts, and sends each part to ECR. For a build of 16 GB that is up to 32 GB
+down and 16 GB up. The import prints both amounts before it starts to read,
+so a dry run shows them.
+
+Run the import close to the destination Region: in AWS CloudShell in that
+Region, or on an EC2 instance. From an EC2 instance, the dry run of a 15.9 GB
+build took under two minutes and its import about seven. From a machine
+elsewhere it takes as long as the connection needs for these amounts. At
+100 Mbit/s down and 20 Mbit/s up that is about two and a half hours for
+16 GB, by arithmetic.
+
+The import needs Python, `boto3` and credentials for the destination account,
+and almost no disk. In AWS CloudShell, a session ends after 20 to 30 minutes
+without keyboard or pointer input, even while a process runs. Keep the session
+active while a large build is imported.
+
+The upload in step 2 is the one part that runs where the export folder is. It
+sends every byte once.
 
 ## 4. Check the result
 
-Take the image digests to compare with from the exporting side: the
-`export-description.json` in the export folder you kept, or the same
-`describe-images` command in the account and Region the build came from. Do
-not take them from the staged copy. The import checks the staged files
-against the description that was uploaded with them, which shows that the
-copy is intact, not that it is the build you exported.
+Take what you compare with from the exporting side: the export folder you
+kept, with the three checksum lines the export printed, or the same commands
+in the account and Region the build came from. Do not take it from the staged
+copy. The import checks the staged files against the description that was
+uploaded with them, which shows that the copy is intact, not that it is the
+build you exported.
 
 With credentials for the destination account, in the Region of the import:
 
@@ -262,11 +348,43 @@ aws greengrassv2 describe-component --region <region> \
 # "dda-portal:managed": "true"
 aws greengrassv2 list-tags-for-resource --region <region> \
   --resource-arn arn:aws:greengrass:<region>:<account-id>:components:aws.edgeml.dda.LocalServer.arm64JP7
+
+# The sha256 of the zip: the third checksum line of the export.
+aws s3 cp --region <region> \
+  s3://dda-component-<region>-<account-id>/aws.edgeml.dda.LocalServer.arm64JP7/1.0.60/aws.edgeml.dda.LocalServer.arm64JP7-aarch64.zip - \
+  | sha256sum
 ```
 
-The Portal lists private components by this tag, so the component appears on
-**Components** for a UseCase of that account and Region. No Portal database
-record is needed.
+The digest of an image tag covers every manifest and blob below it, so an
+equal digest means the same image, byte for byte. It covers neither the
+recipe nor the zip, which carry the lifecycle scripts, the Compose file and
+the host scripts. The last command above compares the zip. For the recipe,
+compare the one Greengrass returns in the destination with the exported one
+in which the registry host and the bucket name are replaced by hand:
+
+```bash
+aws greengrassv2 get-component --region <region> \
+  --arn arn:aws:greengrass:<region>:<account-id>:components:aws.edgeml.dda.LocalServer.arm64JP7:versions:1.0.60 \
+  --recipe-output-format JSON --query recipe --output text | base64 -d > imported-recipe.json
+
+# <source-registry> and <source-bucket> are "registry" and "bucket" under
+# "source" in the export-description.json of the export folder.
+sed -e 's#<source-registry>/#<account-id>.dkr.ecr.<region>.amazonaws.com/#g' \
+    -e 's#s3://<source-bucket>/#s3://dda-component-<region>-<account-id>/#g' \
+    ~/localserver-build-exports/aws.edgeml.dda.LocalServer.arm64JP7-1.0.60/recipe.json > expected-recipe.json
+
+diff <(python3 -m json.tool --sort-keys expected-recipe.json) \
+     <(python3 -m json.tool --sort-keys imported-recipe.json) \
+  && echo "the recipe is the exported one with the registry and the bucket of the destination"
+```
+
+`diff` prints nothing when the two are the same. Greengrass computes the
+`Digest` of the zip in the recipe itself, from the object in the destination's
+bucket, so this comparison covers the zip a second time.
+
+The Portal lists private components by the tag `dda-portal:managed`, so the
+component appears on **Components** for a UseCase of that account and Region.
+No Portal database record is needed.
 
 ## What the destination account must have
 
@@ -281,14 +399,31 @@ record is needed.
 
 ## If an import stops
 
-The import prints what it wrote before it stopped.
+The import prints what it wrote before it stopped. If it stopped while it
+waited for the answer to a write, it names that write too:
+
+```
+ERROR: ...
+Written before the import stopped:
+  created repository dda/flask-app
+  ...
+Not known to be written. The import stopped while it waited for the answer to this write, so look before you repeat or remove anything. It would be listed as:
+  created component version arn:aws:greengrass:<region>:<account-id>:components:aws.edgeml.dda.LocalServer.arm64JP7:versions:1.0.60
+```
+
+A write under `Not known to be written` may have been made. Look for it with
+the commands of [Check the result](#4-check-the-result), and treat it as
+written if it is there. A write that a service refused outright is not named
+there: an error that answers a request sent once means that nothing was
+written.
 
 - **It stopped before the image tags** (while copying blobs, for example):
   run the same command again. The blobs that arrived are found and skipped.
 - **It stopped after an image tag was put**: the next run refuses, because
   the tag exists. Fix the cause, remove the image tags and the S3 object that
-  the stopped run listed, and run it again. The copied blobs stay in the
-  repository and are not copied again.
+  the stopped run listed as written, or named as not known to be written, and
+  run it again. The copied blobs stay in the repository and are not copied
+  again.
 
   ```bash
   # Only the tags the import reported, and only if the digest is the one it reported.
@@ -309,11 +444,41 @@ The import prints what it wrote before it stopped.
   remove the image tags and the object as above, fix the cause and run the
   import again.
 - **The component version was created, and only the Portal tag is missing**
-  (the import listed `created component version` but not `tagged`): if the
-  import stopped because the version was not `DEPLOYABLE` yet, check it again
-  with `describe-component` as in [Check the result](#4-check-the-result).
+  (the import listed `created component version` but not `tagged`, or it
+  named the version as not known to be written and the version exists): if
+  the import stopped because the version was not `DEPLOYABLE` yet, check it
+  again with `describe-component` as in
+  [Check the result](#4-check-the-result).
   Once it is `DEPLOYABLE`, set the tag by hand:
   `aws greengrassv2 tag-resource --region <region> --resource-arn <component-arn> --tags dda-portal:managed=true`.
+
+### Requests that are sent twice
+
+The AWS SDK sends a request again when the answer to it was lost, for example
+because the connection closed. The first request may have arrived and
+written. The second one then finds that write, and most services answer it
+with an error. The import does not take that error for a refusal:
+
+| The request that arrives twice creates | Answer to the second request | What the import does |
+|-----------------------------------------|------------------------------|----------------------|
+| A repository | `RepositoryAlreadyExistsException` | It looked for the repository right before and did not find it, so it counts the repository as its own, goes on and lists it |
+| A manifest without a tag | `ImageAlreadyExistsException` | It looks for the manifest, finds it, goes on and lists it |
+| An image tag | `ImageAlreadyExistsException` | It reads the tag. If the tag points at the digest of the build, it goes on and lists it. If not, it stops, and the tag is left as it is |
+| The S3 artifact | `412 Precondition Failed`, because of `If-None-Match: *` | It reads the object. If it has the bytes of the artifact, it goes on and lists it. If not, it stops, and the object is left as it is |
+| The component version | The result of the first request, because both carry one client token | It goes on and lists it |
+| The Portal tag | Success | It goes on and lists it |
+| A part of a blob | An error of ECR, such as `InvalidLayerPartException` | It stops. No tag exists yet: run the same command again |
+
+When the import goes on after an error, it says so in one line that names the
+error. If a second request is answered in another way, and the import cannot
+see that its write is there, it stops and names the write under `Not known to
+be written`.
+
+The answers in the table are the ones the API references of ECR, S3 and
+Greengrass give. They have not been provoked against AWS, because that takes
+a lost answer. The tests show the import's side of it: against the in-memory
+AWS, and with a botocore client whose first request ends in a closed
+connection.
 
 ## Limits
 
@@ -361,4 +526,10 @@ python3 -m pytest --noconftest test/backend-test/localserver_build_export_import
 
 With `boto3` installed, the tests also compare every request the tools make,
 and every response the in-memory AWS gives, with the service models that
-botocore ships. Without it those tests skip.
+botocore ships. They also run the import with clients of `boto3` whose
+answers are canned, to see what botocore does when an answer is lost. Without
+`boto3` those tests skip.
+
+One test reads an export back and asks the kernel how many bytes it fetched
+from storage for that. It skips on a file system or platform that does not
+show a read from the disk.

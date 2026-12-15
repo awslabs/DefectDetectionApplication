@@ -646,6 +646,19 @@ def parse_description(content: bytes) -> Dict[str, Any]:
     return description
 
 
+def checksum_lines(description_sha256: str, description: Dict[str, Any]) -> List[str]:
+    """`<sha256>  <path>` for the description itself, the recipe and each S3
+    artifact, as `sha256sum` prints them in the folder of an export. The
+    export and the import both print these lines. The description lists the
+    sha256 of every other file, so when its line is the same on both sides,
+    the import read the files of that export."""
+    recorded = {entry["path"]: entry["sha256"] for entry in description["files"]}
+    paths = [RECIPE_FILE] + [artifact["path"] for artifact in description["artifacts"]]
+    return [f"{description_sha256}  {DESCRIPTION_FILE}"] + [
+        f"{recorded[path]}  {path}" for path in paths
+    ]
+
+
 def read_export(description: Dict[str, Any], read_file: Callable[[str], bytes]) -> ExportContent:
     """Check that the description, the recipe and the image layouts of an
     export agree, and return what an import needs. `read_file(path)` returns

@@ -30,12 +30,16 @@ S3 GetObject (asserting that the caller's account owns the bucket), and ECR
 DescribeImages, BatchGetImage and GetDownloadUrlForLayer. Reading an image
 manifest makes ECR record a pull time on that image. It needs no Docker.
 
-Every manifest and blob is checked against its digest while it is written,
-and every file is read back from disk and compared before the description is
-written, so a folder with a description is a complete export. A run that
-stopped can be started again: blobs already in the folder are checked and
-kept. `--verify` repeats the read-back check on a finished export and makes
-no AWS call.
+Every manifest and blob is checked against its digest while it is written.
+Before the description is written, every file is synced to the disk, dropped
+from the page cache and read back, so that the comparison is made with what
+the disk holds and not with what is still in memory. A folder with a
+description is therefore a complete export. A run that stopped can be started
+again: blobs already in the folder are checked and kept. `--verify` repeats
+the read-back check on a finished export and makes no AWS call. Both say how
+many bytes the kernel fetched from storage for the read-back, where Linux
+counts that, and both end with the sha256 of the description, the recipe and
+the S3 artifact, which an import of the export prints as well.
 
 Runs on Python 3.9 or later with boto3. Exit status: 0 done, 1 stopped on an
 error (or `--verify` found a difference), 2 usage error.
@@ -73,6 +77,7 @@ from localserver_build_transfer import (
     blob_path,
     caller_identity,
     check_build_arguments,
+    checksum_lines,
     component_arn,
     digest_hex,
     error_line,
@@ -83,6 +88,7 @@ from localserver_build_transfer import (
     parse_recipe,
     read_export,
     registry_host,
+    sha256_hex,
     validate_description,
     walk_image,
 )
@@ -107,16 +113,98 @@ def _local(export_dir: str, path: str) -> str:
     return os.path.join(export_dir, *path.split("/"))
 
 
-def _hash_file(filename: str) -> Tuple[int, str]:
+def _sync_and_drop(descriptor: int) -> None:
+    """Have the kernel write a file to the disk and drop it from the page
+    cache, so that the next read of it comes from the disk. Without this a
+    file that was just written is read back from memory, which shows what
+    was written and not what the disk holds.
+
+    Best effort. `posix_fadvise` exists on Linux and most Unix systems, not on
+    macOS or Windows, and Windows syncs only a file that is open for writing.
+    The kernel drops only pages that are written out, hence the sync first."""
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    advise = getattr(os, "posix_fadvise", None)
+    if advise is not None:
+        try:
+            advise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+
+
+def _sync_folder(folder: str) -> None:
+    """Have the kernel write a folder to the disk, so that the names of the
+    files in it are there as well as their content. Best effort: Windows does
+    not open a folder."""
+    try:
+        descriptor = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def _read_from_disk(filename: str) -> bytes:
+    with open(filename, "rb") as handle:
+        _sync_and_drop(handle.fileno())
+        return handle.read()
+
+
+def _hash_file(filename: str, from_disk: bool = False) -> Tuple[int, str]:
     hasher = hashlib.sha256()
     size = 0
     with open(filename, "rb") as handle:
+        if from_disk:
+            _sync_and_drop(handle.fileno())
         while True:
             chunk = handle.read(READ_CHUNK)
             if not chunk:
                 return size, hasher.hexdigest()
             hasher.update(chunk)
             size += len(chunk)
+
+
+def _storage_bytes_read() -> Optional[int]:
+    """How many bytes the kernel has fetched from storage for this process,
+    where Linux counts them, else None. A read that is served from the page
+    cache adds nothing to the count."""
+    try:
+        with open("/proc/self/io", encoding="ascii") as handle:
+            for line in handle:
+                name, _, value = line.partition(":")
+                if name == "read_bytes":
+                    return int(value)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _read_back_line(size: int, before: Optional[int]) -> str:
+    """One line on where the bytes of a read-back came from. `before` is the
+    count of _storage_bytes_read when the read-back started."""
+    after = _storage_bytes_read()
+    if before is None or after is None:
+        return (
+            f"Read back {format_size(size)}. Whether they came from the disk or from memory "
+            "is not known on this platform"
+        )
+    fetched = after - before
+    if fetched >= size:
+        return (
+            f"Read back {format_size(size)} from the disk: "
+            f"the kernel fetched {format_size(fetched)} from storage for it"
+        )
+    return (
+        f"Read back {format_size(size)}, but not all of them from the disk: the kernel fetched "
+        f"only {format_size(fetched)} from storage for it. The rest came from memory, or this "
+        "file system does not count it"
+    )
 
 
 def _write_file(export_dir: str, path: str, content: bytes, files: Files) -> None:
@@ -362,15 +450,27 @@ def _export_image(
     return entry
 
 
+def _log_checksums(stored: bytes, description: Dict[str, Any]) -> None:
+    """Print the sha256 of the description as it is stored, of the recipe and
+    of each S3 artifact. They are what an import is compared with."""
+    log(
+        "sha256 of the description, the recipe and the S3 artifact. "
+        "An import of this export prints the same lines:"
+    )
+    for line in checksum_lines(sha256_hex(stored), description):
+        log(f"  {line}")
+
+
 def verify_export(export_dir: str, description: Optional[Dict[str, Any]] = None) -> List[str]:
     """Read an export back from disk and return what is wrong with it: a file
     that is missing, a file the description does not list, a file whose size
     or sha256 differs, or a recipe or image that does not fit the description.
-    An empty list means the folder is exactly the export it describes."""
+    An empty list means the folder is exactly the export it describes. Each
+    file is synced and dropped from the page cache before it is read, so that
+    the read comes from the disk where the platform allows that."""
 
     def read(path: str) -> bytes:
-        with open(_local(export_dir, path), "rb") as handle:
-            return handle.read()
+        return _read_from_disk(_local(export_dir, path))
 
     try:
         if description is None:
@@ -392,7 +492,7 @@ def verify_export(export_dir: str, description: Optional[Dict[str, Any]] = None)
     problems = [f"{path} is missing" for path in sorted(set(listed) - present)]
     problems += [f"{path} is not part of the export" for path in sorted(present - set(listed))]
     for path in sorted(set(listed) & present):
-        if _hash_file(_local(export_dir, path)) != listed[path]:
+        if _hash_file(_local(export_dir, path), from_disk=True) != listed[path]:
             problems.append(f"{path} does not have the recorded size and sha256")
     if not problems:
         try:
@@ -479,15 +579,30 @@ def export_build(
             for path, (size, sha256) in sorted(files.items())
         ],
     }
-    log("Reading every file back from disk")
+    log("Syncing every file to the disk and reading it back")
+    for folder, _, _ in os.walk(export_dir):
+        _sync_folder(folder)
+    total = sum(size for size, _ in files.values())
+    before = _storage_bytes_read()
     problems = verify_export(export_dir, description)
     if problems:
         raise TransferError("the exported files do not verify: " + "; ".join(problems))
+    log(_read_back_line(total, before))
     target = os.path.join(export_dir, DESCRIPTION_FILE)
     with open(target + ".partial", "w", encoding="utf-8") as handle:
         handle.write(json.dumps(description, indent=2) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(target + ".partial", target)
-    total = sum(size for size, _ in files.values())
+    _sync_folder(export_dir)
+    # The description is the file an import is compared with, so it is read
+    # back from the disk too, and its sha256 is the one of the stored file.
+    stored = _read_from_disk(target)
+    if parse_description(stored) != description:
+        raise TransferError(
+            f"{DESCRIPTION_FILE} does not read back from the disk as it was written"
+        )
+    _log_checksums(stored, description)
     log(f"Export complete: {len(files) + 1} files, {format_size(total)}, in {export_dir}")
     return export_dir
 
@@ -526,14 +641,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.verify:
         if any(export_arguments):
             parser.error("--verify takes no other argument")
+        before = _storage_bytes_read()
         problems = verify_export(args.verify)
         for problem in problems:
             print(f"ERROR: {problem}", file=sys.stderr)
         if problems:
             return 1
-        with open(os.path.join(args.verify, DESCRIPTION_FILE), "rb") as handle:
-            files = parse_description(handle.read())["files"]
+        stored = _read_from_disk(os.path.join(args.verify, DESCRIPTION_FILE))
+        description = parse_description(stored)
+        files = description["files"]
         total = sum(entry["size"] for entry in files)
+        log(_read_back_line(total, before))
+        _log_checksums(stored, description)
         log(
             f"Verified: {len(files)} files, {format_size(total)}, "
             "each with its recorded size and sha256"
