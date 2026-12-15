@@ -118,6 +118,37 @@ RUN if [ -f /usr/bin/py3compile.bak ]; then mv /usr/bin/py3compile.bak /usr/bin/
 # `pip`/`python3` layer below targets the DDA interpreter via this alternative.
 RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTHON_VERSION} 1 \
     && update-alternatives --set python3 /usr/bin/python${PYTHON_VERSION}
+# ── Pinned Python packages ──────────────────────────────────────────────────
+# Three lists in pip_constraints/jp6 fix the version of every Python package
+# that pip installs for this image's two interpreters, one `name==version`
+# per line:
+#   requirements-py310.txt         what the finished image holds for the DDA
+#                                  interpreter (python${PYTHON_VERSION})
+#   requirements-py311.txt         what it holds for the 3.11 tooling
+#                                  interpreter
+#   py310-before-vllm.constraints  what the DDA interpreter's pip steps
+#                                  install before the vLLM layer. That layer
+#                                  and a later step replace ten of those
+#                                  packages, and one constraints file cannot
+#                                  hold two versions of a package.
+# Every pip command below names its list with PIP_CONSTRAINT on the command
+# itself: a python3.11 command names requirements-py311.txt; any other names
+# py310-before-vllm.constraints before the vLLM layer and
+# requirements-py310.txt from that layer on. The variable also reaches the
+# pip calls inside the install scripts, so the scripts carry no option. It is
+# set per command and not with ENV or ARG: either would also reach the
+# Edge_MCP_Server venv's install below, which keeps its own lock with other
+# versions of some of the same packages, and ENV would stay set in the
+# running container.
+# After the last pip step, check_pip_constraints.py fails the build when the
+# image holds anything other than what the two requirements-*.txt lists name
+# (see near the end of this file).
+# test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py fails when a
+# pip command names no list or the wrong one. How to change a version:
+# README.md, section 4.8.
+# The lists are copied here, after the apt layers and just before the first
+# pip step, so that a change to a list reruns the pip steps and nothing above.
+COPY pip_constraints/jp6 ./pip_constraints/jp6
 # ORDERING CONSTRAINT: get-pip.py installs the /usr/local/bin/pip console
 # script for whichever interpreter ran it LAST. The 3.11 tooling bootstrap
 # must therefore run FIRST and the DDA interpreter's bootstrap LAST, so every
@@ -127,8 +158,8 @@ RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTH
 # for the ${PYTHON_VERSION} runtime and the awscrt import check fails. The
 # 3.11 stub-dependency installs below never rely on the bare `pip` script —
 # they invoke `python3.11 -m pip` explicitly.
-RUN wget -q https://bootstrap.pypa.io/get-pip.py && python3.11 get-pip.py && rm get-pip.py
-RUN wget -q https://bootstrap.pypa.io/get-pip.py && python3 get-pip.py && rm get-pip.py
+RUN wget -q https://bootstrap.pypa.io/get-pip.py && PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py311.txt python3.11 get-pip.py && rm get-pip.py
+RUN wget -q https://bootstrap.pypa.io/get-pip.py && PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints python3 get-pip.py && rm get-pip.py
 # Fail fast if the bare `pip` script does not target the DDA interpreter.
 RUN pip --version | grep -F "(python ${PYTHON_VERSION})" || \
     (echo "ERROR: bare pip targets the wrong interpreter:" && pip --version && exit 1)
@@ -140,14 +171,14 @@ RUN pip --version | grep -F "(python ${PYTHON_VERSION})" || \
 # lazy engines (dlr), and the lyra utility packages (numpy/sklearn/Pillow;
 # the lyra packages themselves ride PYTHONPATH=/ and need no install).
 # onnxruntime for the stub is installed by its own layer below.
-RUN python3.11 -m pip install --no-cache-dir numpy==1.24.3 opencv-python 'scikit-learn>=1.1.3,<1.2' dlr==1.10.0 Pillow==13.0.0 dill
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py311.txt python3.11 -m pip install --no-cache-dir numpy==1.24.3 opencv-python 'scikit-learn>=1.1.3,<1.2' dlr==1.10.0 Pillow==13.0.0 dill
 # Fail the build if any stub dependency does not import under 3.11.
 RUN python3.11 -c "import numpy, cv2, sklearn, dlr, PIL, dill; print('stub deps OK')"
 
 # Install pip packages (native build, no QEMU workarounds needed)
-RUN pip install --no-cache-dir pycairo==1.23.0
-RUN pip install --no-cache-dir --no-build-isolation PyGObject==3.42.2
-RUN pip install --no-cache-dir psutil==5.9.5
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir pycairo==1.23.0
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir --no-build-isolation PyGObject==3.42.2
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir psutil==5.9.5
 # Pre-install the PINNED awscrt==0.36.1 (the exact transitive dep of
 # awsiotsdk==1.31.0) from its official manylinux aarch64 wheel. The old
 # JetPack-4-era awscrt==0.14.7 source-build (with the libcrypto.a shuffle to
@@ -158,26 +189,26 @@ RUN pip install --no-cache-dir psutil==5.9.5
 # (awscrt-event-stream-crash fix). --only-binary guarantees the wheel is used
 # (no source build, no OpenSSL trap). This pre-install satisfies awsiotsdk's
 # pin, so the requirements install below does not re-resolve awscrt.
-RUN pip install --no-cache-dir --only-binary :all: awscrt==0.36.1 && \
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir --only-binary :all: awscrt==0.36.1 && \
     python3 -c "import awscrt.mqtt, awscrt.eventstream; print('awscrt wheel OK')"
-RUN pip install --no-cache-dir -r ./requirements.txt
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir -r ./requirements.txt
 # Edge_MCP_Server: the MCP SDK in its own virtualenv (wheel-only lock), so
 # the backend interpreter never imports it (mcp-servers design D20).
 COPY mcp_edge/requirements.lock.txt ./mcp_edge/requirements.lock.txt
 RUN python3 -m venv /opt/dda/mcp-venv && /opt/dda/mcp-venv/bin/pip install --no-cache-dir --only-binary :all: -r ./mcp_edge/requirements.lock.txt && /opt/dda/mcp-venv/bin/python -c "import mcp, mcp.server; print('mcp venv OK')"
-RUN pip install --no-cache-dir --upgrade requests
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir --upgrade requests
 
 # Bake the model conversion dependencies into the image at build time so the runtime
 # Triton/model setup (dda_triton.triton_setup.create_virtual_env) needs no network on
 # offline/air-gapped devices. model_conversion_requirements.txt is the single source of
 # truth for the pinned versions.
 COPY dda_triton/model_conversion_requirements.txt ./model_conversion_requirements.txt
-RUN pip install --no-cache-dir -r ./model_conversion_requirements.txt
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir -r ./model_conversion_requirements.txt
 # model_conversion_requirements.txt includes an UNPINNED setuptools, which pulls
 # setuptools>=81 and removes the bundled pkg_resources that grpc_tools.protoc imports
 # (the python3.11 interpreter here has no system pkg_resources fallback). Re-assert the
 # setuptools<81 cap immediately so the grpc_tools.protoc step below keeps working.
-RUN pip install --no-cache-dir 'setuptools<81'
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir 'setuptools<81'
 
 # ── ONNX Runtime for the pluggable ONNX inference engine ───────────────────
 # The OnnxRunner in dda_triton/resources_for_copy/inference_runtimes.py does
@@ -200,9 +231,9 @@ RUN pip install --no-cache-dir 'setuptools<81'
 ARG ONNXRUNTIME_SPEC=onnxruntime==1.16.3
 ARG ONNXRUNTIME_GPU=0
 RUN if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
-        PYBIN=/usr/bin/python3.11 JETPACK_MAJOR=6 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
+        PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py311.txt PYBIN=/usr/bin/python3.11 JETPACK_MAJOR=6 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
     else \
-        python3.11 -m pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
+        PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py311.txt python3.11 -m pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
     fi
 
 # ── vLLM engine for the companion Triton_vLLM_Runtime ──────────────────────
@@ -296,14 +327,14 @@ RUN apt-get update && \
 # has always shipped; nothing in the app uses sentry-sdk directly.
 RUN if [ "$VLLM_ENABLE" = "1" ] && [ -n "$VLLM_SPEC" ]; then \
         if [ -n "$VLLM_INDEX_URL" ]; then \
-            pip install --no-cache-dir --index-url ${VLLM_INDEX_URL} --no-deps "torch==2.8.0"; \
+            PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py310.txt pip install --no-cache-dir --index-url ${VLLM_INDEX_URL} --no-deps "torch==2.8.0"; \
         fi && \
-        pip install --no-cache-dir \
+        PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py310.txt pip install --no-cache-dir \
             ${VLLM_INDEX_URL:+--extra-index-url ${VLLM_INDEX_URL}} \
             ${VLLM_SPEC} "torch==2.8.0" "numpy>=1.26,<2" "transformers>=4.51.1,<5" \
             "protobuf>=5.26.1,<6" "sentry-sdk<3" && \
         if [ -n "$VLLM_INDEX_URL" ]; then \
-            pip install --no-cache-dir --index-url ${VLLM_INDEX_URL} "triton==3.6.0"; \
+            PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py310.txt pip install --no-cache-dir --index-url ${VLLM_INDEX_URL} "triton==3.6.0"; \
             # torchvision is required by transformers' AutoVideoProcessor for
             # vision-language models (Qwen2.5-VL preprocessing); without it
             # every VL model load fails on-device with "AutoVideoProcessor
@@ -313,7 +344,7 @@ RUN if [ "$VLLM_ENABLE" = "1" ] && [ -n "$VLLM_SPEC" ]; then \
             # resolves 0.26.x, which requires torch 2.9 and breaks at import
             # in _meta_registrations). --no-deps for the same reason as the
             # torch step: the Jetson wheel must not be displaced by PyPI. \
-            pip install --no-cache-dir --index-url ${VLLM_INDEX_URL} --no-deps "torchvision==0.23.0"; \
+            PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py310.txt pip install --no-cache-dir --index-url ${VLLM_INDEX_URL} --no-deps "torchvision==0.23.0"; \
         fi; \
     else \
         echo "vLLM layer skipped (VLLM_ENABLE=${VLLM_ENABLE}, VLLM_SPEC='${VLLM_SPEC}')"; \
@@ -387,9 +418,9 @@ RUN if [ "$VLLM_ENABLE" = "1" ] && [ -n "$VLLM_SPEC" ]; then \
     fi
 
 # Build aravis from source (apt deps already installed above)
-RUN pip install --no-cache-dir meson ninja
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py310.txt pip install --no-cache-dir meson ninja
 # Downgrade setuptools so g-ir-scanner can find distutils.msvccompiler (removed in setuptools>=71)
-RUN pip install --no-cache-dir 'setuptools<71'
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py310.txt pip install --no-cache-dir 'setuptools<71'
 # Fix g-ir-scanner to use the base image's system python (its _giscanner C
 # extension is built for the distro python — 3.10 on the jammy/r36 base).
 # Detect it dynamically rather than hardcoding 3.8. The exclusion grep drops
@@ -408,7 +439,7 @@ RUN ./edge_ml1_p_camera_management/install_aravis.sh
 # Restore a modern setuptools after the aravis build, but cap below 81: setuptools
 # 81 removed bundled pkg_resources, which grpc_tools.protoc imports (from-source
 # python has no system pkg_resources fallback).
-RUN pip install --no-cache-dir 'setuptools<81'
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py310.txt pip install --no-cache-dir 'setuptools<81'
 RUN python${PYTHON_VERSION} -m grpc_tools.protoc --proto_path=./edgeagent --python_out=. --grpc_python_out=. edgeagent/edge-agent.proto
 
 RUN find / -name "libpython${PYTHON_VERSION}.so.1.0" -print
@@ -472,7 +503,31 @@ COPY edgemlsdk ./edgemlsdk
 # DDA_PYTHON targets the script's pip installs (boto3, scikit-learn, dill, the
 # panorama wheel) at the DDA interpreter; JP5/x86 callers omit it and keep the
 # python3.11 default.
-RUN DDA_PYTHON=python${PYTHON_VERSION} ./edge_ml1_p_camera_management/install_edgemlsdk.sh
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py310.txt DDA_PYTHON=python${PYTHON_VERSION} ./edge_ml1_p_camera_management/install_edgemlsdk.sh
+# The pinned-package check (see "Pinned Python packages" above). The step
+# above is the last one that installs a Python package, so what pip has
+# installed now is what the image ships. check_pip_constraints.py compares it,
+# for each interpreter, with that interpreter's list and fails the build on
+# any difference: another version, a package that the list does not name, a
+# listed package that is missing. Both interpreters are checked before the
+# step fails, so one build reports every difference. The lists describe the
+# image with the vLLM layer and the GPU onnxruntime: a build without one of
+# them (VLLM_ENABLE=0 or an empty VLLM_SPEC; ONNXRUNTIME_GPU=0) skips that
+# interpreter's check and says so. The script is copied here, not with the
+# lists, so that a change to it does not rerun the pip steps.
+COPY check_pip_constraints.py ./
+RUN rc=0; \
+    if [ "$VLLM_ENABLE" = "1" ] && [ -n "$VLLM_SPEC" ]; then \
+        python${PYTHON_VERSION} check_pip_constraints.py /pip_constraints/jp6/requirements-py310.txt || rc=1; \
+    else \
+        echo "check_pip_constraints: skipped for python${PYTHON_VERSION} (VLLM_ENABLE=${VLLM_ENABLE}, VLLM_SPEC='${VLLM_SPEC}'): the list describes the image with the vLLM layer"; \
+    fi; \
+    if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
+        python3.11 check_pip_constraints.py /pip_constraints/jp6/requirements-py311.txt || rc=1; \
+    else \
+        echo "check_pip_constraints: skipped for python3.11 (ONNXRUNTIME_GPU=${ONNXRUNTIME_GPU}): the list describes the image with the GPU onnxruntime"; \
+    fi; \
+    exit $rc
 COPY dlr_disable_phone_home.py ./
 # dlr is installed for both interpreters (DDA app under python${PYTHON_VERSION},
 # Triton stub deps under python3.11), so disable phone-home in both environments.
