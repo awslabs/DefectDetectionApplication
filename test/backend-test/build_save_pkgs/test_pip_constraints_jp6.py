@@ -104,9 +104,21 @@ def changed(old, new):
     return text.replace(old, new)
 
 
+def new_violations(text, **kwargs):
+    """The violations of ``text`` that the Dockerfile as it is does not have. A
+    pip command without its list in the Dockerfile itself then fails
+    ``test_the_dockerfile_has_no_violation``, which names it, and not every
+    test that changes a copy of the Dockerfile as well."""
+    def without_line(violation):
+        return re.sub(r"^line \d+: ", "", violation)
+
+    known = {without_line(violation) for violation in violations(read_dockerfile(), **kwargs)}
+    return [v for v in violations(text, **kwargs) if without_line(v) not in known]
+
+
 def one_violation(text, *parts, **kwargs):
-    """``text`` has exactly one violation, and it holds every one of ``parts``."""
-    found = violations(text, **kwargs)
+    """``text`` has exactly one new violation, and it holds every one of ``parts``."""
+    found = new_violations(text, **kwargs)
     assert len(found) == 1, found
     for part in parts:
         assert part in found[0], (part, found[0])
@@ -303,12 +315,12 @@ class TestAChangedDockerfileIsReported:
             context=str(context))
         # With its list the same step passes, and so does the Dockerfile as it is.
         with_list = added.replace("RUN bash", "RUN %s bash" % FINAL_310)
-        assert violations(changed(anchor, anchor + with_list), context=str(context)) == []
+        assert new_violations(changed(anchor, anchor + with_list), context=str(context)) == []
 
     def test_a_here_document_is_reported_because_its_body_is_not_read(self):
         anchor = "RUN %s pip install --no-cache-dir meson ninja\n" % FINAL_310
         text = changed(anchor, anchor + "RUN <<EOF\npip install example-package\nEOF\n")
-        found = violations(text)
+        found = new_violations(text)
         assert found and all("is not an instruction that this test reads" in v for v in found)
         assert any("`PIP install example-package`" in violation for violation in found), found
 
