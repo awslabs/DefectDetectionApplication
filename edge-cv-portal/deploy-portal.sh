@@ -97,6 +97,16 @@ Options:
                               stops and names the administrator setup,
                               iam/setup-account.sh.
                               (env: DDA_ALLOW_ADMIN_BOOTSTRAP)
+  --name-suffix <suffix>      Suffix of the portal's account-wide names (the
+                              DDAStationProvisioningRole and dda-build-role
+                              roles, the dda-build-role instance profile, the
+                              dda-portal-frontend-<account> bucket), for a
+                              portal in a second region of the same account,
+                              for example -eu-west-1; "none" for no suffix.
+                              Default: the deployed portal's suffix; on a
+                              first deploy in the region, -<region> when those
+                              names are taken in the account, else none.
+                              (env: DDA_NAME_SUFFIX)
   --help                      Show this help message and exit
 
 Environment passthrough (forwarded unchanged to the frontend step):
@@ -196,6 +206,7 @@ parse_args() {
     local flag_profile="" flag_region="" flag_log_file=""
     local flag_install_docker=""
     local flag_allow_admin_bootstrap=""
+    local flag_name_suffix=""
     local topology_seen=0
 
     SHOW_HELP=0
@@ -253,6 +264,12 @@ parse_args() {
                 ;;
             --log-file=*)
                 flag_log_file="${1#*=}"
+                ;;
+            --name-suffix)
+                flag_name_suffix="${2:-}"; shift
+                ;;
+            --name-suffix=*)
+                flag_name_suffix="${1#*=}"
                 ;;
             --)
                 # End of options; remaining args are positional.
@@ -314,6 +331,11 @@ parse_args() {
         export DDA_ALLOW_ADMIN_BOOTSTRAP=1
     else
         unset DDA_ALLOW_ADMIN_BOOTSTRAP
+    fi
+    # The name suffix the operator asks for (flag over env); resolve_name_suffix
+    # checks it and exports the value every step uses.
+    if [ -n "$flag_name_suffix" ]; then
+        export DDA_NAME_SUFFIX="$flag_name_suffix"
     fi
 
     # Forward the frontend passthrough env and the SSO env unchanged (Req 8.4, 5.6).
@@ -684,6 +706,52 @@ resolve_trusted_accounts() {
     if [ "$store_rc" -ne 0 ] && [ -n "$store_err" ]; then
         TRUSTED_ACCOUNTS_REPORT="$store_err"$'\n'"$report"
     fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Suffix of the account-wide names (single-account topology)
+# ---------------------------------------------------------------------------
+# resolve_name_suffix -> resolve the suffix of the portal's account-wide names
+# ONCE, with the read-only checks before anything changes the account, so every
+# step deploys the same names. IAM role and instance profile names are unique
+# in an account and bucket names everywhere, so a portal in a second region of
+# the same account needs its own DDAStationProvisioningRole, dda-build-role
+# role and instance profile and dda-portal-frontend-<account> bucket
+# (lib/context-helpers.ts nameSuffix). scripts/portal-name-suffix.sh decides:
+# DDA_NAME_SUFFIX (--name-suffix) when set, else the suffix of the portal
+# deployed in this region, else, on a first deploy here, -<region> when one of
+# the names is taken in this account and none when they are free.
+#
+# The value is exported as DDA_NAME_SUFFIX ("none" for no suffix), which the
+# infrastructure and frontend steps read through the same helper; the helper's
+# explanation is printed and kept in NAME_SUFFIX_REPORT for the Deployment_Log,
+# and the summary shows the suffix. Returns non-zero, before anything is
+# changed, when the helper cannot decide or refuses the requested suffix.
+NAME_SUFFIX_RESOLVED=""
+NAME_SUFFIX_REPORT=""
+resolve_name_suffix() {
+    local helper="$PORTAL_DIR/scripts/portal-name-suffix.sh"
+    if [ ! -f "$helper" ]; then
+        echo "deploy-portal.sh: missing $helper" >&2
+        return 2
+    fi
+    # shellcheck source=scripts/portal-name-suffix.sh
+    . "$helper"
+
+    local err suffix="" rc=0
+    err="$(mktemp "${TMPDIR:-/tmp}/deploy-portal-name-suffix.XXXXXX")" || return 2
+    suffix="$(portal_name_suffix_for_deploy "${REGION:-}" "${ACCOUNT:-}" 2>"$err")" || rc=$?
+    NAME_SUFFIX_REPORT="$(cat "$err")"
+    rm -f "$err"
+    if [ "$rc" -ne 0 ]; then
+        printf '%s\n' "$NAME_SUFFIX_REPORT" >&2
+        return 2
+    fi
+    printf '%s\n' "$NAME_SUFFIX_REPORT"
+
+    NAME_SUFFIX_RESOLVED="$suffix"
+    export DDA_NAME_SUFFIX="${suffix:-none}"
     return 0
 }
 
@@ -1772,6 +1840,11 @@ print_summary() {
     if [ "$topology" = "single-account" ] && [ -n "${TRUSTED_ACCOUNTS:-}" ]; then
         printf 'Trusted accounts: %s (%s)\n' "$TRUSTED_ACCOUNTS" "${TRUSTED_ACCOUNTS_LABEL:-}"
     fi
+    # The suffix of the account-wide names every step deployed
+    # (resolve_name_suffix), once it was resolved.
+    if [ "$topology" = "single-account" ] && [ -n "${NAME_SUFFIX_REPORT:-}" ]; then
+        printf 'Name suffix:     %s\n' "${NAME_SUFFIX_RESOLVED:-none}"
+    fi
 
     # Portal URL is meaningful only for the single-account topology, whose
     # frontend step publishes the CloudFront distribution (Req 7.1). An
@@ -1831,8 +1904,8 @@ print_summary() {
 # ---------------------------------------------------------------------------
 # main "$@" -> orchestrate the full one-command deploy:
 #   parse_args -> (help) -> topology validation -> non-interactive input
-#   validation -> prerequisite gate -> trusted UseCase account list
-#   (single-account) -> CDK bootstrap (before CDK-deploying steps) -> the
+#   validation -> prerequisite gate -> name suffix and trusted UseCase
+#   account list (single-account) -> CDK bootstrap (before CDK-deploying steps) -> the
 #   per-topology ordered step sequence with stop-on-failure ->
 #   Deployment_Summary.
 #
@@ -1914,6 +1987,12 @@ main() {
         check_retained_orphans || exit $?
     fi
 
+    # The suffix of the account-wide names, which a portal in a second region
+    # of this account needs: resolved once, read-only, before any change.
+    if [ "$needs_compute_stack" -eq 1 ]; then
+        resolve_name_suffix || exit $?
+    fi
+
     # Single-account: resolve the trusted UseCase account list once, before the
     # bootstrap and the first step, so every step synthesizes the portal app
     # with the same list (see resolve_trusted_accounts). usecase/data runs
@@ -1937,6 +2016,10 @@ main() {
     # Record which trusted UseCase account list this run deploys, and why.
     if [ -n "${TRUSTED_ACCOUNTS_REPORT:-}" ]; then
         printf '%s\n' "$TRUSTED_ACCOUNTS_REPORT" | _redact >> "$LOG_FILE"
+    fi
+    # And the suffix of the account-wide names, and why.
+    if [ -n "${NAME_SUFFIX_REPORT:-}" ]; then
+        printf '%s\n' "$NAME_SUFFIX_REPORT" | _redact >> "$LOG_FILE"
     fi
 
     # Auth step arguments: forward --sso/--profile/--region as appropriate. The

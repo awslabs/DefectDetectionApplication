@@ -609,3 +609,54 @@ export function dataPlaneGrant(
     tagDiscovery,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Account-wide resource names (a second portal region in the same account).
+// ---------------------------------------------------------------------------
+
+/**
+ * CDK context key of the suffix the portal app appends to the names that IAM
+ * and S3 keep account-wide: `-c nameSuffix=-us-west-2`.
+ */
+export const NAME_SUFFIX_CONTEXT_KEY = 'nameSuffix';
+
+/**
+ * The longest suffix {@link nameSuffix} accepts: an S3 bucket name has at
+ * most 63 characters, and `dda-portal-frontend-<12-digit account>` takes 32.
+ */
+export const NAME_SUFFIX_MAX_LENGTH = 31;
+
+/**
+ * The `nameSuffix` CDK context value, validated.
+ *
+ * IAM role and instance profile names are unique in an account, and S3
+ * bucket names in every account, whatever the region. The portal app creates
+ * four such names: the role `DDAStationProvisioningRole` (ComputeStack), the
+ * role and instance profile `dda-build-role` (BuildFleetStack) and the bucket
+ * `dda-portal-frontend-<account>` (FrontendStack). A portal deployed in a
+ * second region of the same account cannot create them again; CloudFormation
+ * stops with "already exists". With a suffix, each of the four names ends in
+ * it. scripts/portal-name-suffix.sh decides the value for the deploy scripts:
+ * the deployed one, else `-<region>` when a fresh install finds the names
+ * taken.
+ *
+ * Absent, blank and `none` are no suffix: the names an existing install
+ * already has, so a deploy that passes nothing replaces none of them. Any
+ * other value must be a hyphen followed by lowercase letters and digits in
+ * groups joined by single hyphens, at most {@link NAME_SUFFIX_MAX_LENGTH}
+ * characters (it also ends a bucket name), for example `-us-west-2`.
+ * Anything else throws, naming the context key.
+ */
+export function nameSuffix(contextValue: unknown): string {
+  if (contextValue === undefined || contextValue === null) return '';
+  const value = String(contextValue).trim();
+  if (value.length === 0 || value === 'none') return '';
+  if (value.length > NAME_SUFFIX_MAX_LENGTH || !/^-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) {
+    throw new Error(
+      `${NAME_SUFFIX_CONTEXT_KEY} must be a hyphen followed by lowercase letters, digits and ` +
+        `single hyphens, at most ${NAME_SUFFIX_MAX_LENGTH} characters (for example -us-west-2), ` +
+        `or none; got ${JSON.stringify(value)}`,
+    );
+  }
+  return value;
+}

@@ -10,7 +10,12 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import { Construct } from 'constructs';
-import { buildFleetNatGatewayEnabled, portalRegistryEnforced } from './context-helpers';
+import {
+  buildFleetNatGatewayEnabled,
+  NAME_SUFFIX_CONTEXT_KEY,
+  nameSuffix,
+  portalRegistryEnforced,
+} from './context-helpers';
 import * as crypto from 'crypto';
 import * as path from 'path';
 
@@ -63,7 +68,9 @@ export interface BuildFleetStackProps extends cdk.StackProps {
  *   actions, `events:PutEvents` on the default bus (agent phase events),
  *   and CloudWatch Logs — replacing launch-arm64-build-server.sh's inline
  *   role creation (design §10). Fixed physical names (`dda-build-role`)
- *   keep the handlers' defaults valid.
+ *   keep the handlers' defaults valid; a portal in a second region of the
+ *   account names both `dda-build-role<nameSuffix>` and passes the name to
+ *   the handlers in BUILD_INSTANCE_PROFILE_NAME.
  * - A self-contained public-subnet VPC for build compute: instances get a
  *   public IP and reach the internet (git/docker/publish and the SSM
  *   endpoints) through the internet gateway, or through one NAT gateway
@@ -110,10 +117,14 @@ export class BuildFleetStack extends cdk.Stack {
     super(scope, id, props);
 
     // Names the handlers default to (build_dispatcher.py / build_fleet.py
-    // environment contract).
+    // environment contract). The instance role and profile names are
+    // account-wide, so a portal in a second region of the account appends the
+    // `nameSuffix` context value (context-helpers.nameSuffix); the handlers
+    // get the name from BUILD_INSTANCE_PROFILE_NAME below either way.
     const BUILD_LOG_GROUP_NAME = '/dda/portal-builds';
     const BUILD_ALERT_TOPIC_NAME = 'dda-portal-build-alerts';
-    const BUILD_INSTANCE_PROFILE_NAME = 'dda-build-role';
+    const BUILD_INSTANCE_PROFILE_NAME =
+      `dda-build-role${nameSuffix(this.node.tryGetContext(NAME_SUFFIX_CONTEXT_KEY))}`;
     // Agent phase events (scripts/portal-build-agent.sh) publish to the
     // DEFAULT bus: the aws.ec2 / aws.ssm service events consumed by
     // build_events.py are only delivered there, so one bus serves all

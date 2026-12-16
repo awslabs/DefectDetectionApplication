@@ -27,6 +27,7 @@ import { AuthStack } from '../lib/auth-stack';
 import { BuildFleetStack } from '../lib/build-fleet-stack';
 import { ComputeStack } from '../lib/compute-stack';
 import { NodeDesignerStack } from '../lib/node-designer-stack';
+import { NAME_SUFFIX_CONTEXT_KEY } from '../lib/context-helpers';
 import { applyDdaPermissionsBoundary, PERMISSIONS_BOUNDARY_CONTEXT_KEY } from '../lib/permissions-boundary';
 import { StorageStack } from '../lib/storage-stack';
 import { TestRunnerStack } from '../lib/test-runner-stack';
@@ -233,6 +234,58 @@ describe('applyDdaPermissionsBoundary', () => {
   test('the boundary allows every action the roles are granted', () => {
     expect(outsideBoundary(withBoundary)).toEqual([]);
   });
+
+  test('without nameSuffix the account-wide names are unchanged and the compute stack has no NameSuffix output', () => {
+    expect(accountWideNames(withBoundary)).toEqual({
+      roles: ['DDAStationProvisioningRole', 'dda-build-role'],
+      profiles: ['dda-build-role'],
+      nameSuffixOutput: undefined,
+    });
+  });
+});
+
+/** The fixed role and instance profile names of the templates and the compute stack's NameSuffix output. */
+const accountWideNames = (tpls: Record<string, any>) => ({
+  roles: roles(tpls).map(({ r }) => r.Properties?.RoleName).filter((n) => typeof n === 'string').sort(),
+  profiles: Object.values(tpls).flatMap((t) => Object.values<any>(t.Resources ?? {}))
+    .filter((r) => r.Type === 'AWS::IAM::InstanceProfile').map((r) => r.Properties.InstanceProfileName).sort(),
+  nameSuffixOutput: tpls.EdgeCVPortalComputeStack?.Outputs?.NameSuffix?.Value,
+});
+
+describe('a portal in a second region of the same account (-c nameSuffix)', () => {
+  const SUFFIX = '-us-west-2';
+  let suffixed: Record<string, any>;
+
+  beforeAll(() => {
+    suffixed = templates(buildApp({ [PERMISSIONS_BOUNDARY_CONTEXT_KEY]: BOUNDARY_NAME, [NAME_SUFFIX_CONTEXT_KEY]: SUFFIX }));
+  }, 600_000);
+
+  test('the station provisioning role, the build role and its instance profile end in the suffix', () => {
+    expect(accountWideNames(suffixed)).toEqual({
+      roles: [`DDAStationProvisioningRole${SUFFIX}`, `dda-build-role${SUFFIX}`],
+      profiles: [`dda-build-role${SUFFIX}`],
+      nameSuffixOutput: SUFFIX,
+    });
+  });
+
+  test('the quick_setup Lambda assumes and is told the suffixed station provisioning role', () => {
+    const compute = suffixed.EdgeCVPortalComputeStack;
+    const resources = Object.values<any>(compute.Resources);
+    const handler = resources.find((r) => r.Type === 'AWS::Lambda::Function'
+      && r.Properties.Handler === 'quick_setup.handler');
+    const arn = literalResource(handler.Properties.Environment.Variables.QUICK_SETUP_PROVISIONING_ROLE_ARN, new Map());
+    expect(arn).toBe(`arn:aws:iam::${ACCOUNT}:role/DDAStationProvisioningRole${SUFFIX}`);
+    const assumable = resources.filter((r) => r.Type === 'AWS::IAM::Policy')
+      .flatMap((p) => p.Properties.PolicyDocument.Statement as Statement[])
+      .filter((s) => asArray(s.Action).includes('sts:AssumeRole'))
+      .flatMap((s) => asArray(s.Resource).map((res) => literalResource(res, new Map())));
+    expect(assumable).toContain(`arn:aws:iam::${ACCOUNT}:role/DDAStationProvisioningRole${SUFFIX}`);
+    expect(assumable).not.toContain(`arn:aws:iam::${ACCOUNT}:role/DDAStationProvisioningRole`);
+  });
+
+  test('the boundary allows every action the roles are granted, on the suffixed roles too', () => {
+    expect(outsideBoundary(suffixed)).toEqual([]);
+  });
 });
 
 describe('cdk synth of bin/app.ts with the boundary context', () => {
@@ -347,7 +400,8 @@ describe('the boundary and the execution policies', () => {
       Effect: 'Allow',
       Action: 'iam:PutRolePermissionsBoundary',
       Resource: [`arn:aws:iam::${ACCOUNT}:role/EdgeCVPortal*`, `arn:aws:iam::${ACCOUNT}:role/DDAStationProvisioningRole`,
-        `arn:aws:iam::${ACCOUNT}:role/dda-build-role`],
+        `arn:aws:iam::${ACCOUNT}:role/DDAStationProvisioningRole-*`,
+        `arn:aws:iam::${ACCOUNT}:role/dda-build-role`, `arn:aws:iam::${ACCOUNT}:role/dda-build-role-*`],
       Condition: { StringEquals: { 'iam:PermissionsBoundary': `arn:aws:iam::${ACCOUNT}:policy/${BOUNDARY_NAME}` } },
     }]);
     // CloudFormation also reads the boundary policy when it sets it on a role.

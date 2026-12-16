@@ -261,6 +261,14 @@ if ! BOUNDARY=$(portal_permissions_boundary "$CDK_REGION"); then
   exit 1
 fi
 if [ -n "$BOUNDARY" ]; then ENFORCED_ARGS+=(-c "ddaPermissionsBoundary=$BOUNDARY"); fi
+# The suffix of the account-wide names: without the deployed one this
+# redeploy would rename DDAStationProvisioningRole. See
+# scripts/portal-name-suffix.sh.
+. "$SCRIPT_DIR/scripts/portal-name-suffix.sh"
+if ! NAME_SUFFIX=$(portal_name_suffix_for_deploy "$CDK_REGION" "$ACCOUNT"); then
+  exit 1
+fi
+if [ -n "$NAME_SUFFIX" ]; then ENFORCED_ARGS+=(-c "nameSuffix=$NAME_SUFFIX"); fi
 
 echo "Redeploying compute stack with CloudFront domain: $CLOUDFRONT_URL"
 echo "   Trusted UseCase accounts: $TRUSTED"
