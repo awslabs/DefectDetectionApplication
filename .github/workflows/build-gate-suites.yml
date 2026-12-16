@@ -1,6 +1,7 @@
 # Run the LocalServer build gate's test suites that need no built image, the
-# station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites,
-# the amd64Nvidia lifecycle parity test and the build script suites.
+# station setup suites, the llama.cpp runtime suites, the access log status
+# test, the vLLM HF cache suites, the amd64Nvidia lifecycle parity test and the
+# build script suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -8,8 +9,8 @@
 # whose sha256 the IAM preservation baseline pins, and every check passed. This
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
 # interpreter on every target but JP6), then the station setup suites, the
-# llama.cpp runtime suites, the vLLM HF cache suites, the amd64Nvidia
-# lifecycle parity test and the build script suites.
+# llama.cpp runtime suites, the access log status test, the vLLM HF cache
+# suites, the amd64Nvidia lifecycle parity test and the build script suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -177,6 +178,32 @@ jobs:
             anyio==4.16.0 pydantic==2.6.4
           "$RUNNER_TEMP/llamacpp-venv/bin/python" -m pytest --noconftest \
             -p no:cacheprovider -v test/backend-test/llamacpp_runtime
+
+      # test/backend-test/api-endpoints/test_access_log_status.py, which no
+      # build runs: the access line of a LocalServer request names the status
+      # the client receives. The route class writes the line before the
+      # exception handler answers, and takes the status from the exception.
+      # The file has cases for each exception handler that src/backend/app.py
+      # registers, and fails when a handler is registered without one.
+      #
+      # The step has a virtual environment of its own, as the step above has,
+      # with the packages that the route class and the handlers import. They
+      # have the pins of src/backend/requirements.txt, and anyio the pin of
+      # the step above, for the same TestClient.
+      - name: Access log status test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend
+        run: |
+          python -m venv "$RUNNER_TEMP/access-log-venv"
+          "$RUNNER_TEMP/access-log-venv/bin/python" -m pip install --quiet \
+            pytest fastapi==0.109.2 uvicorn==0.23.2 httpx==0.24.1 \
+            anyio==4.16.0 pydantic==2.6.4 structlog==22.1.0 \
+            asgi-correlation-id==4.2.0 pyyaml==6.0.1 marshmallow==3.26.2 \
+            grpcio==1.71.2
+          "$RUNNER_TEMP/access-log-venv/bin/python" -m pytest --noconftest \
+            -p no:cacheprovider -v \
+            test/backend-test/api-endpoints/test_access_log_status.py
 
       # The tests in test/backend-test/vllm_hf_cache, by directory: HF_HOME in
       # the backend Compose services, the Compose structure outside HF_HOME,
