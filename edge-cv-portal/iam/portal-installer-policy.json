@@ -86,7 +86,22 @@
       "Resource": [
         "arn:aws:s3:::dda-portal-frontend-ACCOUNT_ID",
         "arn:aws:s3:::dda-portal-frontend-ACCOUNT_ID/*",
+        "arn:aws:s3:::dda-portal-frontend-ACCOUNT_ID-*",
+        "arn:aws:s3:::dda-portal-frontend-ACCOUNT_ID-*/*",
         "arn:aws:cloudfront::ACCOUNT_ID:distribution/*"
+      ]
+    },
+    {
+      "Sid": "AccountWideNamesInUse",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole",
+        "iam:GetInstanceProfile"
+      ],
+      "Resource": [
+        "arn:aws:iam::ACCOUNT_ID:role/DDAStationProvisioningRole",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role",
+        "arn:aws:iam::ACCOUNT_ID:instance-profile/dda-build-role"
       ]
     },
     {

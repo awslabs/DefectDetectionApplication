@@ -113,6 +113,20 @@ if ! BUILD_FLEET_NAT=$(portal_build_fleet_nat_for_deploy "$AWS_REGION"); then
   exit 1
 fi
 if [ -n "$BUILD_FLEET_NAT" ]; then CDK_CONTEXT_ARGS="$CDK_CONTEXT_ARGS -c buildFleetNatGateway=$BUILD_FLEET_NAT"; fi
+# The suffix of the portal's account-wide names (the station provisioning
+# role, the build role and instance profile, the frontend bucket), which a
+# portal in a second region of this account needs:
+#
+#   DDA_NAME_SUFFIX=-eu-west-1 ./deploy-infrastructure.sh   # choose it on a first deploy
+#
+# Unset keeps the deployed suffix; a first deploy in this region takes
+# -<region> when the names are taken in this account, else none. See
+# scripts/portal-name-suffix.sh.
+. "$SCRIPT_DIR/scripts/portal-name-suffix.sh"
+if ! NAME_SUFFIX=$(portal_name_suffix_for_deploy "$AWS_REGION" "$AWS_ACCOUNT_ID"); then
+  exit 1
+fi
+if [ -n "$NAME_SUFFIX" ]; then CDK_CONTEXT_ARGS="$CDK_CONTEXT_ARGS -c nameSuffix=$NAME_SUFFIX"; fi
 # Production posture (ADMIN_GUIDE "The enforcement flag"): a deploy that leaves
 # enforcement off must never be silent. The resolved value is passed through
 # as requested (1/true/yes/on/enabled all read as on, like the Lambda layer),

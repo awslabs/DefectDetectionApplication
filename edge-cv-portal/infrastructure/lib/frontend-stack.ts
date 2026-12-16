@@ -5,6 +5,7 @@ import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import { Construct } from 'constructs';
 import * as path from 'path';
+import { NAME_SUFFIX_CONTEXT_KEY, nameSuffix } from './context-helpers';
 
 export interface FrontendStackProps extends cdk.StackProps {
   apiUrl: string;
@@ -19,9 +20,12 @@ export class FrontendStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: FrontendStackProps) {
     super(scope, id, props);
 
-    // S3 Bucket for static hosting (via CloudFront, not S3 website hosting)
+    // S3 Bucket for static hosting (via CloudFront, not S3 website hosting).
+    // Bucket names are global, so a portal in a second region of the account
+    // appends the `nameSuffix` context value (context-helpers.nameSuffix);
+    // deploy-frontend.sh reads the name from the FrontendBucketName output.
     this.bucket = new s3.Bucket(this, 'FrontendBucket', {
-      bucketName: `dda-portal-frontend-${this.account}`,
+      bucketName: `dda-portal-frontend-${this.account}${nameSuffix(this.node.tryGetContext(NAME_SUFFIX_CONTEXT_KEY))}`,
       // Note: No websiteIndexDocument - we use CloudFront with OAI instead
       publicReadAccess: false,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,

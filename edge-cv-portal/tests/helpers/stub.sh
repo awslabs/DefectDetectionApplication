@@ -63,6 +63,22 @@
 #                                    answer under that AWS_PROFILE
 #         STUB_IGNORE_STDIN_FOR      stub names (space-separated) that leave
 #                                    stdin unread
+#         STUB_IAM_ROLES / STUB_IAM_INSTANCE_PROFILES
+#                                    the portal's account-wide roles / instance
+#                                    profiles (DDAStationProvisioningRole*,
+#                                    dda-build-role*) that `iam get-role` /
+#                                    `get-instance-profile` find; any other of
+#                                    those names is NoSuchEntity (254). Other
+#                                    iam calls stay generic.
+#         STUB_IAM_DENIED            those names (space-separated) whose lookup
+#                                    fails with AccessDenied (254)
+#         STUB_S3_FRONTEND_BUCKETS   the dda-portal-frontend-* buckets that
+#                                    `s3api head-bucket` finds; any other is
+#                                    404 (254), whatever STUB_S3_HEAD_BUCKET_STDERR
+#                                    says (it models the component bucket)
+#         STUB_S3_FRONTEND_HEAD_STDERR
+#                                    head-bucket of a dda-portal-frontend-*
+#                                    bucket fails with this error (254)
 #      `aws configure export-credentials` always fails (no credentials).
 #   5. As `sudo` it records the command and never runs it. When the command
 #      installs the Docker packages, it also puts a docker stub next to itself,
@@ -108,7 +124,7 @@ $a"; fi
   done
 
   # selected env vars (only those that are set) as VAR=value lines
-  local capture="${STUB_ENV_CAPTURE:-AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION CDK_DEFAULT_REGION CDK_DEFAULT_ACCOUNT SSO_ENABLED SSO_METADATA_URL SSO_PROVIDER_NAME COGNITO_DOMAIN_PREFIX TRUSTED_USECASE_ACCOUNT_IDS DATA_BUCKET_ALLOWLIST cloudFrontDomain EXTERNAL_ID PORTAL_ACCOUNT_ID PORTAL_REGISTRY_ENFORCED AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN}"
+  local capture="${STUB_ENV_CAPTURE:-AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION CDK_DEFAULT_REGION CDK_DEFAULT_ACCOUNT SSO_ENABLED SSO_METADATA_URL SSO_PROVIDER_NAME COGNITO_DOMAIN_PREFIX TRUSTED_USECASE_ACCOUNT_IDS DATA_BUCKET_ALLOWLIST cloudFrontDomain EXTERNAL_ID PORTAL_ACCOUNT_ID PORTAL_REGISTRY_ENFORCED DDA_NAME_SUFFIX AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN}"
   local env_joined="" v
   for v in $capture; do
     if [ -n "${!v+x}" ]; then
@@ -316,9 +332,25 @@ _aws_main() {
     s3api)
       # head-bucket: the bucket exists; create-bucket: it is created. Each
       # fails with STUB_S3_HEAD_BUCKET_STDERR / STUB_S3_CREATE_BUCKET_STDERR
-      # when set. Any other s3api call is generic.
+      # when set. A dda-portal-frontend-* bucket exists only when
+      # STUB_S3_FRONTEND_BUCKETS lists it (see the header). Any other s3api
+      # call is generic.
       case "${1:-}" in
         head-bucket)
+          local head_bucket
+          head_bucket="$(_arg_value --bucket "$@" || true)"
+          case "$head_bucket" in
+            dda-portal-frontend-*)
+              if [ -n "${STUB_S3_FRONTEND_HEAD_STDERR:-}" ]; then
+                printf '\n%s\n' "$STUB_S3_FRONTEND_HEAD_STDERR" >&2; exit 254
+              fi
+              if _in_list "$head_bucket" "${STUB_S3_FRONTEND_BUCKETS:-}"; then
+                exit 0
+              fi
+              printf '\n%s\n' "An error occurred (404) when calling the HeadBucket operation: Not Found" >&2
+              exit 254
+              ;;
+          esac
           if [ -n "${STUB_S3_HEAD_BUCKET_STDERR:-}" ]; then
             printf '\n%s\n' "$STUB_S3_HEAD_BUCKET_STDERR" >&2; exit 254
           fi
@@ -364,6 +396,37 @@ _aws_main() {
         printf '\n%s\n' "An error occurred (ResourceNotFoundException) when calling the DescribeTable operation: Requested resource not found: Table: $table not found" >&2
         exit 254
       fi
+      _emit_fixture_output
+      _fixture_exit
+      ;;
+    iam)
+      # get-role / get-instance-profile of the portal's account-wide names
+      # (scripts/portal-name-suffix.sh): found only when STUB_IAM_ROLES /
+      # STUB_IAM_INSTANCE_PROFILES lists them, AccessDenied when
+      # STUB_IAM_DENIED does. Every other iam call is generic.
+      local iam_op="${1:-}" iam_name="" iam_listed=""
+      case "$iam_op" in
+        get-role)
+          iam_name="$(_arg_value --role-name "$@" || true)"; iam_listed="${STUB_IAM_ROLES:-}" ;;
+        get-instance-profile)
+          iam_name="$(_arg_value --instance-profile-name "$@" || true)"; iam_listed="${STUB_IAM_INSTANCE_PROFILES:-}" ;;
+      esac
+      case "$iam_name" in
+        DDAStationProvisioningRole*|dda-build-role*)
+          local iam_api="GetRole" iam_what="role"
+          if [ "$iam_op" = get-instance-profile ]; then iam_api="GetInstanceProfile"; iam_what="instance profile"; fi
+          if _in_list "$iam_name" "${STUB_IAM_DENIED:-}"; then
+            printf '\n%s\n' "An error occurred (AccessDenied) when calling the $iam_api operation: User: arn:aws:sts::${STUB_AWS_ACCOUNT_ID-123456789012}:assumed-role/stub/stub is not authorized to perform: iam:$iam_api on resource: $iam_what $iam_name" >&2
+            exit 254
+          fi
+          if _in_list "$iam_name" "$iam_listed"; then
+            printf '{"Name": "%s"}\n' "$iam_name"
+            exit 0
+          fi
+          printf '\n%s\n' "An error occurred (NoSuchEntity) when calling the $iam_api operation: The $iam_what with name $iam_name cannot be found." >&2
+          exit 254
+          ;;
+      esac
       _emit_fixture_output
       _fixture_exit
       ;;

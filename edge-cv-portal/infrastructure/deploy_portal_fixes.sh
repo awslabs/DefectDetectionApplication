@@ -19,7 +19,9 @@
 # ../scripts/portal-registry-enforcement.sh); without it the CDK default
 # would turn enforcement off for every stack deployed here. The Build Fleet
 # NAT gateway is kept the same way unless BUILD_FLEET_NAT_GATEWAY=true|false
-# says otherwise (see ../scripts/portal-build-fleet-nat.sh).
+# says otherwise (see ../scripts/portal-build-fleet-nat.sh), and so is the
+# suffix of the account-wide names of a portal in a second region of the
+# account unless DDA_NAME_SUFFIX names one (see ../scripts/portal-name-suffix.sh).
 #
 # Usage:
 #   ./deploy_portal_fixes.sh
@@ -111,6 +113,14 @@ if ! BUILD_FLEET_NAT=$(portal_build_fleet_nat_for_deploy "$REGION"); then
   exit 1
 fi
 if [ -n "$BUILD_FLEET_NAT" ]; then ENFORCED_ARGS+=(-c "buildFleetNatGateway=$BUILD_FLEET_NAT"); fi
+# The suffix of the account-wide names (a portal in a second region of this
+# account): keep the deployed one unless DDA_NAME_SUFFIX says otherwise. See
+# scripts/portal-name-suffix.sh.
+. "$SCRIPT_DIR/../scripts/portal-name-suffix.sh"
+if ! NAME_SUFFIX=$(portal_name_suffix_for_deploy "$REGION" "$ACCOUNT"); then
+  exit 1
+fi
+if [ -n "$NAME_SUFFIX" ]; then ENFORCED_ARGS+=(-c "nameSuffix=$NAME_SUFFIX"); fi
 
 # The deploy itself needs no build (cdk.json runs bin/app.ts through ts-node);
 # the build writes lib/context-helpers.js, from which the data-plane scoping
@@ -124,6 +134,7 @@ echo "  trustedUseCaseAccountIds=$TRUSTED"
 echo "  dataBucketAllowlist=${DATA_BUCKET_ALLOWLIST:-<unset>}"
 echo "  portalRegistryEnforced=${ENFORCED:-<CDK default (off)>}"
 echo "  buildFleetNatGateway=${BUILD_FLEET_NAT:-<CDK default (off)>}"
+echo "  nameSuffix=${NAME_SUFFIX:-<none>}"
 echo "  stacks=$CDK_STACKS"
 echo "$ENFORCEMENT_PROVENANCE"
 echo "Data-plane scoping: $(node -e "console.log(require('./lib/context-helpers').DATA_PLANE_SCOPING)")"
