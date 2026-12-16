@@ -2629,8 +2629,8 @@ def regionalize_s3_client(client: Any, bucket: str) -> Any:
         if not region:
             logger.warning("Bucket %s region unknown; presigned URLs use the default endpoint", bucket)
             return client
-        if region == client.meta.region_name and client.meta.config.s3 \
-                and client.meta.config.s3.get('addressing_style') == 'virtual':
+        if region == client.meta.region_name:
+            # Already signs for the bucket's region: no redirect, keep it.
             return client
         frozen = client._request_signer._credentials.get_frozen_credentials()
         return boto3.client(

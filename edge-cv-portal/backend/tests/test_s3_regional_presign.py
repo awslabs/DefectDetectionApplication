@@ -65,6 +65,13 @@ def test_credentials_are_kept():
     assert (frozen.access_key, frozen.secret_key, frozen.token) == ("AKIDEXAMPLE", "secret", "token")
 
 
+def test_same_region_returns_client_unchanged():
+    # Keeps wrappers and test seams around the caller's client intact.
+    client = _client("us-east-2")
+    _with_head_bucket(client, region="us-east-2")
+    assert su.regionalize_s3_client(client, BUCKET) is client
+
+
 def test_missing_header_returns_client_unchanged():
     client = _client()
     _with_head_bucket(client, region=None, status=404)
