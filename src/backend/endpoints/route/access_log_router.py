@@ -95,8 +95,14 @@ def exception_status_code(request: Request, exc: Exception) -> int:
           PipelineExecutionException, GrpcException, ...) carries, as status_code, the status
           that handler answers. The handler is the one Starlette picks: that of the first of
           the exception's classes, in method resolution order, that has one.
-        - Anything else is answered with 500. So is a ValidationException that does not
-          implement as_validation_exception: validation_exception_handler fails on it.
+        - Anything else is answered with 500. So is a ValidationException that
+          validation_exception_handler answers and whose as_validation_exception fails or
+          is not implemented (GreengrassOperationException): the handler calls that method
+          and fails with it. The same call is made here, and an error of it gives 500.
+
+        The 400 of a RequestValidationError is the answer of the handler that app.py
+        registers, and it is not looked up. On an application that uses this route class
+        without that handler, FastAPI's own handler answers 422 and the line says 400.
 
         test/backend-test/api-endpoints/test_access_log_status.py holds a case for each
         handler, and compares the status of the line with the status the client receives.
@@ -109,9 +115,11 @@ def exception_status_code(request: Request, exc: Exception) -> int:
     handled_as = next((cls for cls in type(exc).__mro__ if cls in handlers), Exception)
     if handled_as is Exception:
         return 500
-    if handled_as is ValidationException and (
-            type(exc).as_validation_exception is ValidationException.as_validation_exception):
-        return 500
+    if handled_as is ValidationException:
+        try:
+            str(exc.as_validation_exception())
+        except Exception:  # noqa: BLE001 - the handler fails on it, whatever it raises
+            return 500
     status_code = getattr(exc, "status_code", None)
     return status_code if isinstance(status_code, int) else 500
 

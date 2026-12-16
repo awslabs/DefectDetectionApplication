@@ -23,17 +23,20 @@ and in its ``http.status_code`` field, with the status the client receives.
 
 * ``app.py`` cannot be imported off a device, so its
   ``app.add_exception_handler`` calls are read from its source and made
-  here with the classes and handlers it names.
+  here with the classes and handlers it names. Only ``app.py`` is read: a
+  handler that another module registers on the application has no case
+  here and fails no test.
 * ``CASES`` has an entry for each exception class ``app.py`` registers a
   handler for. A test fails when a handler is registered without one.
 * A request that succeeds, an ``HTTPException`` and an error nobody handles
   have the status in their line that they had before the line took the
   status of other exceptions.
 
-Runs with the conftest and under ``--noconftest``, under the FastAPI that
+Passes with the conftest and under ``--noconftest``, under the FastAPI that
 ``src/backend/requirements.txt`` pins and under the newer one of the
-JetPack 6 image. Needs pytest, FastAPI, httpx, uvicorn, structlog,
-asgi-correlation-id, PyYAML, marshmallow and grpcio.
+JetPack 6 image. The Build gate suites workflow runs it under the first
+only, and no build runs it. Needs pytest, FastAPI, httpx, uvicorn,
+structlog, asgi-correlation-id, PyYAML, marshmallow and grpcio.
 
 Run (finite, non-watch):
 
@@ -59,6 +62,7 @@ from exceptions.api.aravis_camera_exception import AravisCameraException
 from exceptions.api.aravis_camera_not_found import AravisCameraNotFound
 from exceptions.api.aravis_camera_open_error import AravisCameraOpenError
 from exceptions.api.base_types.conflict_exception import ConflictException
+from exceptions.api.base_types.validation_exception import ValidationException
 from exceptions.api.captured_images_exception import (
     CapturedImageException,
     ImageNotFoundException,
@@ -138,6 +142,16 @@ class Case:
         self.method, self.path, self.request = method, path, request
 
 
+class BrokenValidationException(ValidationException):
+    """A ``ValidationException`` whose ``as_validation_exception`` fails, the
+    way that of ``CapturedImageException`` would: it reads ``self.message``,
+    which the constructor does not set. No handler is registered for it, so
+    ``validation_exception_handler`` answers it."""
+
+    def as_validation_exception(self):
+        return ValidationException(self.message, self.status_code)
+
+
 #: For each exception class that ``app.py`` registers a handler for: requests
 #: that handler answers, each with the status the client receives.
 CASES = {
@@ -170,6 +184,10 @@ CASES = {
         # as_validation_exception, so the client receives 500.
         Case("GreengrassOperationException", 500,
              lambda: GreengrassOperationException("no deployment")),
+        # It carries 409. Its as_validation_exception fails, and
+        # validation_exception_handler with it, so the client receives 500.
+        Case("a subtype whose as_validation_exception fails", 500,
+             lambda: BrokenValidationException("not ready", status_code=409)),
     ],
     "PipelineExecutionException": [
         Case("PipelineExecutionException", 400, lambda: PipelineExecutionException("failed")),
@@ -315,6 +333,18 @@ def test_an_http_exception_of_starlette_has_its_status_in_the_line(access_log):
 
     assert response.status_code == 418
     assert access_log.statuses() == [(418, 418)]
+
+
+def test_a_body_the_framework_cannot_read_has_its_status_in_the_line(access_log):
+    """No backend code raises Starlette's ``HTTPException``. FastAPI does,
+    with 400, inside the route for a body it cannot read: here a JSON body
+    that is not valid UTF-8."""
+    response = send(Case("a JSON body that is not valid UTF-8", 400, method="POST",
+                         path="/items", content=b'{"limit": "\xff"}',
+                         headers={"content-type": "application/json"}))
+
+    assert response.status_code == 400
+    assert access_log.statuses() == [(400, 400)]
 
 
 def test_a_request_without_an_application_has_the_status_of_an_unhandled_error():
