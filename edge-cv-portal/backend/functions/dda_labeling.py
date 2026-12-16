@@ -150,6 +150,7 @@ from shared_utils import (
     create_response,
     get_s3_client_for_bucket,
     get_usecase,
+    regionalize_s3_client,
     get_user_from_event,
     handle_error,
     log_audit_event,
@@ -2316,8 +2317,9 @@ def _presign_task_image(job: Dict, task: Dict,
     if usecase is None:
         usecase = get_usecase(job['usecase_id'])
     bucket, key = _parse_s3_uri(task['image_s3_uri'])
-    dataset_s3 = get_s3_client_for_bucket(
-        usecase, bucket, 'dda-labeling-labeler')
+    dataset_s3 = regionalize_s3_client(
+        get_s3_client_for_bucket(usecase, bucket, 'dda-labeling-labeler'),
+        bucket)
     url = dataset_s3.generate_presigned_url(
         'get_object',
         Params={'Bucket': bucket, 'Key': key},
@@ -2439,7 +2441,8 @@ def _example_image_urls(job: Dict, usecase: Dict) -> Dict[str, List[str]]:
                                f"{usecase.get('usecase_id')}")
                 continue
             try:
-                kind_urls.append(s3_client.generate_presigned_url(
+                kind_urls.append(regionalize_s3_client(
+                    s3_client, bucket).generate_presigned_url(
                     'get_object',
                     Params={'Bucket': bucket, 'Key': key},
                     ExpiresIn=IMAGE_URL_EXPIRY_SECONDS,
@@ -6503,8 +6506,9 @@ def _run_grounded_sam_preview_sample(run: Dict, clients: Dict[str, Any],
     #    generation both count as "the presigned URL cannot be
     #    produced" — no invocation happens on this failure.
     try:
-        presigned_url = _preview_s3_client(
-            clients, usecase, dataset_bucket).generate_presigned_url(
+        presigned_url = regionalize_s3_client(
+            _preview_s3_client(clients, usecase, dataset_bucket),
+            dataset_bucket).generate_presigned_url(
                 'get_object',
                 Params={'Bucket': dataset_bucket, 'Key': sample_key},
                 ExpiresIn=PREVIEW_GSAM_PRESIGN_EXPIRY_SECONDS)

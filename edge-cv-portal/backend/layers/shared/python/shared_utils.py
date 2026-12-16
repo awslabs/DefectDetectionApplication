@@ -12,6 +12,7 @@ from decimal import Decimal
 import boto3
 import botocore
 from boto3.dynamodb.conditions import Key
+from botocore.config import Config as BotocoreConfig
 from botocore.exceptions import ClientError
 from enum import Enum
 from functools import wraps
@@ -2599,6 +2600,50 @@ def get_s3_client_for_bucket(usecase: Dict, bucket_name: str, session_name: str 
         credentials = assume_usecase_role(role_arn, external_id, session_name,
                                           session_policy=session_policy)
     return create_boto3_client('s3', credentials)
+
+
+def regionalize_s3_client(client: Any, bucket: str) -> Any:
+    """Return an S3 client like `client` but bound to `bucket`'s region,
+    with SigV4 virtual-hosted addressing, for browser presigned URLs.
+
+    A presigned URL on the global endpoint for a bucket outside us-east-1
+    gets a 301 redirect from S3 with no CORS headers, so a browser upload
+    fails with "CORS Missing Allow Origin". The URL must name the regional
+    endpoint.
+
+    The region comes from the `x-amz-bucket-region` header of one HeadBucket,
+    on the 200 or on the error response (301, 403). GetBucketLocation is not
+    used: it is conditioned under 'tag' and can be denied. The new client
+    reuses `client`'s own credentials, so the role chosen by
+    `get_s3_client_for_bucket` is unchanged. Whenever the region or the
+    credentials cannot be read, `client` is returned as is (the previous
+    behavior), so this never turns a working call into a failure.
+    """
+    try:
+        try:
+            response = client.head_bucket(Bucket=bucket)
+            headers = (response.get('ResponseMetadata') or {}).get('HTTPHeaders') or {}
+        except ClientError as error:
+            headers = ((error.response or {}).get('ResponseMetadata') or {}).get('HTTPHeaders') or {}
+        region = headers.get('x-amz-bucket-region')
+        if not region:
+            logger.warning("Bucket %s region unknown; presigned URLs use the default endpoint", bucket)
+            return client
+        if region == client.meta.region_name:
+            # Already signs for the bucket's region: no redirect, keep it.
+            return client
+        frozen = client._request_signer._credentials.get_frozen_credentials()
+        return boto3.client(
+            's3',
+            region_name=region,
+            aws_access_key_id=frozen.access_key,
+            aws_secret_access_key=frozen.secret_key,
+            aws_session_token=frozen.token,
+            config=BotocoreConfig(signature_version='s3v4', s3={'addressing_style': 'virtual'}),
+        )
+    except Exception as error:  # never fail the caller over an endpoint choice
+        logger.warning("Could not bind S3 client to bucket %s region: %s", bucket, error)
+        return client
 
 
 # ---------------------------------------------------------------------------
