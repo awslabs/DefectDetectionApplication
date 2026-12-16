@@ -458,8 +458,11 @@ def test_terminal_reload_failure_reports_failed_after_schedule_exhaustion(
                 else ("success", None))
 
         control = _LoopbackModelControl(manager)
+        # lifecycle_grace=0: the pass runs at once, without its wait for
+        # the model components' lifecycle.
         reconciler = VllmReconciler(
-            manager, backoff=_ZERO_BACKOFF, request_fn=control)
+            manager, backoff=_ZERO_BACKOFF, request_fn=control,
+            lifecycle_grace=0)
         thread = reconciler.start()
         thread.join(timeout=30.0)
         assert not thread.is_alive(), (

@@ -1353,7 +1353,7 @@ node.
 
 **Hardware requirement**: vLLM runs on **JetPack 6 and JetPack 7 devices**
 (`arm64_jp6`, e.g. AGX Orin; `arm64_jp7`, e.g. Jetson Thor). The JP6
-LocalServer image installs `vllm==0.10.2+cu126` from the Jetson AI Lab index
+LocalServer image installs `vllm==0.9.3+cu126` from the Jetson AI Lab index
 **by default**; the JP7 image builds vLLM **`v0.11.2` from source by
 default** (`install_vllm_gpu.sh`, Thor `sm_110`, against
 `torch==2.9.0+cu130`) since no prebuilt Thor/cu130 wheel exists — see
@@ -1442,6 +1442,46 @@ serving alongside the LLM. For a realistic workload on a 64 GB Orin, use
 `max_model_len=8192`. If loading fails with CUDA OOM, lower
 `gpu_memory_utilization` and/or `max_model_len`. Full triage tables per stage:
 [test/on-hardware/jp6_vllm_validation.md](test/on-hardware/jp6_vllm_validation.md).
+
+### LLMs and LocalServer restarts
+
+Greengrass restarts every model component whenever the LocalServer component
+restarts or is updated. An LLM is loaded once in that case: the backend waits
+30 seconds after its start before it reloads staged LLMs, so that the LLM's own
+component stops and starts it first. The mechanism is described in
+[docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
+
+**Not fixed on JetPack 6.** When the LLM's own model component is restarted or
+updated while LocalServer keeps running, the LLM ends `FAILED` with a reason
+that starts with `preflight-refused:`, on a device that cannot hold the model
+twice. Its component still reads RUNNING and the deployment COMPLETED;
+`GET /text-generation/models` and the device's **Deployed models** page show
+the state. On JetPack 6 the engine runs inside the backend process, which does
+not give the engine's memory back when the model is unloaded. On JetPack 7 the
+engine runs in a process of its own that exits at the unload. The same `FAILED`
+state follows when LocalServer restarts on a build without the 30-second wait,
+or is updated to one.
+
+- **Tell the builds apart.** A backend with the wait logs this line when it
+  starts (`docker logs <backend-container-name> 2>&1 | grep "vLLM reconciler"`):
+  `vLLM reconciler: waiting 30 seconds for the model components' Shutdown and Startup before the staged-model scan`.
+- **Workaround for a build without the wait.** Remove the LLM's component from
+  the deployment, update or restart LocalServer, then add the component back
+  ([Add Models or Workflows Later](#add-models-or-workflows-later)).
+- **Recovery.** Restart the backend container:
+
+  ```bash
+  docker ps | grep backend
+  docker restart <backend-container-name>
+  ```
+
+  The LLM then loads by itself. On a build with the wait, that load starts
+  30 seconds after the backend starts. Restarting the LLM's component or
+  requesting the load again does not help, because both are refused until the
+  backend process is replaced. The container restart interrupts running
+  workflows and also unloads the vision models. Check on the **Deployed
+  models** page that every model returns to READY, and restart the model
+  component of one that does not, or reboot the device.
 
 ## Remote Device Access (SSH)
 

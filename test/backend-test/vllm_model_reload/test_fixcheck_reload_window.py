@@ -48,12 +48,13 @@ window are answered):
    module constants are monkeypatched at runtime to a short test budget)
    is pointed at the REAL Text_Generation_API router served on its own
    ephemeral port over the same manager. Its first POST lands inside the
-   reconciliation window and is answered 409 ``{"state": "loading"}``; a
-   response middleware releases the engine gate on that first armed 409,
-   the reconciler's load completes, and a subsequent poll of the SAME loop
-   invocation gets 200 — the binding returns the generated text instead of
-   exhausting its budget (the incident's terminal-failure path, defect
-   1.3, now rides through).
+   reconciliation window and is answered 409 ``{"state": "loading"}``; an
+   ASGI wrapper around the router's app releases the engine gate on that
+   first armed 409, the reconciler's load completes, and a subsequent
+   poll of the SAME loop invocation gets 200 — the binding returns the
+   generated text instead of exhausting its budget (the incident's
+   terminal-failure path, defect 1.3, now rides through). The leg passes
+   with and without ``test/backend-test/conftest.py``.
 
 Honesty guard: GPU-free and host-runnable. The engine is a fake injected
 through the manager's public ``engine_factory`` seam; the staged repo
@@ -201,6 +202,7 @@ def test_generate_during_reload_window_gets_409_loading_then_serves(tmp_path):
     server = VllmRuntimeServer(manager, port=port)
     url = "http://127.0.0.1:{}/v2/models/{}/generate".format(port, MODEL_NAME)
     body = {"text_input": "hello"}
+    reconciler_thread = None
     try:
         server.start()
 
@@ -225,9 +227,10 @@ def test_generate_during_reload_window_gets_409_loading_then_serves(tmp_path):
 
         # Open the window proper: the reconciler re-drives the load
         # through the loopback endpoint; the slow factory holds the load
-        # in flight.
-        VllmReconciler(
-            manager, port=port, backoff=FAST_TEST_BACKOFF
+        # in flight. lifecycle_grace=0: the pass starts at once, without
+        # its wait for the model components' lifecycle.
+        reconciler_thread = VllmReconciler(
+            manager, port=port, backoff=FAST_TEST_BACKOFF, lifecycle_grace=0
         ).start()
         assert factory.entered.wait(WINDOW_OPEN_TIMEOUT_SECONDS), (
             "harness precondition failed: the reconciler never drove the "
@@ -277,6 +280,8 @@ def test_generate_during_reload_window_gets_409_loading_then_serves(tmp_path):
         assert factory.call_count == 1
     finally:
         factory.release.set()  # never leave the reconciler thread gated
+        if reconciler_thread is not None:
+            reconciler_thread.join(WINDOW_OPEN_TIMEOUT_SECONDS)
         server.stop()
 
 
@@ -292,11 +297,18 @@ class _TextGenApiServer:
 
     ``get_runtime`` is dependency-overridden with the manager and
     ``authorize_request`` neutralized, exactly the established
-    ``test/backend-test/text_generation`` harness convention. A response
-    middleware records every generate status code and — once armed —
-    releases the engine gate on the first 409, so the binding
+    ``test/backend-test/text_generation`` harness convention. An ASGI
+    wrapper around the app records every generate status code and — once
+    armed — releases the engine gate on the first 409, so the binding
     deterministically experiences at least one 409-loading poll before
     the reload completes.
+
+    The wrapper is plain ASGI and not ``@app.middleware("http")``:
+    FastAPI registers that through ``add_middleware``, which the autouse
+    fixture of ``test/backend-test/conftest.py`` replaces with a mock.
+    Under the conftest the middleware was never installed, the gate was
+    never released, and the poll loop ran out of its budget. The wrapper
+    works with and without the conftest.
     """
 
     def __init__(self, manager, release_gate):
@@ -310,16 +322,29 @@ class _TextGenApiServer:
         self.armed = threading.Event()
         self._release_gate = release_gate
 
-        @self.app.middleware("http")
-        async def _record(request, call_next):  # noqa: ANN001 - FastAPI seam
-            response = await call_next(request)
-            if request.url.path.endswith("/generate"):
-                self.statuses.append(response.status_code)
-                if response.status_code == 409 and self.armed.is_set():
-                    # The binding's poll loop has seen the window: let
-                    # the in-flight reload complete.
-                    self._release_gate()
-            return response
+        fastapi_app = self.app
+
+        async def _recording_app(scope, receive, send):
+            if scope["type"] != "http" or not scope["path"].endswith(
+                "/generate"
+            ):
+                await fastapi_app(scope, receive, send)
+                return
+
+            async def _recording_send(message):
+                if message["type"] == "http.response.start":
+                    status = message["status"]
+                    self.statuses.append(status)
+                    if status == 409 and self.armed.is_set():
+                        # The binding's poll loop has seen the window:
+                        # let the in-flight reload complete.
+                        self._release_gate()
+                await send(message)
+
+            await fastapi_app(scope, receive, _recording_send)
+
+        #: What uvicorn serves: the app behind the recording wrapper.
+        self.asgi_app = _recording_app
 
         self.port = free_port()
         self._server = None
@@ -336,7 +361,7 @@ class _TextGenApiServer:
         # The VllmRuntimeServer.start pattern: uvicorn on a daemon
         # thread, plain-asyncio loop, wait for the listener.
         config = uvicorn.Config(
-            self.app,
+            self.asgi_app,
             host="127.0.0.1",
             port=self.port,
             log_config=None,
@@ -392,6 +417,7 @@ def test_workflow_llm_binding_poll_loop_rides_through_reload_window(
     runtime_port = free_port()
     runtime_server = VllmRuntimeServer(manager, port=runtime_port)
     api_server = _TextGenApiServer(manager, release_gate=factory.release.set)
+    reconciler_thread = None
     try:
         runtime_server.start()
         api_server.start()
@@ -410,9 +436,11 @@ def test_workflow_llm_binding_poll_loop_rides_through_reload_window(
         )
 
         # Open the reconciliation window: the reconciler's re-driven load
-        # is held in flight by the gated factory.
-        VllmReconciler(
-            manager, port=runtime_port, backoff=FAST_TEST_BACKOFF
+        # is held in flight by the gated factory (lifecycle_grace=0: no
+        # wait for the model components' lifecycle).
+        reconciler_thread = VllmReconciler(
+            manager, port=runtime_port, backoff=FAST_TEST_BACKOFF,
+            lifecycle_grace=0,
         ).start()
         assert factory.entered.wait(WINDOW_OPEN_TIMEOUT_SECONDS), (
             "harness precondition failed: the reconciler never drove the "
@@ -465,5 +493,7 @@ def test_workflow_llm_binding_poll_loop_rides_through_reload_window(
         assert factory.call_count == 1
     finally:
         factory.release.set()  # never leave the reconciler thread gated
+        if reconciler_thread is not None:
+            reconciler_thread.join(WINDOW_OPEN_TIMEOUT_SECONDS)
         api_server.stop()
         runtime_server.stop()

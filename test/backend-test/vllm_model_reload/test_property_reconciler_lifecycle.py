@@ -31,9 +31,10 @@ fail-then-succeed, KV-OOM-marker failure) are scripted through the
 manager's public injectable ``engine_factory`` seam.
 
 No real sleeps run anywhere: the property injects an all-zero backoff
-schedule through the reconciler's ``backoff`` seam, and the
-backoff-arithmetic unit legs swap the reconciler module's ``time``
-binding for a recorder.
+schedule through the reconciler's ``backoff`` seam and
+``lifecycle_grace=0`` (no wait for the model components' lifecycle), and
+the backoff-arithmetic and lifecycle-wait unit legs swap the reconciler
+module's ``time`` binding for a recorder.
 
 Hypothesis conventions per the suite: ``@settings(deadline=None)``, NO
 hardcoded ``max_examples`` (the suite runs ``--noconftest``, so
@@ -43,7 +44,9 @@ Hypothesis defaults/profiles apply).
 **Validates: Requirements 2.1, 3.2**
 """
 import asyncio
+import inspect
 import json
+import logging
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -58,6 +61,7 @@ from vllm_runtime.constants import UNLOAD_TOMBSTONE_NAME
 from vllm_runtime.manager import ModelState, ModelStatus, VllmRuntimeManager
 from vllm_runtime.reconciler import (
     KV_CACHE_HINT_MARKERS,
+    RECONCILE_LIFECYCLE_GRACE_SECONDS,
     RECONCILE_RETRY_BACKOFF_SECONDS,
     VllmReconciler,
 )
@@ -227,9 +231,10 @@ def _run_reconciler(
     backoff=_NO_SLEEP_BACKOFF,
 ) -> None:
     """Run one reconciliation pass through the public start() seam and
-    wait for the daemon thread to finish."""
+    wait for the daemon thread to finish. ``lifecycle_grace=0``: the
+    pass runs at once (the wait is :class:`TestLifecycleGrace`'s)."""
     reconciler = VllmReconciler(
-        manager, backoff=backoff, request_fn=control
+        manager, backoff=backoff, request_fn=control, lifecycle_grace=0
     )
     thread = reconciler.start()
     thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
@@ -537,7 +542,9 @@ class TestBackoffArithmetic:
         """A permanently failing model gets exactly len(backoff) + 1 = 4
         load attempts, sleeps exactly the schedule entries in order
         between attempts, and never sleeps after the final attempt; the
-        model is LEFT FAILED with its retained reason.
+        model is LEFT FAILED with its retained reason. The one sleep
+        before the schedule is the lifecycle wait of the default
+        constructor.
 
         # Validates: Requirements 2.1, 3.2
         """
@@ -560,7 +567,9 @@ class TestBackoffArithmetic:
         assert not thread.is_alive()
 
         assert control.requests == [("load", name)] * 4
-        assert fake_time.sleeps == list(RECONCILE_RETRY_BACKOFF_SECONDS)
+        assert fake_time.sleeps == [RECONCILE_LIFECYCLE_GRACE_SECONDS] + list(
+            RECONCILE_RETRY_BACKOFF_SECONDS
+        )
         status = manager.state(name)
         assert status.state is ModelState.FAILED
         assert status.reason == plan.permanent_reason(name)
@@ -571,6 +580,7 @@ class TestBackoffArithmetic:
         """Attempt accounting: a model that succeeds on attempt 3 gets
         exactly 3 load attempts and sleeps only the first 2 entries of
         the injected schedule — success stops the schedule immediately.
+        The one sleep before them is the lifecycle wait.
 
         # Validates: Requirements 2.1, 3.2
         """
@@ -595,7 +605,7 @@ class TestBackoffArithmetic:
         assert not thread.is_alive()
 
         assert control.requests == [("load", name)] * 3
-        assert fake_time.sleeps == [7, 11]
+        assert fake_time.sleeps == [RECONCILE_LIFECYCLE_GRACE_SECONDS, 7, 11]
         assert manager.state(name).state is ModelState.READY
 
 
@@ -658,8 +668,131 @@ class TestKvOomMarkerParity:
         assert control.requests == [
             ("load", name), ("unload", name), ("load", name)
         ] * 4
-        assert fake_time.sleeps == list(RECONCILE_RETRY_BACKOFF_SECONDS)
+        # The lifecycle wait of the default constructor, then the schedule.
+        assert fake_time.sleeps == [RECONCILE_LIFECYCLE_GRACE_SECONDS] + list(
+            RECONCILE_RETRY_BACKOFF_SECONDS
+        )
         status = manager.state(name)
         assert status.state is ModelState.FAILED
         assert status.reason is not None
         assert KV_CACHE_HINT_MARKERS[0] in status.reason
+
+
+# ---------------------------------------------------------------------------
+# Unit leg 4: the lifecycle wait — the pass lets the model components'
+# Shutdown and Startup go first, so that a LocalServer restart loads a
+# staged model once (no real sleeps: the reconciler module's `time`
+# binding is swapped for a recorder)
+# ---------------------------------------------------------------------------
+
+#: The line the pass logs when it starts its wait. An operator reads it
+#: to tell a backend with the wait from one without (README, "LLMs and
+#: LocalServer restarts"), so its text is pinned here.
+_LIFECYCLE_WAIT_LINE = (
+    "vLLM reconciler: waiting {} seconds for the model components' "
+    "Shutdown and Startup before the staged-model scan"
+).format(RECONCILE_LIFECYCLE_GRACE_SECONDS)
+
+
+class _HookedTime(_RecordingTime):
+    """A :class:`_RecordingTime` that runs ``during_first_sleep`` once,
+    inside the first recorded sleep: what happens on the device while
+    the pass waits."""
+
+    def __init__(self, during_first_sleep):
+        super().__init__()
+        self._during_first_sleep = during_first_sleep
+
+    def sleep(self, seconds):
+        first = not self.sleeps
+        super().sleep(seconds)
+        if first:
+            self._during_first_sleep()
+
+
+class TestLifecycleGrace:
+
+    def test_the_wait_is_thirty_seconds(self):
+        """30 s, above the largest gap of the model component Shutdown's
+        connect schedule. The Shutdown reaches the runtime through
+        ``wait_for_server`` (tries 0, 3, 9, 21 and 45 s after it began),
+        so one that began before the runtime listened delivers its
+        unload at most 24 s after the listen."""
+        from dda_triton.model_autostart_utils import wait_for_server
+
+        assert RECONCILE_LIFECYCLE_GRACE_SECONDS == 30
+        parameters = inspect.signature(wait_for_server).parameters
+        gaps = [
+            parameters["delay"].default * (2 ** attempt)
+            for attempt in range(parameters["retries"].default - 1)
+        ]
+        assert gaps == [3, 6, 12, 24]
+        assert RECONCILE_LIFECYCLE_GRACE_SECONDS > max(gaps)
+
+    def test_default_pass_waits_first_and_lists_after_the_wait(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """With the default constructor the first sleep is the lifecycle
+        wait, and the list of staged models is taken after it: a staged
+        model that is unloaded during the wait (what a model component's
+        Shutdown asks for) gets no load request, and one that stays
+        staged is loaded once."""
+        unloaded, kept = "model-unloaded-in-the-wait", "model-still-staged"
+        for name in (unloaded, kept):
+            build_staged_repo(tmp_path, name)
+        factory = _PerModelOutcomeFactory({
+            unloaded: _OutcomePlan(kind="success"),
+            kept: _OutcomePlan(kind="success"),
+        })
+        manager = VllmRuntimeManager(
+            model_dir=tmp_path,
+            engine_factory=factory,
+            sampling_params_factory=dict,
+        )
+        control = _LoopbackModelControl(manager)
+        fake_time = _HookedTime(lambda: manager.unload(unloaded))
+        monkeypatch.setattr(reconciler_module, "time", fake_time)
+
+        with caplog.at_level(logging.INFO, logger="vllm_runtime.reconciler"):
+            # DEFAULT lifecycle_grace — the wait under test.
+            thread = VllmReconciler(manager, request_fn=control).start()
+            thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
+        assert not thread.is_alive()
+
+        assert fake_time.sleeps == [RECONCILE_LIFECYCLE_GRACE_SECONDS]
+        assert control.requests == [("load", kept)], (
+            "the list of staged models was not taken after the wait: "
+            "requests {}".format(control.requests)
+        )
+        assert factory.calls == {kept: 1}
+        assert manager.state(kept).state is ModelState.READY
+        assert manager.state(unloaded).state is ModelState.UNLOADED
+        assert _LIFECYCLE_WAIT_LINE in [
+            record.getMessage() for record in caplog.records
+        ]
+
+    def test_zero_grace_runs_the_pass_at_once(self, tmp_path, monkeypatch):
+        """``lifecycle_grace=0`` skips the wait: no sleep is recorded and
+        the staged model is loaded."""
+        fake_time = _RecordingTime()
+        monkeypatch.setattr(reconciler_module, "time", fake_time)
+
+        name = "model-alpha"
+        build_staged_repo(tmp_path, name)
+        manager = VllmRuntimeManager(
+            model_dir=tmp_path,
+            engine_factory=_PerModelOutcomeFactory(
+                {name: _OutcomePlan(kind="success")}
+            ),
+            sampling_params_factory=dict,
+        )
+        control = _LoopbackModelControl(manager)
+        thread = VllmReconciler(
+            manager, request_fn=control, lifecycle_grace=0
+        ).start()
+        thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
+        assert not thread.is_alive()
+
+        assert fake_time.sleeps == []
+        assert control.requests == [("load", name)]
+        assert manager.state(name).state is ModelState.READY

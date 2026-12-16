@@ -27,10 +27,13 @@ Pins in this file (the Hypothesis properties live in
 
 1. ``vllm_model_prep.py`` sha256 pin (Requirements 3.1, 3.7) — the file
    is explicitly NOT modified by this spec; the hash is the strongest
-   available statement that first-deploy Startup semantics (validation →
-   exit 1, LOAD_UNREACHABLE → exit 1 + diagnostic, LOAD_HTTP_ERROR →
-   exit 1 + authoritative log, KV-OOM single unload→reload recovery,
-   atomic staging) cannot have changed.
+   available statement that the component Startup's semantics cannot
+   have changed unnoticed. Those semantics (validation, the exit code of
+   each load classification, the KV-OOM single unload→reload recovery,
+   atomic staging) are stated in the script's own docstring, under
+   "EXIT-CODE CONTRACT". Later specs changed them on purpose (an
+   authoritative load failure and a preflight refusal now exit 0), and
+   the pin was re-recorded for the file as it is: see ``PREP_SHA256``.
 2. Unload identity (Requirement 3.5) — return values and engine-freeing
    behavior for tracked/untracked/READY/FAILED models; after the fix the
    ONLY permissible filesystem addition is the tombstone marker.
@@ -85,11 +88,25 @@ _CONSTANTS_PATH = (
     _REPO_ROOT / "src" / "backend" / "vllm_runtime" / "constants.py"
 )
 
-#: sha256 of src/backend/dda_triton/vllm_model_prep.py, recorded verbatim
-#: on the UNFIXED tree (2026-08-17). The file is on the design's
+#: sha256 of src/backend/dda_triton/vllm_model_prep.py, first recorded
+#: verbatim on the UNFIXED tree (2026-08-17). The file is on the design's
 #: "Explicitly NOT changed" list — its LOAD_UNREACHABLE "stays staged for
 #: the next LocalServer start" diagnostic becomes TRUE via this fix.
-PREP_SHA256 = "9f3b148a19c9f91e2bdd389428437246deabf8d533c08c0477951f196f7271b9"
+#:
+#: RE-RECORDED 2026-12-14, from
+#: ``9f3b148a19c9f91e2bdd389428437246deabf8d533c08c0477951f196f7271b9`` (the
+#: 2026-08-17 value), to the file as it is. Two later commits changed the
+#: script on purpose and left this pin behind, so the test failed from
+#: then on (no CI job and no build gate runs this directory):
+#: ``7c695c71`` (2026-08-18: a refusal by the device memory preflight is
+#: classified ``LOAD_PREFLIGHT_REFUSED`` and exits 0) and ``cd855db9``
+#: (2026-08-20: every authoritative load failure exits 0; the stage lock
+#: and the owner marker). The change that re-records the pin, the fix of
+#: the vLLM double load at a LocalServer restart, does not touch the
+#: script. The value is the one
+#: ``test/backend-test/vllm_hf_cache/goldens/code_baseline.sha256.golden.json``
+#: holds for the same file.
+PREP_SHA256 = "c2a02e7577e900bfc7395ac1f7cfbfd8c04c2d62bae359cf4d7f911f125595e1"
 
 #: Decision 2 tombstone marker name (design File 3, lands at task 3.3).
 #: On the unfixed tree no unload writes it; after the fix it is the ONLY
