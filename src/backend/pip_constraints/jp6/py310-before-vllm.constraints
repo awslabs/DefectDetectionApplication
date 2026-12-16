@@ -1,0 +1,98 @@
+# Pinned Python packages of the JetPack 6 LocalServer backend image, for its
+# DDA interpreter (Python 3.10): the pip steps BEFORE the vLLM layer.
+#
+# One `name==version` line for every package that those steps install, and
+# nothing else. Dockerfile.jp6 gives this file to pip (PIP_CONSTRAINT) on
+# every Python 3.10 pip step that stands before the vLLM layer. From that
+# layer on the steps use requirements-py310.txt, which lists what the
+# finished image holds and is what the build's check compares.
+#
+# Why a second file: requirements.txt, which the other images share, pins
+# fastapi, httpx, jsonschema, numpy and pydantic at versions that the vLLM
+# layer then replaces, with four of their dependencies; a later step replaces
+# setuptools. One constraints file cannot hold two versions of a package.
+# These ten lines differ from requirements-py310.txt, and the finished image
+# does NOT hold the versions they name:
+#   fastapi, h11, httpcore, httpx, jsonschema, numpy, pydantic,
+#   pydantic-core, setuptools, starlette
+# They follow requirements.txt and stay as they are when other versions move.
+# Every other line here equals its line in requirements-py310.txt and changes
+# together with it.
+#
+# The file's name has no "requirements" in it and does not end in .txt or
+# .in, so that GitHub's dependency graph and Dependabot do not read it. It
+# names nothing of the finished image that requirements-py310.txt does not
+# name as well, and an alert for one of the ten would be for a version that
+# the image does not ship.
+#
+# The versions are those that these steps installed for the JetPack 6 image
+# built on 2026-12-13. How to change one:
+# README.md, "4.8 Pinned Python packages in the JetPack 6 image".
+
+aiosqlite==0.22.1
+alembic==1.12.1
+annotated-types==0.8.0
+anyio==4.16.0
+asgi-correlation-id==4.2.0
+asyncua==2.0.1
+attrs==26.1.0
+av==17.1.0
+awscrt==0.36.1
+awsiotsdk==1.31.0
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+cloudpickle==3.1.3
+cryptography==51.0.1
+deprecated==1.2.14
+dlr==1.10.0
+exceptiongroup==1.3.2
+fastapi==0.109.2
+greenlet==3.5.6
+grpcio==1.71.2
+grpcio-tools==1.71.2
+h11==0.14.0
+httpcore==0.17.3
+httpx==0.24.1
+idna==3.22
+jetson-gpio==2.0.21
+joblib==1.6.0
+jsonschema==4.17.3
+marshmallow==3.26.2
+meson==1.12.1
+numpy==1.24.3
+opencv-python==4.11.0.86
+packaging==26.4
+paho-mqtt==2.1.0
+pillow==12.3.0
+pip==26.3.1
+protobuf==5.29.6
+psutil==5.9.5
+pycairo==1.23.0
+pycparser==3.11
+pydantic==2.6.4
+pydantic-core==2.16.3
+pygobject==3.42.2
+pyopenssl==26.5.1
+pyrsistent==0.20.0
+python-dateutil==2.8.2
+python-periphery==2.4.1
+pytz==2026.6
+pyyaml==6.0.1
+requests==2.34.2
+scikit-learn==1.1.3
+scipy==1.15.3
+setuptools==80.10.2
+sniffio==1.3.1
+sortedcontainers==2.4.0
+sqlalchemy==2.0.21
+starlette==0.36.3
+structlog==22.1.0
+threadpoolctl==3.8.0
+typing-extensions==4.16.0
+urllib3==2.8.0
+uvicorn==0.23.2
+wait-for2==0.4.1
+wheel==0.48.0
+wrapt==1.17.3

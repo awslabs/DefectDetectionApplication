@@ -228,3 +228,64 @@ no build fails on a stale baseline here. When the change is **intended**:
    baseline that does not match.
 4. Commit the baseline with the script, and say in the commit which baseline
    was updated and why. Do NOT weaken or delete the test.
+
+## Pinned Python packages (JP6): name a list on every pip command, change versions in the lists
+
+Three lists in `src/backend/pip_constraints/jp6/` fix the version of every
+Python package that pip installs into the JP6 backend image (README.md,
+section 4.8): `requirements-py310.txt` and `requirements-py311.txt` say what
+the finished image holds for its two interpreters, and
+`py310-before-vllm.constraints` says what the Python 3.10 pip steps before the
+vLLM layer install.
+
+- **Every pip command of `src/backend/Dockerfile.jp6` names its list** with
+  `PIP_CONSTRAINT=/pip_constraints/jp6/<list>` in front of the command: a
+  `python3.11` command names `requirements-py311.txt`; any other names
+  `py310-before-vllm.constraints` before the vLLM layer and
+  `requirements-py310.txt` from that layer on. A script that calls pip gets
+  the variable on the command that runs it. The MCP venv's install names
+  none: it has its own lock. Do not set the variable with `ENV` or `ARG`.
+  `test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py` fails
+  otherwise. It needs no image:
+  ```
+  python3 -m pytest test/backend-test/build_save_pkgs \
+    -p no:cacheprovider --noconftest -q
+  ```
+- **A version changes in the lists**, in every list that holds the package,
+  and also where `requirements.txt` or a pip command names it exactly. Do not
+  add a version to a pip command to get around a list. README.md, section
+  4.8, says how to change one version and how to take newer versions of
+  everything.
+- **The build's last Python step, `check_pip_constraints.py`, fails the image
+  build** when the image holds anything other than what
+  `requirements-py310.txt` and `requirements-py311.txt` list. Each line it
+  prints names one package. Correct the lists or the step that installed the
+  package. Do NOT weaken or skip the check.
+- **Keep the names of the lists.** `requirements-py310.txt` and
+  `requirements-py311.txt` are named so that GitHub's dependency graph, and
+  with it Dependabot, reads them. `py310-before-vllm.constraints` is named so
+  that it does not: every package it names is in `requirements-py310.txt` as
+  well, and ten of its versions are replaced before the image is finished,
+  so its alerts would be doubles or would name versions that the image does
+  not ship. A Dependabot pull request against a list is a notice: it changes
+  one file, and a version changes together with a build and a check on a
+  device.
+- **An edit of `src/backend/Dockerfile.jp6` updates its two baselines in the
+  same commit.** Delete the masked copy and run its test once, which writes
+  the file anew, then write the new sha256:
+  ```
+  rm test/backend-test/security/baselines/docker_baseline_backend_Dockerfile.jp6_masked.txt
+  python3 -m pytest \
+    test/backend-test/security/preservation/test_preservation_docker_masked_bytes.py \
+    -p no:cacheprovider --noconftest -q
+  sha256sum src/backend/Dockerfile.jp6 | cut -d' ' -f1 \
+    > test/backend-test/backend_jammy_pkgs/baselines/backend_Dockerfile.jp6.sha256.txt
+  ```
+  Run the test a second time to see it pass. No workflow and no build gate
+  reads the sha256 baseline: run `test/backend-test/backend_jammy_pkgs` by
+  hand.
+- **The other variants have no lists yet.** An edit under
+  `src/backend/edge_ml1_p_camera_management/` reruns every install of every
+  variant at its next build, and a variant without lists then installs the
+  newest versions of that day. Do not edit there for a change that only JP6
+  needs.

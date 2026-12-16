@@ -706,6 +706,68 @@ docker run --rm --entrypoint cat <image> /opt/dda/llama.cpp/BUILD_INFO
 
 To change the engine version, change that one manifest row, then run the on-hardware validation on a build of it before you roll it out. Portal builds always include the engine. For a manual image build without it, pass `--build-arg LLAMACPP_ENABLE=0`.
 
+#### 4.8 Pinned Python packages in the JetPack 6 image
+
+The JP6 image (`aws.edgeml.dda.LocalServer.arm64JP6`) is built with a fixed version of every Python package that pip installs, for both of its interpreters: Python 3.10, which runs the backend, and Python 3.11, which runs the Triton Python-backend stub. `requirements.txt` and the Dockerfile say which packages are wanted. Three lists in `src/backend/pip_constraints/jp6/` say at which version each of them, and each of their dependencies, is installed, with one `name==version` line per package. Without the lists a build installs the newest release of every package that no file names with a version, so two builds of one commit can hold different packages. The other LocalServer images have no lists yet.
+
+| List | Interpreter | What it holds | Used by |
+|------|-------------|---------------|---------|
+| `requirements-py310.txt` | Python 3.10 | what the finished image holds | every Python 3.10 pip step from the vLLM layer on, and the check |
+| `requirements-py311.txt` | Python 3.11 | what the finished image holds | every Python 3.11 pip step, and the check |
+| `py310-before-vllm.constraints` | Python 3.10 | what the pip steps before the vLLM layer install | those steps |
+
+The third list exists because one constraints file cannot hold two versions of a package. `requirements.txt`, which every image shares, pins `fastapi`, `httpx`, `jsonschema`, `numpy` and `pydantic` at versions that the JP6 image's vLLM layer then replaces, together with four of their dependencies (`starlette`, `h11`, `httpcore`, `pydantic-core`), and a later step replaces `setuptools`. `py310-before-vllm.constraints` holds these ten at the version that the steps before the vLLM layer install, and every other package of those steps at the version of `requirements-py310.txt`.
+
+**How pip gets a list.** Each pip command of `src/backend/Dockerfile.jp6` names its list with the environment variable `PIP_CONSTRAINT` in front of the command:
+
+```dockerfile
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir -r ./requirements.txt
+```
+
+A constraints file installs nothing. It limits the version of whatever a step installs, and pip stops with a conflict when a requirement contradicts it. The variable also reaches `get-pip.py` and the pip calls inside `install_onnxruntime_gpu.sh` and `install_edgemlsdk.sh`, so pip itself, `setuptools`, `wheel` and `packaging` are pinned too, and the scripts carry no option. The MCP server's virtualenv (`/opt/dda/mcp-venv`) installs from its own lock, `src/backend/mcp_edge/requirements.lock.txt`, which holds other versions of some of the same packages. Its pip command therefore names no list, and the variable is set on each command and not with `ENV`. `test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py` fails when a pip command of the Dockerfile names no list or the wrong one.
+
+**The check.** After the last pip step the image build runs `src/backend/check_pip_constraints.py` once for each interpreter. It compares the packages in the directory into which pip installs (`/usr/local/lib/python3.10/dist-packages`, `/usr/local/lib/python3.11/dist-packages`) with `requirements-py310.txt` and `requirements-py311.txt`. When they agree it prints one line for each interpreter:
+
+```
+check_pip_constraints: OK: Python 3.10, /usr/local/lib/python3.10/dist-packages: 180 packages, as listed in /pip_constraints/jp6/requirements-py310.txt
+```
+
+When they differ the image build stops, so nothing is published, and the check prints one line for each difference:
+
+```
+check_pip_constraints: FAILED: Python 3.10, /usr/local/lib/python3.10/dist-packages differs from /pip_constraints/jp6/requirements-py310.txt
+check_pip_constraints:   180 packages installed, 180 listed, 3 differences
+check_pip_constraints:   other version: pybase64: installed 1.5.4, listed 1.5.3
+check_pip_constraints:   installed but not listed: example-package==0.1.0
+check_pip_constraints:   listed but not installed: panorama==1.0
+```
+
+- `other version`: the step that installs the package ran under a line with another version. For Python 3.10 that is a line of `py310-before-vllm.constraints` that was not changed together with its line in `requirements-py310.txt`.
+- `installed but not listed`: a step installed a package that the list does not name, at its newest version. It is usually a new dependency of a package whose version was changed. Add the printed `name==version` to the list.
+- `listed but not installed`: no step installs the package any more, or its install failed. Delete the line, or look for the failure further up in the build log.
+
+**To change one version**, change the line in every list that holds the package: `requirements-py310.txt` and, when the steps before the vLLM layer install it, `py310-before-vllm.constraints`; `requirements-py311.txt` for the Python 3.11 interpreter. Leave the ten lines named above as they are: `requirements.txt` decides them. A version that `requirements.txt`, `model_conversion_requirements.txt` or a pip command of the Dockerfile names exactly has to change there as well. When the new version contradicts a requirement or another line, the pip step stops and names the packages. The check at the end of the build confirms that the image holds what the lists say. The lists have no baseline of their own; an edit of `Dockerfile.jp6` needs its two baselines (see `.kiro/steering/builds.md`).
+
+**To take the newest versions of everything**, make two builds, because only pip can say what the requirements resolve to on a given day:
+
+1. On a branch, delete every `name==version` line from the three lists, so that each holds only its comments, and build JP6. The pip steps install the newest versions that the requirements allow. The check stops the build, and its lines `installed but not listed:` name every installed package of both interpreters as `name==version`, sorted. If an earlier step of that build fails, the newest versions do not fit together, and that has to be solved first, as in any build without lists.
+2. Those lines are the new `requirements-py310.txt` and `requirements-py311.txt`. In `py310-before-vllm.constraints` keep the names, take each version from the new `requirements-py310.txt`, and leave the ten lines named above.
+3. Build again with the new lists. The check passes when the image holds what they say. If it reports a package at another version although its line is right, a step before the vLLM layer installs that package, and `py310-before-vllm.constraints` lacks its line.
+
+Verify the second build on a JP6 device before you roll it out, as for any change to what runs on a device.
+
+**What the lists do not hold:**
+
+- The MCP server's virtualenv, which has its own lock.
+- The Python packages that Ubuntu provides in `/usr/lib/python3/dist-packages`. pip finds four of them present (`six`, `distro`, `mako`, `markupsafe`) and does not install them.
+- The build tools that pip fetches to build `pycairo`, `psutil` and `Jetson.GPIO` from source. pip installs them into a temporary environment that a constraints file does not reach, and they are not in the image.
+- The content of a file: a wheel that an index replaces under the same version passes. The GPU `onnxruntime` wheel has a sha256 of its own (see 4.6).
+- System packages and base images.
+
+The lists describe the image as the Build Fleet builds it, with the vLLM layer and the GPU ONNX Runtime. A manual build with `VLLM_ENABLE=0`, an empty `VLLM_SPEC` or `ONNXRUNTIME_GPU=0` installs under the same lists, and the check of the interpreter that the switch changes is skipped with a line that says so. A build argument that asks for another version than a list holds, `VLLM_SPEC` for example, stops at pip with a conflict.
+
+**Dependabot.** `requirements-py310.txt` and `requirements-py311.txt` are named so that GitHub's dependency graph lists them. A Dependabot alert can therefore name any of their lines, also a package that no other file of the repository names. A Dependabot pull request against one of them is a notice, not a change to merge as it is: it does not change `py310-before-vllm.constraints`, and a version changes together with a build and a check on a device. `py310-before-vllm.constraints` has a name that the dependency graph does not read, on purpose. Every package it names is in `requirements-py310.txt` as well, and the ten versions that only it holds are not in the finished image, so its alerts would be doubles or would name versions that the JP6 image does not ship.
+
 ### Step 5: Set Up Accounts
 
 #### 5.1 UseCase Account (Required)
