@@ -298,6 +298,9 @@ every_step_ran() {
 @test "a compute stack lookup that fails is not taken for an absent stack" {
   deny_describe_stacks "$COMPUTE"
   ecr_repositories_exist dda-detector-export
+  # The name suffix lookup reads the same stack and stops on a failed read
+  # (name_suffix.bats); an explicit suffix keeps this test on the orphan check.
+  export DDA_NAME_SUFFIX=none
   orchestrate single-account --region eu-west-1
   [ "$status" -eq 0 ]
   [ "$(stub_call_count_matching aws '^(ecr|dynamodb) ')" = 0 ]

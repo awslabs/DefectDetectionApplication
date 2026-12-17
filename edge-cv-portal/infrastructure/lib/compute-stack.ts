@@ -35,6 +35,8 @@ import {
   dataPlaneGrant,
   detectorExportImage as resolveDetectorExportImage,
   groundedSamWorkerEnabled,
+  NAME_SUFFIX_CONTEXT_KEY,
+  nameSuffix,
   parseLayoutCheckFloor,
   parseMinVersionsFloor,
   portalRegistryEnforced,
@@ -1032,8 +1034,12 @@ export class ComputeStack extends cdk.Stack {
     // The dedicated station-provisioning role name is FIXED so its ARN is
     // computable here as a plain string. The role itself (created below) trusts
     // this Lambda role, so referencing it by string ARN — rather than the
-    // construct — avoids a circular dependency between the two roles.
-    const stationProvisioningRoleName = 'DDAStationProvisioningRole';
+    // construct — avoids a circular dependency between the two roles. IAM
+    // names are account-wide, so a portal in a second region of the account
+    // appends the `nameSuffix` context value (context-helpers.nameSuffix);
+    // without one the name is the one existing installs have.
+    const accountWideNameSuffix = nameSuffix(this.node.tryGetContext(NAME_SUFFIX_CONTEXT_KEY));
+    const stationProvisioningRoleName = `DDAStationProvisioningRole${accountWideNameSuffix}`;
     const stationProvisioningRoleArn =
       `arn:aws:iam::${cdk.Aws.ACCOUNT_ID}:role/${stationProvisioningRoleName}`;
 
@@ -4360,6 +4366,18 @@ aws events put-permission --event-bus-name default --action events:PutEvents --p
       description:
         'RF-DETR-Seg Seg_Switch (enableRfDetrSeg context): true unless an explicit false',
     });
+    // The suffix of the account-wide names (context-helpers.nameSuffix), only
+    // when there is one, so a portal without a suffix keeps its template.
+    // scripts/portal-name-suffix.sh reads it, so every later deploy in this
+    // region keeps the names; no output means no suffix. No exportName.
+    if (accountWideNameSuffix) {
+      new cdk.CfnOutput(this, 'NameSuffix', {
+        value: accountWideNameSuffix,
+        description:
+          'Suffix of the account-wide names (DDAStationProvisioningRole, dda-build-role, ' +
+          'dda-portal-frontend-<account>) in this region (nameSuffix context)',
+      });
+    }
 
     new cdk.CfnOutput(this, 'TrainingAlertTopicArn', {
       value: trainingAlertTopic.topicArn,

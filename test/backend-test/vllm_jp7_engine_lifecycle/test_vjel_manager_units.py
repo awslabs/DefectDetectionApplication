@@ -165,7 +165,8 @@ def test_hang_marker_reports_failed_once_and_the_reconciler_skips_it(staged, cap
     from vllm_runtime.reconciler import VllmReconciler
     requests = []
     reconciler = VllmReconciler(manager, port=1, backoff=(),
-                                request_fn=lambda url, **kw: requests.append(url))
+                                request_fn=lambda url, **kw: requests.append(url),
+                                lifecycle_grace=0)
     assert reconciler._candidates() == []
     reconciler._run()
     assert requests == []

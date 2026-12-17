@@ -110,7 +110,9 @@
       "Resource": [
         "arn:aws:iam::ACCOUNT_ID:role/EdgeCVPortal*",
         "arn:aws:iam::ACCOUNT_ID:role/DDAStationProvisioningRole",
-        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role"
+        "arn:aws:iam::ACCOUNT_ID:role/DDAStationProvisioningRole-*",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role-*"
       ]
     },
     {
@@ -120,7 +122,9 @@
       "Resource": [
         "arn:aws:iam::ACCOUNT_ID:role/EdgeCVPortal*",
         "arn:aws:iam::ACCOUNT_ID:role/DDAStationProvisioningRole",
-        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role"
+        "arn:aws:iam::ACCOUNT_ID:role/DDAStationProvisioningRole-*",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role-*"
       ],
       "Condition": {
         "StringEquals": {
@@ -141,7 +145,9 @@
       "Resource": [
         "arn:aws:iam::ACCOUNT_ID:role/EdgeCVPortal*",
         "arn:aws:iam::ACCOUNT_ID:role/DDAStationProvisioningRole",
-        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role"
+        "arn:aws:iam::ACCOUNT_ID:role/DDAStationProvisioningRole-*",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role-*"
       ],
       "Condition": {
         "ArnLike": {
@@ -183,13 +189,19 @@
         "iam:TagInstanceProfile",
         "iam:UntagInstanceProfile"
       ],
-      "Resource": "arn:aws:iam::ACCOUNT_ID:instance-profile/dda-build-role"
+      "Resource": [
+        "arn:aws:iam::ACCOUNT_ID:instance-profile/dda-build-role",
+        "arn:aws:iam::ACCOUNT_ID:instance-profile/dda-build-role-*"
+      ]
     },
     {
       "Sid": "PassBuildInstanceRole",
       "Effect": "Allow",
       "Action": "iam:PassRole",
-      "Resource": "arn:aws:iam::ACCOUNT_ID:role/dda-build-role"
+      "Resource": [
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role-*"
+      ]
     },
     {
       "Sid": "PassDdaRolesToServices",

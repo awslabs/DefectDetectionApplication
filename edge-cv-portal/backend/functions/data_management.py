@@ -19,7 +19,7 @@ from shared_utils import (
     create_response, get_user_from_event, log_audit_event,
     check_user_access, validate_required_fields, get_usecase,
     get_s3_client_for_bucket, assert_bucket_allowed, allowed_s3_buckets,
-    audit_bucket_allowed,
+    audit_bucket_allowed, regionalize_s3_client,
     BucketConfigError, bucket_config_error_response,
     # portal-authorization-and-iam-scoping (design I1, I5): the account
     # grammar of the data-account triple, the Attach_Step, the deployed
@@ -592,6 +592,8 @@ def get_upload_url(event: Dict) -> Dict:
         
         # S3 client for the bucket (the credential path follows the bucket)
         s3 = get_s3_client_for_bucket(usecase, bucket, 'data-upload-url')
+        # Browser PUTs need the regional endpoint (no CORS on S3's redirect)
+        s3 = regionalize_s3_client(s3, bucket)
         
         # Ensure bucket has CORS configured for browser uploads
         ensure_bucket_cors(s3, bucket)
@@ -676,6 +678,8 @@ def get_batch_upload_urls(event: Dict) -> Dict:
         
         # S3 client for the bucket (the credential path follows the bucket)
         s3 = get_s3_client_for_bucket(usecase, bucket, 'data-batch-upload-urls')
+        # Browser PUTs need the regional endpoint (no CORS on S3's redirect)
+        s3 = regionalize_s3_client(s3, bucket)
         
         # Ensure bucket has CORS configured for browser uploads
         ensure_bucket_cors(s3, bucket)

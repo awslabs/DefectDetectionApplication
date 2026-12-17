@@ -84,6 +84,15 @@ portal_harness_setup() {
   # Fleet NAT gateway helper; the stub aws answers its Build Fleet lookup with
   # no output (no BuildNatGatewayId output), so it resolves 'false'.
   cp "$PORTAL_REAL_DIR/scripts/portal-build-fleet-nat.sh" "$PORTAL_TREE/scripts/"
+  # deploy-portal.sh, deploy-infrastructure.sh, deploy-frontend.sh and
+  # deploy_portal_fixes.sh source the name suffix helper. The stub aws answers
+  # its lookup of EdgeCVPortalComputeStack with no NameSuffix output (a portal
+  # without a suffix), and its checks of the account-wide names find none, so
+  # it resolves no suffix. A file this checkout does not have is skipped.
+  if [ -f "$PORTAL_REAL_DIR/scripts/portal-name-suffix.sh" ]; then
+    cp "$PORTAL_REAL_DIR/scripts/portal-name-suffix.sh" "$PORTAL_TREE/scripts/"
+  fi
+  unset DDA_NAME_SUFFIX
 
   # The scripts run a plain (AdministratorAccess) cdk bootstrap only on an
   # explicit opt-in. These suites exercise that bootstrap path, so opt in.
@@ -288,7 +297,7 @@ portal_scrub_aws_env() {
         AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_CONTAINER_AUTHORIZATION_TOKEN \
         AWS_REGION AWS_DEFAULT_REGION \
         CDK_DEFAULT_REGION CDK_DEFAULT_ACCOUNT TRUSTED_USECASE_ACCOUNT_IDS \
-        PORTAL_TRUSTED_ACCOUNTS_COMPARED PORTAL_REGISTRY_ENFORCED BUILD_FLEET_NAT_GATEWAY DATA_BUCKET_ALLOWLIST \
+        PORTAL_TRUSTED_ACCOUNTS_COMPARED PORTAL_REGISTRY_ENFORCED BUILD_FLEET_NAT_GATEWAY DDA_NAME_SUFFIX DATA_BUCKET_ALLOWLIST \
         cloudFrontDomain CDK_STACKS PORTAL_DEPLOY_TOPOLOGY PORTAL_DEPLOY_NON_INTERACTIVE \
         PORTAL_DEPLOY_SSO PORTAL_ACCOUNT_ID EXTERNAL_ID DATA_BUCKET_NAMES \
         SSO_METADATA_URL SSO_PROVIDER_NAME COGNITO_DOMAIN_PREFIX \
@@ -368,6 +377,14 @@ head_bucket_fails() { export STUB_S3_HEAD_BUCKET_STDERR="$1"; }
 create_bucket_fails() { export STUB_S3_CREATE_BUCKET_STDERR="$1"; }
 ecr_repositories_exist() { export STUB_ECR_REPOSITORIES="$*"; }
 dynamodb_tables_exist() { export STUB_DYNAMODB_TABLES="$*"; }
+
+# The portal's account-wide names (scripts/portal-name-suffix.sh): none exists
+# unless named here; a name in iam_lookup_denied answers AccessDenied.
+iam_roles_exist() { export STUB_IAM_ROLES="$*"; }
+iam_instance_profiles_exist() { export STUB_IAM_INSTANCE_PROFILES="$*"; }
+iam_lookup_denied() { export STUB_IAM_DENIED="$*"; }
+frontend_buckets_exist() { export STUB_S3_FRONTEND_BUCKETS="$*"; }
+frontend_head_bucket_fails() { export STUB_S3_FRONTEND_HEAD_STDERR="$1"; }
 
 # Per-profile identity: `aws sts` / `aws configure get region` under AWS_PROFILE=<profile>
 set_profile_account() { export STUB_AWS_PROFILE_ACCOUNTS="${STUB_AWS_PROFILE_ACCOUNTS:+$STUB_AWS_PROFILE_ACCOUNTS }$1=$2"; }

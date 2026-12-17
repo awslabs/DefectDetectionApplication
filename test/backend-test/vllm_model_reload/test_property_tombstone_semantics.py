@@ -49,8 +49,8 @@ Operation semantics, mapped to the real seams:
   ``VllmRuntimeManager`` over the surviving tree plus a REAL
   ``VllmReconciler`` pass with an injected loopback ``request_fn`` (no
   sockets needed for the property core — the reconciler's real HTTP
-  path is task 4.7's integration tier) and an EMPTY injected backoff
-  (no real sleeps).
+  path is task 4.7's integration tier), an EMPTY injected backoff and
+  ``lifecycle_grace=0`` (no real sleeps).
 
 Honesty guard (design Testing Strategy): fake engine factory through
 the manager's public injectable ``engine_factory`` seam, temp
@@ -215,14 +215,16 @@ class _Backend:
 def _reconcile(backend: _Backend) -> List[Tuple[str, str]]:
     """One real ``VllmReconciler`` pass over the backend: injected
     loopback ``request_fn`` (no sockets), EMPTY injected backoff (single
-    attempt, no ``time.sleep``), the real daemon thread joined to
-    completion. Returns the recorded model-control requests."""
+    attempt) and ``lifecycle_grace=0`` (no wait for the model
+    components' lifecycle), so no ``time.sleep``; the real daemon thread
+    joined to completion. Returns the recorded model-control requests."""
     record: List[Tuple[str, str]] = []
     reconciler = VllmReconciler(
         backend.manager,
         port=UNUSED_PORT,
         backoff=(),
         request_fn=_loopback_request_fn(backend.manager, record),
+        lifecycle_grace=0,
     )
     thread = reconciler.start()
     thread.join(timeout=JOIN_BUDGET_SECONDS)

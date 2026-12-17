@@ -14,11 +14,10 @@
 """Fix-check: fresh-deploy single-load (task 4.5, design fix-check case 5)
 for vllm-model-reload-after-backend-restart.
 
-**Design claim under test (Decision 1, Requirement 3.1 interaction):** a
-Greengrass fresh deployment recreates the backend container AND restarts
-the model component, so the component Startup requests the load AND the
-reconciler sees the staged repository — two load drivers for the SAME
-model. The fix's claim: exactly ONE engine construction, by construction —
+**Design claim under test (Decision 1, Requirement 3.1 interaction):** two
+load requests for the SAME staged model that race, the component
+Startup's and the reconciler's, give exactly ONE engine construction, by
+construction —
 (a) every load arrives via the loopback HTTP endpoint, so both load
 coroutines land on the runtime server's single uvicorn event loop where
 the manager's load body runs WITHOUT an await point between entry
@@ -27,6 +26,19 @@ creation, ``parse_repository``, the LOADING transition, and the
 ``manager.load()`` is idempotent for LOADING/READY entries; (c) the
 reconciler additionally skips names that are LOADING/READY at snapshot or
 re-check time.
+
+**What this file does not cover.** The spec read a Greengrass deployment
+as these two racing load requests. A device runs more: when LocalServer
+restarts, Greengrass restarts the model component, and the component's
+Shutdown (unload, then remove the staged directory) runs before its
+Startup. With a reconciler that loaded at backend start, the order on a
+device was load, unload, load: the engine was built, unloaded and asked
+for again. The two tests here have no unload between their two loads, so
+they passed while a device did that. The device's order is run by
+``test_fixcheck_device_order_single_load.py``. The reconciler now waits
+``RECONCILE_LIFECYCLE_GRACE_SECONDS`` before its scan, so that the
+component's lifecycle goes first; the tests here construct it with
+``lifecycle_grace=0`` to stage the race itself.
 
 Both drivers here are REAL and executable:
 
@@ -177,6 +189,7 @@ class FreshDeployBackend:
             port=self.port,
             backoff=FAST_TEST_BACKOFF,
             request_fn=self.recording_post,
+            lifecycle_grace=0,
         )
 
     @property
@@ -257,7 +270,7 @@ def test_startup_post_racing_reconciler_post_single_engine_construction(tmp_path
     with FreshDeployBackend(tmp_path) as backend:
         # The reconciler sees the staged repo and re-drives the load
         # through its own loopback POST.
-        backend.reconciler.start()
+        reconciler_thread = backend.reconciler.start()
         assert _poll_until(lambda: len(backend.recording_post.load_posts) >= 1), (
             "harness precondition failed: the reconciler never dispatched "
             "a load POST for the staged model (recorded URLs: {})".format(
@@ -290,6 +303,11 @@ def test_startup_post_racing_reconciler_post_single_engine_construction(tmp_path
         assert not startup_thread.is_alive(), (
             "component-Startup-shaped POST did not complete after the gate "
             "opened"
+        )
+        reconciler_thread.join(STEP_BUDGET_SECONDS)
+        assert not reconciler_thread.is_alive(), (
+            "the reconciler pass did not finish within {}s after the gate "
+            "opened".format(STEP_BUDGET_SECONDS)
         )
 
         _assert_startup_response_ready(sink)

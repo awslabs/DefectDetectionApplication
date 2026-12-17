@@ -95,11 +95,14 @@
       "Resource": [
         "arn:aws:iam::ACCOUNT_ID:role/EdgeCVPortal*",
         "arn:aws:iam::ACCOUNT_ID:role/DDAStationProvisioningRole",
+        "arn:aws:iam::ACCOUNT_ID:role/DDAStationProvisioningRole-*",
         "arn:aws:iam::ACCOUNT_ID:role/dda-build-role",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role-*",
         "arn:aws:iam::ACCOUNT_ID:role/GreengrassV2TokenExchangeRole*",
         "arn:aws:iam::ACCOUNT_ID:policy/EdgeCVPortal*",
         "arn:aws:iam::ACCOUNT_ID:policy/GreengrassV2TokenExchangeRoleAccess*",
-        "arn:aws:iam::ACCOUNT_ID:instance-profile/dda-build-role"
+        "arn:aws:iam::ACCOUNT_ID:instance-profile/dda-build-role",
+        "arn:aws:iam::ACCOUNT_ID:instance-profile/dda-build-role-*"
       ]
     },
     {
@@ -110,6 +113,7 @@
         "arn:aws:iam::ACCOUNT_ID:role/EdgeCVPortal*",
         "arn:aws:iam::*:role/DDA*Role",
         "arn:aws:iam::ACCOUNT_ID:role/dda-build-role",
+        "arn:aws:iam::ACCOUNT_ID:role/dda-build-role-*",
         "arn:aws:iam::ACCOUNT_ID:role/GreengrassV2TokenExchangeRole*",
         "arn:aws:iam::ACCOUNT_ID:role/cdk-hnb659fds-cfn-exec-role-ACCOUNT_ID-*"
       ]

@@ -331,7 +331,7 @@ The script:
 3. Bootstraps CDK with the execution policies instead of `AdministratorAccess`.
 4. Creates the `DDAInstaller` role, trusting `--installer-principal`, and attaches the installer policy. An existing role keeps its trust policy.
 
-Re-running it is safe. `--dry-run` prints the calls that change anything instead of making them, and `--help` lists the other options. For a second region in the same account, pass `--name-suffix` (for example `--name-suffix -eu-west-1`) so that region gets its own policies, then attach the second installer policy to the same installer role.
+Re-running it is safe. `--dry-run` prints the calls that change anything instead of making them, and `--help` lists the other options. For a second region in the same account, pass `--name-suffix` (for example `--name-suffix -eu-west-1`) so that region gets its own policies, then attach the second installer policy to the same installer role. That run also updates the account's one `dda-portal-permissions-boundary`, which must allow the second region's role names ([A second region in the same account](#a-second-region-in-the-same-account)); the first region's policies need no change.
 
 For the Marketplace subscription (the UseCase Account, or the Portal Account in single-account), attach the AWS managed policy `AWSMarketplaceManageSubscriptions` to the installer role, subscribe, then detach it.
 
@@ -350,9 +350,9 @@ Every `cdk deploy` goes through the CDK roles. The table lists the calls each st
 | Step | Account | Calls made with the installer role |
 |------|---------|------------------------------------|
 | [1.1](#11-configure-cloudwatch-logs-for-api-gateway) API Gateway logging role | Portal | `iam:CreateRole` and `iam:GetRole` on `APIGatewayCloudWatchLogsRole`, `iam:AttachRolePolicy` (only `AmazonAPIGatewayPushToCloudWatchLogs`), `iam:PassRole` to API Gateway; `apigateway:GET` and `apigateway:PATCH` on the account settings |
-| [1.2](#12-deploy-the-portal-with-one-command) preflight checks | Portal | `ssm:GetParameter` on `/cdk-bootstrap/hnb659fds/version`, `/dda-portal/trusted-usecase-account-ids` and `/dda-portal/detector-export-image`; `ssm:PutParameter` on the trusted list; `cloudformation:DescribeStacks` and `cloudformation:GetTemplate` on the `EdgeCVPortal*` stacks and `CDKToolkit`; `s3:ListBucket` and `s3:CreateBucket` on `dda-component-<region>-<account>`; `ecr:DescribeRepositories` and `dynamodb:DescribeTable` on the three retained resources |
+| [1.2](#12-deploy-the-portal-with-one-command) preflight checks | Portal | `ssm:GetParameter` on `/cdk-bootstrap/hnb659fds/version`, `/dda-portal/trusted-usecase-account-ids` and `/dda-portal/detector-export-image`; `ssm:PutParameter` on the trusted list; `cloudformation:DescribeStacks` and `cloudformation:GetTemplate` on the `EdgeCVPortal*` stacks and `CDKToolkit`; `s3:ListBucket` and `s3:CreateBucket` on `dda-component-<region>-<account>`; `ecr:DescribeRepositories` and `dynamodb:DescribeTable` on the three retained resources; on a first deploy in the region, `iam:GetRole` on `DDAStationProvisioningRole` and `dda-build-role`, `iam:GetInstanceProfile` on `dda-build-role` and `s3:ListBucket` on `dda-portal-frontend-<account>` (whether another region of the account already uses these names, see [A second region in the same account](#a-second-region-in-the-same-account)) |
 | 1.2 `account-role` step | Portal | `iam:GetRole` on `DDASageMakerExecutionRole` and `iam:GetPolicy` on its boundary; `iam:CreateRole` and `iam:PutRolePolicy` on `DDASageMakerExecutionRole` only while it carries the `dda-sagemaker-execution-boundary` permissions boundary (after a region change, an administrator updates its trust policy); `iam:CreatePolicy` and `iam:GetPolicy` on `DDAPortalComponentAccessPolicy`; for `Greengrass_ServiceRole`: `iam:CreateRole`, `iam:GetRole`, `iam:AttachRolePolicy` (only `AWSGreengrassResourceAccessRolePolicy`) and `iam:PassRole` to Greengrass; `greengrass:GetServiceRoleForAccount` and `greengrass:AssociateServiceRoleToAccount` |
-| 1.2 `auth`, `infrastructure` and `frontend` steps, [Step 2](#step-2-redeploy-the-frontend-optional) | Portal | `sts:AssumeRole` on the CDK deploy and publishing roles; `cloudformation:DescribeStackResources` on the `EdgeCVPortal*` stacks (the CDK CLI reads the failed resources when a deploy fails); `lambda:ListFunctions` (reads the deployed `PORTAL_REGISTRY_ENFORCED` value); `cloudformation:DescribeStacks` on `EdgeCVPortalBuildFleetStack` (reads whether the Build Fleet NAT gateway is on); `apigateway:GET` on the API's authorizers; `s3:ListBucket`, `s3:PutObject` and `s3:DeleteObject` on `dda-portal-frontend-<account>`; `cloudfront:CreateInvalidation` |
+| 1.2 `auth`, `infrastructure` and `frontend` steps, [Step 2](#step-2-redeploy-the-frontend-optional) | Portal | `sts:AssumeRole` on the CDK deploy and publishing roles; `cloudformation:DescribeStackResources` on the `EdgeCVPortal*` stacks (the CDK CLI reads the failed resources when a deploy fails); `lambda:ListFunctions` (reads the deployed `PORTAL_REGISTRY_ENFORCED` value); `cloudformation:DescribeStacks` on `EdgeCVPortalBuildFleetStack` (reads whether the Build Fleet NAT gateway is on); `apigateway:GET` on the API's authorizers; `s3:ListBucket`, `s3:PutObject` and `s3:DeleteObject` on `dda-portal-frontend-<account>` (`dda-portal-frontend-<account><suffix>` in a second region); `cloudfront:CreateInvalidation` |
 | [3.2](#32-create-portal-admin-user) first PortalAdmin | Portal | `cognito-idp:AdminCreateUser`, `cognito-idp:AdminSetUserPassword` and `cognito-idp:AdminGetUser` on the user pool; `dynamodb:PutItem` and `dynamodb:GetItem` on `dda-portal-user-roles`. `backfill_portal_registry.py` also uses `cognito-idp:ListUsers` |
 | [4.1](#41-one-time-setup) build alerts (optional) | Portal | `sns:Subscribe` on `dda-portal-build-alerts` |
 | [5.1](#51-usecase-account-required) `deploy-portal.sh usecase` | UseCase | `sts:AssumeRole` on the CDK deploy and file-publishing roles; `ssm:GetParameter` on the bootstrap version; the `Greengrass_ServiceRole` calls listed above |
@@ -366,7 +366,7 @@ Every `cdk deploy` goes through the CDK roles. The table lists the calls each st
 
 CloudFormation can create, change and delete only the resource types the DDA stacks use, and only under DDA's names where a resource has one:
 
-- **IAM:** roles named `EdgeCVPortal*` (the names CloudFormation generates for the portal stacks) and each stack's fixed-name roles (`DDAStationProvisioningRole` and `dda-build-role` in the Portal Account, the six `DDA*` roles of the UseCase stack, the two of the Data stack); managed policies named `EdgeCVPortal*` or `DDAPortalComponentAccessPolicy`; the `dda-build-role` instance profile. In the Portal Account it can put a permissions boundary on the portal's roles, and only `dda-portal-permissions-boundary`. It attaches only `AWSLambdaBasicExecutionRole`, `AmazonSSMManagedInstanceCore`, `AmazonEventBridgeFullAccess` and its own `EdgeCVPortal*` policies, passes roles only to the services that use them, and creates only the ECS and API Gateway service-linked roles (on a new account, the first deploy creates them).
+- **IAM:** roles named `EdgeCVPortal*` (the names CloudFormation generates for the portal stacks) and each stack's fixed-name roles (`DDAStationProvisioningRole` and `dda-build-role` in the Portal Account, also with a `-<suffix>` for a second region of the account, the six `DDA*` roles of the UseCase stack, the two of the Data stack); managed policies named `EdgeCVPortal*` or `DDAPortalComponentAccessPolicy`; the `dda-build-role` instance profile, also with a `-<suffix>`. In the Portal Account it can put a permissions boundary on the portal's roles, and only `dda-portal-permissions-boundary`. It attaches only `AWSLambdaBasicExecutionRole`, `AmazonSSMManagedInstanceCore`, `AmazonEventBridgeFullAccess` and its own `EdgeCVPortal*` policies, passes roles only to the services that use them, and creates only the ECS and API Gateway service-linked roles (on a new account, the first deploy creates them).
 - **Read-only checks:** the `/cdk-bootstrap/hnb659fds/version` parameter, which CloudFormation resolves with this role, and the checks CloudFormation runs before a deployment (IAM account summary, Lambda account settings, service quotas, the CDK staging bucket's configuration).
 - **Named resources:** `dda-portal-*` tables, queues, topics, Firehose streams, schedules and `/dda-portal/*` parameters; `dda-portal-*` and `EdgeCVPortal*` alarms; `dda-portal-*` and `edgecv-portal-telemetry-*` buckets; `EdgeCVPortal*` and `dda-*` Lambda functions; `dda-*` ECR repositories, ECS clusters, CodeBuild projects and state machines; `dda_*` IoT rules; `dda-*` and `EdgeCVPortal*` EventBridge rules; `/dda/*`, `/dda-portal/*` and `/aws/kinesisfirehose/dda-portal-*` log groups; `EdgeCVPortal*` nested stacks.
 - **Without a DDA name to scope by** (limited to the deploy region where the service is regional): API Gateway APIs, the Cognito user pool, the CloudFront distribution, KMS keys, Lambda layers and event source mappings, ECS task definitions, CloudWatch Logs deliveries and resource policies, and the VPC networking.
@@ -439,6 +439,27 @@ Useful options (`./deploy-portal.sh --help` lists them all):
   ```bash
   ./deploy-portal.sh single-account --non-interactive
   ```
+- `--name-suffix <suffix>` — the suffix of the portal's account-wide names in this region, for example `-eu-west-1`, or `none` (env: `DDA_NAME_SUFFIX`). You rarely need it: see the next paragraph
+
+##### A second region in the same account
+
+A portal can run in several regions of one account, one portal per region. Four of the portal's resource names are account-wide, not regional: the IAM roles `DDAStationProvisioningRole` and `dda-build-role`, the `dda-build-role` instance profile and the frontend bucket `dda-portal-frontend-<account>` (bucket names are global). A second region cannot create them again, so its portal adds a suffix to all four, for example `DDAStationProvisioningRole-eu-west-1` and `dda-portal-frontend-<account>-eu-west-1`. Every other portal resource is regional and keeps its name.
+
+You do not have to choose the suffix. On a first deploy in a region, `deploy-portal.sh` (and `deploy-infrastructure.sh` run on its own) checks the four names before it changes anything: when one of them already exists in the account, the region's portal uses `-<region>`; when all four are free, it uses no suffix, so the first region keeps the names an existing install has. Every later deploy in that region keeps the suffix it deployed with: `EdgeCVPortalComputeStack` records it in its `NameSuffix` output, and no output means no suffix. The deploy prints the decision (`Name suffix: ...`), and the Deployment Summary shows it.
+
+```bash
+cd edge-cv-portal
+./deploy-portal.sh single-account --region us-east-1   # first region: no suffix
+./deploy-portal.sh single-account --region eu-west-1   # second region: -eu-west-1
+```
+
+- `--name-suffix <suffix>` (or `DDA_NAME_SUFFIX`) chooses the suffix of a first deploy: a hyphen, then lowercase letters and digits joined by single hyphens, at most 31 characters. `none` asks for no suffix. The deploy refuses a value that differs from the suffix of the portal already deployed in that region, because CloudFormation would replace the four resources and a running build server would lose its instance profile.
+- When it cannot read the stack or check a name (credentials, permissions), the deploy stops before any change and asks you to set `DDA_NAME_SUFFIX`.
+- With least-privilege installation, an administrator first runs `iam/setup-account.sh portal --name-suffix -<region> --region <region>` for the second region (see [IAM Permissions for Installation](#iam-permissions-for-installation)); this release's policy files allow the suffixed names.
+- The API Gateway logging setting of [1.1](#11-configure-cloudwatch-logs-for-api-gateway) is per region: in the new region, run only its step 3 (`aws apigateway update-account ... --region <region>`), because the role already exists.
+- A `cdk deploy` or `cdk diff` you run by hand in a region whose portal has a suffix must pass `-c nameSuffix=<suffix>`; without it CloudFormation tries to go back to the account-wide names and the update fails with "already exists".
+- The UseCase and Data stacks (`deploy-portal.sh usecase` and `data`) keep their fixed role names, one set per account.
+- `deploy-account-role.sh single-account` reuses the account's `DDASageMakerExecutionRole`, `DDAPortalComponentAccessPolicy` and `Greengrass_ServiceRole`, and associates the Greengrass service role in the new region. Run by an administrator, it also points the `DDASageMakerExecutionRole` trust policy at the new region's SageMaker Ground Truth account (the installer role cannot change it and reports that).
 
 **Manual path (advanced).** The four scripts above remain runnable on their own, in the same order, from `edge-cv-portal/` (`deploy-auth.sh` from `edge-cv-portal/infrastructure/`). Use them to repeat a single step, e.g. `./deploy-frontend.sh` after a frontend change. When you skip the orchestrator on an account/region that is not bootstrapped yet, have an administrator run `iam/setup-account.sh` first (see [IAM Permissions for Installation](#iam-permissions-for-installation)), or, for `AdministratorAccess` on the execution role, bootstrap it from `edge-cv-portal/`: `cdk bootstrap aws://<ACCOUNT_ID>/<REGION>`. There is no `cdk.json` in that directory, so the CLI bootstraps that environment without synthesizing the portal app; run from `infrastructure/`, it would synthesize the app first, which fails until `npm ci` has run there and the trusted UseCase account list is set. On an account that has never published a Greengrass component, also create the component artifact bucket first (see [Component artifact bucket](#component-artifact-bucket)): `deploy-infrastructure.sh` does not create it. `deploy-auth.sh` and `deploy-infrastructure.sh` synthesize the whole portal app, so set the list before you run them: the SSM parameter `/dda-portal/trusted-usecase-account-ids` (a first `./deploy-portal.sh single-account` creates it; or `aws ssm put-parameter --name /dda-portal/trusted-usecase-account-ids --type String --value <ACCOUNT_ID> --region <REGION>`), `TRUSTED_USECASE_ACCOUNT_IDS` (that run only), or the CDK context value `trustedUseCaseAccountIds`; without one they stop with `ComputeStack requires a non-empty trustedUseCaseAccountIds list`. `deploy-frontend.sh` resolves the list the same way as `deploy-portal.sh` and, when none is configured, uses the list the deployed portal stacks grant. `deploy-infrastructure.sh` has no such fallback: it deploys the list the CDK app reads (the CDK context value, `TRUSTED_USECASE_ACCOUNT_IDS`, then the SSM parameter) and prints it first, with the same `⚠️` lines for each account the deploy removes or adds. `deploy-infrastructure.sh` handles the npm install and `cdk deploy` for you. Run on their own, the scripts use `AWS_REGION` (or `AWS_DEFAULT_REGION`) when set, otherwise the CLI's default region; `deploy-auth.sh` also takes `--region`.
 
@@ -684,6 +705,68 @@ docker run --rm --entrypoint cat <image> /opt/dda/llama.cpp/BUILD_INFO
 ```
 
 To change the engine version, change that one manifest row, then run the on-hardware validation on a build of it before you roll it out. Portal builds always include the engine. For a manual image build without it, pass `--build-arg LLAMACPP_ENABLE=0`.
+
+#### 4.8 Pinned Python packages in the JetPack 6 image
+
+The JP6 image (`aws.edgeml.dda.LocalServer.arm64JP6`) is built with a fixed version of every Python package that pip installs, for both of its interpreters: Python 3.10, which runs the backend, and Python 3.11, which runs the Triton Python-backend stub. `requirements.txt` and the Dockerfile say which packages are wanted. Three lists in `src/backend/pip_constraints/jp6/` say at which version each of them, and each of their dependencies, is installed, with one `name==version` line per package. Without the lists a build installs the newest release of every package that no file names with a version, so two builds of one commit can hold different packages. The other LocalServer images have no lists yet.
+
+| List | Interpreter | What it holds | Used by |
+|------|-------------|---------------|---------|
+| `requirements-py310.txt` | Python 3.10 | what the finished image holds | every Python 3.10 pip step from the vLLM layer on, and the check |
+| `requirements-py311.txt` | Python 3.11 | what the finished image holds | every Python 3.11 pip step, and the check |
+| `py310-before-vllm.constraints` | Python 3.10 | what the pip steps before the vLLM layer install | those steps |
+
+The third list exists because one constraints file cannot hold two versions of a package. `requirements.txt`, which every image shares, pins `fastapi`, `httpx`, `jsonschema`, `numpy` and `pydantic` at versions that the JP6 image's vLLM layer then replaces, together with four of their dependencies (`starlette`, `h11`, `httpcore`, `pydantic-core`), and a later step replaces `setuptools`. `py310-before-vllm.constraints` holds these ten at the version that the steps before the vLLM layer install, and every other package of those steps at the version of `requirements-py310.txt`.
+
+**How pip gets a list.** Each pip command of `src/backend/Dockerfile.jp6` names its list with the environment variable `PIP_CONSTRAINT` in front of the command:
+
+```dockerfile
+RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir -r ./requirements.txt
+```
+
+A constraints file installs nothing. It limits the version of whatever a step installs, and pip stops with a conflict when a requirement contradicts it. The variable also reaches `get-pip.py` and the pip calls inside `install_onnxruntime_gpu.sh` and `install_edgemlsdk.sh`, so pip itself, `setuptools`, `wheel` and `packaging` are pinned too, and the scripts carry no option. The MCP server's virtualenv (`/opt/dda/mcp-venv`) installs from its own lock, `src/backend/mcp_edge/requirements.lock.txt`, which holds other versions of some of the same packages. Its pip command therefore names no list, and the variable is set on each command and not with `ENV`. `test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py` fails when a pip command of the Dockerfile names no list or the wrong one.
+
+**The check.** After the last pip step the image build runs `src/backend/check_pip_constraints.py` once for each interpreter. It compares the packages in the directory into which pip installs (`/usr/local/lib/python3.10/dist-packages`, `/usr/local/lib/python3.11/dist-packages`) with `requirements-py310.txt` and `requirements-py311.txt`. When they agree it prints one line for each interpreter:
+
+```
+check_pip_constraints: OK: Python 3.10, /usr/local/lib/python3.10/dist-packages: 180 packages, as listed in /pip_constraints/jp6/requirements-py310.txt
+```
+
+When they differ the image build stops, so nothing is published, and the check prints one line for each difference:
+
+```
+check_pip_constraints: FAILED: Python 3.10, /usr/local/lib/python3.10/dist-packages differs from /pip_constraints/jp6/requirements-py310.txt
+check_pip_constraints:   180 packages installed, 180 listed, 3 differences
+check_pip_constraints:   other version: pybase64: installed 1.5.4, listed 1.5.3
+check_pip_constraints:   installed but not listed: example-package==0.1.0
+check_pip_constraints:   listed but not installed: panorama==1.0
+```
+
+- `other version`: the step that installs the package ran under a line with another version. For Python 3.10 that is a line of `py310-before-vllm.constraints` that was not changed together with its line in `requirements-py310.txt`.
+- `installed but not listed`: a step installed a package that the list does not name, at its newest version. It is usually a new dependency of a package whose version was changed. Add the printed `name==version` to the list.
+- `listed but not installed`: no step installs the package any more, or its install failed. Delete the line, or look for the failure further up in the build log.
+
+**To change one version**, change the line in every list that holds the package: `requirements-py310.txt` and, when the steps before the vLLM layer install it, `py310-before-vllm.constraints`; `requirements-py311.txt` for the Python 3.11 interpreter. Leave the ten lines named above as they are: `requirements.txt` decides them. A version that `requirements.txt`, `model_conversion_requirements.txt` or a pip command of the Dockerfile names exactly has to change there as well. When the new version contradicts a requirement or another line, the pip step stops and names the packages. The check at the end of the build confirms that the image holds what the lists say. The lists have no baseline of their own; an edit of `Dockerfile.jp6` needs its two baselines (see `.kiro/steering/builds.md`).
+
+**To take the newest versions of everything**, make two builds, because only pip can say what the requirements resolve to on a given day:
+
+1. On a branch, delete every `name==version` line from the three lists, so that each holds only its comments, and build JP6. The pip steps install the newest versions that the requirements allow. The check stops the build, and its lines `installed but not listed:` name every installed package of both interpreters as `name==version`, sorted. If an earlier step of that build fails, the newest versions do not fit together, and that has to be solved first, as in any build without lists.
+2. Those lines are the new `requirements-py310.txt` and `requirements-py311.txt`. In `py310-before-vllm.constraints` keep the names, take each version from the new `requirements-py310.txt`, and leave the ten lines named above.
+3. Build again with the new lists. The check passes when the image holds what they say. If it reports a package at another version although its line is right, a step before the vLLM layer installs that package, and `py310-before-vllm.constraints` lacks its line.
+
+Verify the second build on a JP6 device before you roll it out, as for any change to what runs on a device.
+
+**What the lists do not hold:**
+
+- The MCP server's virtualenv, which has its own lock.
+- The Python packages that Ubuntu provides in `/usr/lib/python3/dist-packages`. pip finds four of them present (`six`, `distro`, `mako`, `markupsafe`) and does not install them.
+- The build tools that pip fetches to build `pycairo`, `psutil` and `Jetson.GPIO` from source. pip installs them into a temporary environment that a constraints file does not reach, and they are not in the image.
+- The content of a file: a wheel that an index replaces under the same version passes. The GPU `onnxruntime` wheel has a sha256 of its own (see 4.6).
+- System packages and base images.
+
+The lists describe the image as the Build Fleet builds it, with the vLLM layer and the GPU ONNX Runtime. A manual build with `VLLM_ENABLE=0`, an empty `VLLM_SPEC` or `ONNXRUNTIME_GPU=0` installs under the same lists, and the check of the interpreter that the switch changes is skipped with a line that says so. A build argument that asks for another version than a list holds, `VLLM_SPEC` for example, stops at pip with a conflict.
+
+**Dependabot.** `requirements-py310.txt` and `requirements-py311.txt` are named so that GitHub's dependency graph lists them. A Dependabot alert can therefore name any of their lines, also a package that no other file of the repository names. A Dependabot pull request against one of them is a notice, not a change to merge as it is: it does not change `py310-before-vllm.constraints`, and a version changes together with a build and a check on a device. `py310-before-vllm.constraints` has a name that the dependency graph does not read, on purpose. Every package it names is in `requirements-py310.txt` as well, and the ten versions that only it holds are not in the finished image, so its alerts would be doubles or would name versions that the JP6 image does not ship.
 
 ### Step 5: Set Up Accounts
 
@@ -1332,7 +1415,7 @@ node.
 
 **Hardware requirement**: vLLM runs on **JetPack 6 and JetPack 7 devices**
 (`arm64_jp6`, e.g. AGX Orin; `arm64_jp7`, e.g. Jetson Thor). The JP6
-LocalServer image installs `vllm==0.10.2+cu126` from the Jetson AI Lab index
+LocalServer image installs `vllm==0.9.3+cu126` from the Jetson AI Lab index
 **by default**; the JP7 image builds vLLM **`v0.11.2` from source by
 default** (`install_vllm_gpu.sh`, Thor `sm_110`, against
 `torch==2.9.0+cu130`) since no prebuilt Thor/cu130 wheel exists — see
@@ -1421,6 +1504,46 @@ serving alongside the LLM. For a realistic workload on a 64 GB Orin, use
 `max_model_len=8192`. If loading fails with CUDA OOM, lower
 `gpu_memory_utilization` and/or `max_model_len`. Full triage tables per stage:
 [test/on-hardware/jp6_vllm_validation.md](test/on-hardware/jp6_vllm_validation.md).
+
+### LLMs and LocalServer restarts
+
+Greengrass restarts every model component whenever the LocalServer component
+restarts or is updated. An LLM is loaded once in that case: the backend waits
+30 seconds after its start before it reloads staged LLMs, so that the LLM's own
+component stops and starts it first. The mechanism is described in
+[docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
+
+**Not fixed on JetPack 6.** When the LLM's own model component is restarted or
+updated while LocalServer keeps running, the LLM ends `FAILED` with a reason
+that starts with `preflight-refused:`, on a device that cannot hold the model
+twice. Its component still reads RUNNING and the deployment COMPLETED;
+`GET /text-generation/models` and the device's **Deployed models** page show
+the state. On JetPack 6 the engine runs inside the backend process, which does
+not give the engine's memory back when the model is unloaded. On JetPack 7 the
+engine runs in a process of its own that exits at the unload. The same `FAILED`
+state follows when LocalServer restarts on a build without the 30-second wait,
+or is updated to one.
+
+- **Tell the builds apart.** A backend with the wait logs this line when it
+  starts (`docker logs <backend-container-name> 2>&1 | grep "vLLM reconciler"`):
+  `vLLM reconciler: waiting 30 seconds for the model components' Shutdown and Startup before the staged-model scan`.
+- **Workaround for a build without the wait.** Remove the LLM's component from
+  the deployment, update or restart LocalServer, then add the component back
+  ([Add Models or Workflows Later](#add-models-or-workflows-later)).
+- **Recovery.** Restart the backend container:
+
+  ```bash
+  docker ps | grep backend
+  docker restart <backend-container-name>
+  ```
+
+  The LLM then loads by itself. On a build with the wait, that load starts
+  30 seconds after the backend starts. Restarting the LLM's component or
+  requesting the load again does not help, because both are refused until the
+  backend process is replaced. The container restart interrupts running
+  workflows and also unloads the vision models. Check on the **Deployed
+  models** page that every model returns to READY, and restart the model
+  component of one that does not, or reboot the device.
 
 ## Remote Device Access (SSH)
 

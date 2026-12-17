@@ -392,15 +392,32 @@ def test_staging_propagates_engine_args_verbatim(tmp_path, monkeypatch):
 # 2. Reconciler — untouched module, pinned source (3.7)
 # ---------------------------------------------------------------------------
 
-#: sha256 of ``src/backend/vllm_runtime/reconciler.py`` recorded on the
-#: UNFIXED tree (task 2). This spec is FORBIDDEN from touching the module
+#: sha256 of ``src/backend/vllm_runtime/reconciler.py``, first recorded on
+#: the UNFIXED tree (task 2). This spec is FORBIDDEN from touching the module
 #: (design "Explicitly NOT changed"; the reconciler race is
 #: `vllm-model-reload-after-backend-restart`'s territory), so the hash must
 #: be identical after the fix. If a future spec deliberately changes the
 #: reconciler, the new hash is recorded HERE with the reason — the pin is
 #: never deleted or weakened.
+#:
+#: RE-RECORDED 2026-12-14, from
+#: ``2bb6f6d37609e6f7623c25107eacead067af8bf617fec6dbb1f4343e7d1c9f32`` (the
+#: task 2 value), by the fix of the vLLM double load at a LocalServer
+#: restart. Reason: at such a restart Greengrass restarts the model
+#: component too, so the reconciler's load at backend start was unloaded by
+#: the component's Shutdown and asked for again by its Startup, and on
+#: JetPack 6 that second load was refused by the memory preflight. The
+#: reconciler now waits ``RECONCILE_LIFECYCLE_GRACE_SECONDS`` (30 s) before
+#: it takes its list of staged models, so that the component's lifecycle
+#: goes first and the model is loaded once. What changed in the module: that
+#: constant, the ``lifecycle_grace`` constructor parameter, the wait and its
+#: log line at the start of ``_run``, and docstrings. What did not: one list
+#: per backend start, the sorted sequential loads through the loopback
+#: endpoint, the re-check before each request, the ``(30, 120, 480)``
+#: backoff, the KV-OOM recovery, the containment and the no-op line (the
+#: test below this one still pins the backoff, that line and the wiring).
 RECONCILER_SOURCE_SHA256 = (
-    "2bb6f6d37609e6f7623c25107eacead067af8bf617fec6dbb1f4343e7d1c9f32")
+    "21ef4e7ddb2338c73c27a77b4a70c4e0acf2e985ebc20e427cfc348ec8e4228e")
 
 #: The reconciler's no-op line, verbatim from the clean-system 1.0.61
 #: evidence (bugfix.md: the line that ruled the reconciler race OUT as this

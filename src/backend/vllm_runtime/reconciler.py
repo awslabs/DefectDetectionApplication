@@ -23,9 +23,11 @@ start_vllm_runtime()`` on every start), so any backend restart silently
 orphaned every staged model — component RUNNING, feature-config
 "LOADING" forever, generate 409 forever (jetson-thor1, 2026-08-16).
 The reconciler closes that gap: one daemon thread per backend start
-takes ONE snapshot of the staged, desired models and re-drives each
-load SEQUENTIALLY through the loopback model-control endpoint, with
-bounded retries and per-model failure isolation.
+waits ``RECONCILE_LIFECYCLE_GRACE_SECONDS`` so that the model
+components' own Shutdown and Startup go first, then takes ONE snapshot
+of the staged, desired models and re-drives each load SEQUENTIALLY
+through the loopback model-control endpoint, with bounded retries and
+per-model failure isolation.
 
 Package convention: nothing from ``vllm`` is imported here, and merely
 importing this module has no side effects (no thread starts, no
@@ -48,10 +50,50 @@ logger = logging.getLogger(__name__)
 #: incident showed engine-killing churn 45-100 s after a backend spawn,
 #: so the schedule gives a fast second attempt, then waits out
 #: deployment/abort churn windows. 4 attempts total (initial + one per
-#: backoff entry), ~10.5 min worst case, then the model is LEFT in
-#: FAILED with its retained reason — bounded retries, never a retry
-#: storm (Requirement 3.2).
+#: backoff entry), ~10.5 min of backoff worst case (about 11 min from
+#: the start of the pass, with the lifecycle wait below), then the
+#: model is LEFT in FAILED with its retained reason — bounded retries,
+#: never a retry storm (Requirement 3.2).
 RECONCILE_RETRY_BACKOFF_SECONDS = (30, 120, 480)
+
+#: How long the pass waits before it takes its list of staged models,
+#: so that the model components' lifecycle goes first.
+#:
+#: Every model component depends on the LocalServer component, so
+#: Greengrass restarts every model component whenever LocalServer
+#: restarts or is updated: first the component's Shutdown
+#: (``vllm_model_prep.py --cleanup``: unload, then remove the staged
+#: directory), then its Startup (stage, then load). A pass that loaded
+#: the staged model at once had that engine unloaded by the Shutdown,
+#: and the Startup then asked for a second load. On JetPack 6 the engine
+#: lives in the backend process and has not given its memory back by
+#: then, so the device memory preflight refused the second load and the
+#: model ended FAILED, with its component RUNNING and nothing to retry.
+#: On JetPack 7 the model ended READY after two engine constructions.
+#: With the wait, the Shutdown's unload meets a runtime with no engine,
+#: the script removes the staged directory, and the Startup's load is
+#: the only one.
+#:
+#: The length comes from the Shutdown's connect schedule
+#: (``dda_triton.model_autostart_utils.wait_for_server``, retries=5,
+#: delay=3): it tries the runtime's port 0, 3, 9, 21 and 45 s after it
+#: began. A Shutdown that began before the runtime listened therefore
+#: delivers its unload at most 24 s after the listen, the largest gap
+#: between two tries. 30 s is that plus 6 s for scheduling delay and the
+#: request itself. A Shutdown that began more than 45 s before the
+#: listen has given up and removed the staged directory, so nothing of
+#: it is left to wait for.
+#:
+#: Limits. This is a time window, not a handshake: an unload that
+#: arrives after the wait brings the second load back, as before the
+#: wait existed. The wait is also paid where no component restarts (a
+#: backend crash, ``docker restart``, the runtime's self-restart): the
+#: staged model then reports "loading" for 30 s before its load starts.
+#: A workflow's LLM node waits ``LLM_LOADING_BUDGET_SEC`` (240 s) for a
+#: model that is loading, so the wait plus the engine construction has
+#: to stay under that. See docs/multi-runtime-inference.md, section
+#: 23.4.
+RECONCILE_LIFECYCLE_GRACE_SECONDS = 30
 
 #: An engine load can pull/initialize a large model; mirrors
 #: ``vllm_model_prep.LOAD_REQUEST_TIMEOUT_SECONDS`` (the component
@@ -108,6 +150,14 @@ class VllmReconciler:
     model's failure never stops the scan (Requirement 3.2), and the
     entire thread body is exception-contained — a reconciler crash is
     logged and never touches the backend or the runtime server.
+
+    The pass first waits ``lifecycle_grace`` seconds
+    (:data:`RECONCILE_LIFECYCLE_GRACE_SECONDS`) and only then takes its
+    list of staged models, so that at a LocalServer restart the model
+    component's Shutdown and Startup go first and the model is loaded
+    once. Only the reconciler's own thread waits: the runtime server
+    answers the component's unload and load meanwhile. ``0`` skips the
+    wait (tests).
     """
 
     def __init__(
@@ -116,11 +166,13 @@ class VllmReconciler:
         port=VLLM_RUNTIME_PORT,
         backoff=RECONCILE_RETRY_BACKOFF_SECONDS,
         request_fn=None,  # injectable for tests
+        lifecycle_grace=RECONCILE_LIFECYCLE_GRACE_SECONDS,
     ):
         self._manager = manager
         self._port = int(port)
         self._backoff = tuple(backoff)
         self._request_fn = request_fn if request_fn is not None else requests.post
+        self._lifecycle_grace = lifecycle_grace
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -138,6 +190,13 @@ class VllmReconciler:
 
     def _run(self):
         try:
+            if self._lifecycle_grace > 0:
+                logger.info(
+                    "vLLM reconciler: waiting %s seconds for the model "
+                    "components' Shutdown and Startup before the "
+                    "staged-model scan", self._lifecycle_grace,
+                )
+                time.sleep(self._lifecycle_grace)
             candidates = self._candidates()
             if not candidates:
                 logger.info(
@@ -168,13 +227,15 @@ class VllmReconciler:
     # --- reconciliation core -------------------------------------------------
 
     def _candidates(self):
-        """ONE snapshot of the reload candidates at startup:
+        """ONE snapshot of the reload candidates, taken once the
+        lifecycle wait of :meth:`_run` is over:
         ``manager.list_models()`` entries in STAGED state (UNLOADED —
         tombstoned — entries are already excluded by the manager,
         Decision 3), sorted by name for deterministic sequential order.
-        New stagings after backend start are the component Startup's
-        job — the reconciler's only mission is the restart-orphaned
-        staged set, fully known at start."""
+        A model that a component's Startup loaded during the wait is
+        LOADING or READY by then and is not a candidate. Stagings after
+        the snapshot are the component Startup's job — the reconciler's
+        only mission is the restart-orphaned staged set."""
         statuses = self._manager.list_models()
         return sorted(
             name

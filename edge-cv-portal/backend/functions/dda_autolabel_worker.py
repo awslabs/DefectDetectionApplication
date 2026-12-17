@@ -120,7 +120,11 @@ logger.setLevel(logging.INFO)
 # Import shared utilities (Lambda layer path)
 import sys
 sys.path.append('/opt/python')
-from shared_utils import get_s3_client_for_bucket, get_usecase
+from shared_utils import (
+    get_s3_client_for_bucket,
+    get_usecase,
+    regionalize_s3_client,
+)
 from bedrock_common import (
     build_inference_config,
     get_bedrock_client,
@@ -897,7 +901,10 @@ def _generate_sam_prelabel(message: Dict, job: Dict) -> Dict:
         raise GenerationFailure('SAM worker function is not configured')
 
     bucket, key = _parse_s3_uri(message['image_s3_uri'])
-    dataset_s3 = _dataset_s3_client(job, bucket)
+    # Regional endpoint: a global-endpoint URL for a bucket outside
+    # us-east-1 makes the worker's fetch fail with HTTP 400.
+    dataset_s3 = regionalize_s3_client(
+        _dataset_s3_client(job, bucket), bucket)
     presigned_url = dataset_s3.generate_presigned_url(
         'get_object',
         Params={'Bucket': bucket, 'Key': key},
@@ -1016,7 +1023,10 @@ def _generate_grounded_sam_prelabel(message: Dict, job: Dict) -> Dict:
     modality = _wire_modality(modality)
 
     bucket, key = _parse_s3_uri(message['image_s3_uri'])
-    dataset_s3 = _dataset_s3_client(job, bucket)
+    # Regional endpoint: a global-endpoint URL for a bucket outside
+    # us-east-1 makes the worker's fetch fail with HTTP 400.
+    dataset_s3 = regionalize_s3_client(
+        _dataset_s3_client(job, bucket), bucket)
     presigned_url = dataset_s3.generate_presigned_url(
         'get_object',
         Params={'Bucket': bucket, 'Key': key},
