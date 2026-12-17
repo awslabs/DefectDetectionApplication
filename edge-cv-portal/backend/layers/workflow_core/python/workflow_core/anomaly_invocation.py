@@ -240,6 +240,22 @@ BEDROCK_DEFAULT_REGION = "us-east-1"
 #: both node types' documented default.
 DEFAULT_MAX_TOKENS = 256
 
+#: The smallest ``maxTokens`` a Bedrock request to a model that always
+#: thinks is sent with. Such a model's thinking counts toward ``maxTokens``
+#: and cannot be turned off (Claude Opus 5.5 refuses ``thinking`` type
+#: ``disabled``), so a budget sized for the JSON answer alone, such as the
+#: node default 256, ends the response in the middle of the thinking or of
+#: the answer: the answer arrives empty or as cut-off JSON and the run
+#: fails. A configured value above the floor is sent as it is. The floor is
+#: the node parameter's largest value, and more than the model writes
+#: within :data:`BEDROCK_READ_TIMEOUT_SEC`; Bedrock bills the tokens used,
+#: not the limit. Keys are model ids; an inference profile id (``us.``,
+#: ``global.`` ...) or ARN resolves through the model it fronts
+#: (:func:`request_max_tokens`).
+THINKING_MODEL_MIN_MAX_TOKENS: Dict[str, int] = {
+    "anthropic.claude-opus-5-5": 4096,
+}
+
 #: Content-block labels of the two images, in the order the request
 #: carries them.
 INPUT_IMAGE_LABEL = "Input image"
@@ -635,6 +651,29 @@ def resolve_additional_model_request_fields(raw: Any) -> Optional[str]:
                 ADDITIONAL_MODEL_REQUEST_FIELDS_PARAMETER, exc))
 
 
+def request_max_tokens(model: Any, configured: int) -> int:
+    """The ``maxTokens`` a Bedrock request to ``model`` is sent with:
+    ``configured``, raised to :data:`THINKING_MODEL_MIN_MAX_TOKENS` for a
+    model that always thinks.
+
+    ``model`` is a model id, an inference profile id (its first
+    ``.``-segment is the geography: ``us.``, ``eu.``, ``global.`` ...) or an
+    ARN (the id after its last ``/``). Anything else, including an
+    application inference profile ARN whose id names no model, keeps
+    ``configured``. Pure and total.
+    """
+    configured = int(configured)
+    if not isinstance(model, str):
+        return configured
+    model_id = model.strip().rsplit("/", 1)[-1]
+    fronted = model_id.split(".", 1)[1] if "." in model_id else None
+    for candidate in (model_id, fronted):
+        floor = THINKING_MODEL_MIN_MAX_TOKENS.get(candidate or "")
+        if floor is not None:
+            return max(configured, floor)
+    return configured
+
+
 def build_bedrock_invocation(
     parameters: Mapping[str, Any],
     input_image: Optional[bytes],
@@ -656,7 +695,9 @@ def build_bedrock_invocation(
     - an absent/empty/whitespace-only ``system_prompt`` is ``None``; a
       non-empty one is passed VERBATIM (never stripped, never rendered).
     - ``model``/``region`` fall back to the catalog defaults on any falsy
-      value; ``max_tokens`` is ``int(value or 256)``.
+      value; ``max_tokens`` is ``int(value or 256)``, raised to the model's
+      floor for a model that always thinks (:func:`request_max_tokens`;
+      every other model's request is unchanged).
     - the input image is always the first attachment, labelled
       "Input image"; the reference image, when present, follows labelled
       "Reference image". A ``None`` reference means single-image
@@ -721,12 +762,14 @@ def build_bedrock_invocation(
                 Attachment(label, item.kind, item.format, item.data))
         images = [(item.label, item.data) for item in attachments
                   if item.kind == KIND_IMAGE]
+    model = str(parameters.get("model") or BEDROCK_DEFAULT_MODEL)
     return BedrockInvocation(
-        model=str(parameters.get("model") or BEDROCK_DEFAULT_MODEL),
+        model=model,
         prompt=prompt,
         images=tuple(images),
         region=str(parameters.get("region") or BEDROCK_DEFAULT_REGION),
-        max_tokens=int(parameters.get("max_tokens") or DEFAULT_MAX_TOKENS),
+        max_tokens=request_max_tokens(
+            model, int(parameters.get("max_tokens") or DEFAULT_MAX_TOKENS)),
         system_prompt=normalize_system_prompt(parameters.get("system_prompt")),
         anomaly_mode=anomaly_mode,
         answer_format=answer_format,

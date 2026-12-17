@@ -49,7 +49,7 @@ The **Baseline (deployed prompt)** candidate is the prompt set deployed in the l
 | **Name** | A short name for the variant (`stricter-scratch-wording`). |
 | **Prompt** | The user prompt sent with the image. Describe what the inspector sees and exactly when `is_anomalous` is true. **Insert starter template** gives you a sound starting point. |
 | **System prompt** | Optional; sent verbatim. Empty means no system text at all. |
-| **max_tokens** | 1–4096; empty uses the node's default (256). |
+| **max_tokens** | 1–4096; empty uses the node's default (256). A request to Claude Opus 5.5 is sent with at least 4096, because its thinking counts toward the limit. |
 
 **Save** stores the candidate. The **Preview** panel shows the **Final user message** exactly as the invocation builder will send it, including the JSON-format instruction appended in anomaly mode, plus the **System text**, **max_tokens** and **Model**.
 
