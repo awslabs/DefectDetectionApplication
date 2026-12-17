@@ -8,8 +8,9 @@
 # dependencies included. The job installs the list with
 # `pip install --no-deps`, so pip installs what the list names and nothing
 # else, and `pip check` then fails the job when a dependency has no line or
-# two lines do not fit together. pip and setuptools have no line: they come
-# with the interpreter.
+# two lines do not fit together. It installs wheels only (`--only-binary`),
+# so a version needs a wheel for the runner. pip and setuptools have no line:
+# they come with the interpreter.
 #
 # To add a package, add its line and the lines of its dependencies, which
 # `pip check` names. A package has one line in the two lists together.

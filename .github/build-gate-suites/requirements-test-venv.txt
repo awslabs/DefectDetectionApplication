@@ -8,7 +8,7 @@
 # run.
 #
 # The rules of requirements-test.txt apply here too: one `name==version` line
-# for every package, dependencies included, installed with
+# for every package, dependencies included, installed as wheels with
 # `pip install --no-deps` and checked with `pip check`, and one line for a
 # package in the two lists together.
 

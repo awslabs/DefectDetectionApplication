@@ -75,6 +75,9 @@ jobs:
       # package, dependencies included. With --no-deps pip installs what a
       # list names and nothing else, and `pip check` fails the step when a
       # list lacks a dependency or two of its versions do not fit together.
+      # With --only-binary pip installs wheels only. To build a package from
+      # source it would fetch build tools that no list names, so a version
+      # that has no wheel for the runner fails the step.
       #
       # requirements-test.txt is for the job's interpreter: pytest and
       # Hypothesis, which the gate installs without a version, PyYAML and
@@ -94,12 +97,13 @@ jobs:
       - name: Install the Python packages, bats and jq
         id: install
         run: |
-          python -m pip install --quiet --no-deps \
+          python -m pip install --quiet --no-deps --only-binary :all: \
             -r .github/build-gate-suites/requirements-test.txt
           python -m pip check
           python -m pip freeze --all
           python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --no-deps \
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet \
+            --no-deps --only-binary :all: \
             -r .github/build-gate-suites/requirements-test-venv.txt
           "$RUNNER_TEMP/venv/bin/python" -m pip check
           "$RUNNER_TEMP/venv/bin/python" -m pip freeze --all
