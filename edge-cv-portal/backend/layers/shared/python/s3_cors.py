@@ -14,13 +14,17 @@ from botocore.exceptions import ClientError
 logger = logging.getLogger()
 
 
-def ensure_bucket_cors(s3_client: boto3.client, bucket: str) -> None:
+def ensure_bucket_cors(s3_client: boto3.client, bucket: str) -> bool:
     """
     Ensure S3 bucket has CORS configuration that includes the current CloudFront domain.
     This allows the frontend to make PUT requests directly to S3.
     
     If CORS already exists but doesn't include the current CloudFront domain,
     we add a new rule for it (preserving existing rules).
+
+    Returns True when the bucket's CORS rules allow the portal origin (any
+    origin when CLOUDFRONT_DOMAIN is unset) after the call, and False when
+    they could not be read or written; errors are logged, never raised.
     """
     cloudfront_domain = os.environ.get('CLOUDFRONT_DOMAIN', '')
     current_origin = f"https://{cloudfront_domain}" if cloudfront_domain else None
@@ -39,7 +43,7 @@ def ensure_bucket_cors(s3_client: boto3.client, bucket: str) -> None:
                     allowed_origins = rule.get('AllowedOrigins', [])
                     if current_origin in allowed_origins or '*' in allowed_origins:
                         logger.info(f"Bucket {bucket} CORS already allows {current_origin}")
-                        return
+                        return True
                 
                 # Current domain not found - add it
                 logger.info(f"Adding {current_origin} to CORS for bucket {bucket}")
@@ -52,16 +56,16 @@ def ensure_bucket_cors(s3_client: boto3.client, bucket: str) -> None:
                 })
                 s3_client.put_bucket_cors(Bucket=bucket, CORSConfiguration={'CORSRules': existing_rules})
                 logger.info(f"CORS updated for bucket {bucket} with origin {current_origin}")
-                return
+                return True
             else:
                 # No CloudFront domain configured - check if wildcard exists
                 for rule in existing_rules:
                     if '*' in rule.get('AllowedOrigins', []):
                         logger.info(f"Bucket {bucket} has wildcard CORS origin, OK")
-                        return
+                        return True
                 # No wildcard and no domain - existing CORS may be stale but we can't fix without knowing the domain
                 logger.warning(f"Bucket {bucket} has CORS but no CLOUDFRONT_DOMAIN env var set. CORS may be stale.")
-                return
+                return False
                 
         except ClientError as e:
             if e.response['Error']['Code'] != 'NoSuchCORSConfiguration':
@@ -84,6 +88,7 @@ def ensure_bucket_cors(s3_client: boto3.client, bucket: str) -> None:
         
         s3_client.put_bucket_cors(Bucket=bucket, CORSConfiguration=cors_config)
         logger.info(f"CORS configuration applied to bucket {bucket} with origins {origins}")
+        return True
         
     except ClientError as e:
         error_code = e.response.get('Error', {}).get('Code', 'Unknown')
@@ -95,5 +100,7 @@ def ensure_bucket_cors(s3_client: boto3.client, bucket: str) -> None:
                           f"Error: {error_msg}")
         else:
             logger.warning(f"Could not configure CORS for bucket {bucket}: {error_code} - {error_msg}")
+        return False
     except Exception as e:
         logger.warning(f"Unexpected error configuring CORS: {str(e)}")
+        return False

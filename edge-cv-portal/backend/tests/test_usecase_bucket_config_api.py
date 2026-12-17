@@ -139,14 +139,16 @@ class ScriptedBucketS3:
     list, an exception, or a callable returning one of those; the last entry
     repeats)."""
 
-    def __init__(self, script=None, create_error=None, abac_error=None):
+    def __init__(self, script=None, create_error=None, abac_error=None, cors_error=None):
         self.script = list(script or ["sent"])
         self.create_error = create_error
         self.abac_error = abac_error
+        self.cors_error = cors_error             # raised by put_bucket_cors
         self.calls: List[Any] = []
         self.sent_tags: List[Dict] = []
         self.regions: Dict[str, str] = {}        # bucket -> the region it was created in
         self.abac_enabled: set = set()           # buckets with a put_bucket_abac that did not raise
+        self.cors: Dict[str, List[Dict]] = {}    # bucket -> its CORS rules
 
     def ops(self):
         return [name for name, _ in self.calls]
@@ -193,6 +195,20 @@ class ScriptedBucketS3:
         if step == "sent":
             return {"TagSet": list(self.sent_tags)}
         return {"TagSet": step}
+
+    # The CORS rule for the portal origin (s3_cors.ensure_bucket_cors).
+    def get_bucket_cors(self, **kwargs):
+        self.calls.append(("get_bucket_cors", kwargs))
+        if kwargs["Bucket"] not in self.cors:
+            raise client_error("NoSuchCORSConfiguration", 404, "GetBucketCors")
+        return {"CORSRules": list(self.cors[kwargs["Bucket"]])}
+
+    def put_bucket_cors(self, **kwargs):
+        self.calls.append(("put_bucket_cors", kwargs))
+        if self.cors_error is not None:
+            raise self.cors_error
+        self.cors[kwargs["Bucket"]] = list(kwargs["CORSConfiguration"]["CORSRules"])
+        return {}
 
     def __getattr__(self, name):          # any other S3 call is a test failure
         raise AssertionError(f"unexpected S3 call {name}")
@@ -405,13 +421,14 @@ class Harness:
 
     # ------------------------------------------------------------ stubs
     def stub_bucket_clients(self, script=None, create_error=None, abac_error=None,
-                            tag_resource_error=None, tagging_pages=None, listing=None):
+                            tag_resource_error=None, tagging_pages=None, listing=None,
+                            cors_error=None):
         """Install the scripted client factory on the usecases module; the
         handler's `boto3.client('s3' | 's3control' | 'resourcegroupstaggingapi')`
         calls land here, anything else reaches the real (moto) boto3."""
         import boto3 as real_boto3
         s3 = ListingS3(listing) if listing is not None else ScriptedBucketS3(
-            script, create_error=create_error, abac_error=abac_error)
+            script, create_error=create_error, abac_error=abac_error, cors_error=cors_error)
         s3control = FakeS3Control(s3, error=tag_resource_error) if listing is None else None
         tagging = FakeTagging(tagging_pages or [])
         factory = Recorder()
@@ -1180,9 +1197,11 @@ def test_create_s3_bucket_call_order(h):
     name = h.name()
     status, payload = h.create_bucket(h.usecase_admin(usecase_id), {"name": name, "usecase_id": usecase_id})
     assert status == 201, payload
-    # The auto-add's Attach_Step (already enabled) and its probe follow.
+    # The auto-add's Attach_Step (already enabled) and its probe follow, then
+    # the portal-origin CORS rule on the new bucket.
     assert stubs.s3.ops() == ["create_bucket", "put_bucket_abac", "get_bucket_tagging",
-                              "head_bucket", "get_bucket_abac", "head_bucket", "list_objects_v2"]
+                              "head_bucket", "get_bucket_abac", "head_bucket", "list_objects_v2",
+                              "get_bucket_cors", "put_bucket_cors"]
     assert stubs.s3control.calls == []                          # the read confirmed the keys
     assert stubs.factory.calls[0] == ("s3", {"region_name": "us-east-1"})
     create_kwargs = stubs.s3.calls[0][1]
@@ -1201,8 +1220,45 @@ def test_create_s3_bucket_call_order(h):
     assert stubs.s3.calls[0][1]["CreateBucketConfiguration"]["LocationConstraint"] == "eu-west-1"
     # The wizard path probes on the handler's own client.
     assert stubs.s3.ops() == ["create_bucket", "put_bucket_abac", "get_bucket_tagging",
-                              "head_bucket", "list_objects_v2"]
+                              "head_bucket", "list_objects_v2", "get_bucket_cors", "put_bucket_cors"]
     assert stubs.shared_factory.calls == []
+
+
+def test_create_s3_bucket_sets_the_portal_origin_cors_rule(h):
+    """A created bucket gets the upload handlers' CORS rule for the portal
+    origin, so the labeling tool and Data Management uploads work on it before
+    any upload URL is signed; the outcome is reported as `cors`."""
+    h.monkeypatch.setenv("CLOUDFRONT_DOMAIN", "d111111abcdef8.cloudfront.net")
+    stubs = h.stub_bucket_clients()
+    usecase_id = h.put_usecase()
+    name = h.name()
+    status, payload = h.create_bucket(h.usecase_admin(usecase_id), {"name": name, "usecase_id": usecase_id})
+    assert status == 201, payload
+    assert payload["bucket"]["cors"] == "configured"
+    assert stubs.s3.cors[name] == [{
+        "AllowedMethods": ["GET", "PUT", "POST", "HEAD"],
+        "AllowedOrigins": ["https://d111111abcdef8.cloudfront.net"],
+        "AllowedHeaders": ["*"],
+        "ExposeHeaders": ["ETag", "x-amz-version-id", "x-amz-request-id"],
+        "MaxAgeSeconds": 3000,
+    }]
+    # The wizard path (no use case) sets it too.
+    stubs = h.stub_bucket_clients()
+    name = h.name("wiz")
+    status, payload = h.create_bucket(h.portal_admin(), {"name": name})
+    assert status == 201 and payload["bucket"]["cors"] == "configured"
+    assert stubs.s3.cors[name][0]["AllowedOrigins"] == ["https://d111111abcdef8.cloudfront.net"]
+
+
+def test_create_s3_bucket_cors_failure_is_reported_not_fatal(h):
+    stubs = h.stub_bucket_clients(cors_error=client_error("AccessDenied", 403, "PutBucketCors"))
+    usecase_id = h.put_usecase()
+    name = h.name()
+    status, payload = h.create_bucket(h.usecase_admin(usecase_id), {"name": name, "usecase_id": usecase_id})
+    assert status == 201, payload
+    assert payload["bucket"]["cors"] == "failed"
+    assert payload["bucket"]["added_to_usecase"] is True
+    assert name not in stubs.s3.cors
 
 
 def test_create_s3_bucket_tag_resource_fallback(h):
@@ -1215,7 +1271,8 @@ def test_create_s3_bucket_tag_resource_fallback(h):
     assert stubs.s3.ops() == ["create_bucket", "put_bucket_abac",
                               "get_bucket_tagging", "get_bucket_tagging", "get_bucket_tagging",
                               "get_bucket_tagging",
-                              "head_bucket", "get_bucket_abac", "head_bucket", "list_objects_v2"]
+                              "head_bucket", "get_bucket_abac", "head_bucket", "list_objects_v2",
+                              "get_bucket_cors", "put_bucket_cors"]
     assert stubs.s3control.calls == [{
         "AccountId": PORTAL_ACCOUNT, "ResourceArn": f"arn:aws:s3:::{name}",
         "Tags": [{"Key": MANAGED, "Value": "true"}, {"Key": CREATED_BY, "Value": "portal"},
@@ -1301,7 +1358,7 @@ def test_create_s3_bucket_reports_abac_failure_and_still_tags(h):
     # The auto-add's Attach_Step finds ABAC off and enables it again.
     assert stubs.s3.ops() == ["create_bucket", "put_bucket_abac", "get_bucket_tagging",
                               "head_bucket", "get_bucket_abac", "put_bucket_abac",
-                              "head_bucket", "list_objects_v2"]
+                              "head_bucket", "list_objects_v2", "get_bucket_cors", "put_bucket_cors"]
     success = h.audit.of("create_s3_bucket", result="success")
     assert success[-1]["details"]["abac"] == "failed"
 

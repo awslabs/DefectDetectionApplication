@@ -1083,11 +1083,11 @@ shadow_helper="$(dirname "$0")/iot_policy_shadow_statement.py"
 # policy existed with correct permissions. Rationale: requirements.md has no
 # criterion covering these warnings; the false alarms pointed operators at the
 # wrong fix.
-gg_policy_check="ok"       # ok | inconclusive | absent
+gg_policy_check="ok"       # ok | inconclusive | absent | prepared (Quick Setup: the portal wrote the policy)
 gg_policy_check_detail=""
 policy_doc=""
 default_version=""
-if ! command -v aws >/dev/null 2>&1; then
+if [ "${DDA_IOT_POLICIES_PREPARED:-0}" = "1" ]; then gg_policy_check="prepared"; elif ! command -v aws >/dev/null 2>&1; then
     gg_policy_check="inconclusive"
     gg_policy_check_detail="AWS CLI unavailable"
 elif ! aws sts get-caller-identity >/dev/null 2>&1; then
@@ -1136,7 +1136,7 @@ else
         rm -f "$gg_policy_err_file"
     fi
 fi
-if [ "$gg_policy_check" = "inconclusive" ]; then
+if [ "$gg_policy_check" = "prepared" ]; then echo "✓ $gg_thing_policy was prepared by the Edge CV Portal; skipping the thing policy check"; elif [ "$gg_policy_check" = "inconclusive" ]; then
     add_warning "Could not verify $gg_thing_policy — the check itself failed (${gg_policy_check_detail}); verify shadow permissions manually (iot:GetThingShadow/UpdateThingShadow/DeleteThingShadow on arn:aws:iot:*:*:thing/*, no policy variables)"
 elif [ "$gg_policy_check" = "absent" ]; then
     add_warning "Could not read $gg_thing_policy - verify shadow permissions manually (iot:GetThingShadow/UpdateThingShadow/DeleteThingShadow on arn:aws:iot:*:*:thing/*, no policy variables)"

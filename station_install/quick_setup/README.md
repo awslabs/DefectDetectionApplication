@@ -43,8 +43,11 @@ token's expiry. The session policy sets these resource scopes:
 
 - The IoT thing and thing-group actions are limited to the registered thing
   name and Device_Group.
-- The IoT certificate, policy, policy-version, endpoint and role-alias actions
-  use `Resource: "*"`. The only role-alias action is `iot:DescribeRoleAlias`.
+- The IoT certificate, policy, endpoint and role-alias actions use
+  `Resource: "*"`. The only role-alias action is `iot:DescribeRoleAlias`, and
+  the only policy actions are `iot:GetPolicy` and `iot:AttachPolicy`: the
+  station writes no IoT policy (see
+  [Shared IoT policy preparation](#shared-iot-policy-preparation)).
 - The only IAM actions are the read-only `iam:GetRole` and `iam:GetPolicy`, on
   the `GreengrassV2TokenExchangeRole` role and the
   `GreengrassV2TokenExchangeRoleAccess` policy. The station gets no IAM write
@@ -77,10 +80,10 @@ Which role is assumed depends on the Use_Case:
   role-alias writes of the token exchange role preparation. The Lambda always
   assumes it with a session policy. The station receives the intersection
   with the per-device session policy, which limits the thing and thing-group
-  actions to the registered device and still allows new versions of the
-  shared `GreengrassV2IoTThingPolicy` IoT policy, which all devices in the
-  account use. The token exchange role preparation session gets the
-  intersection with `build_tes_preparation_policy` and stays in the Lambda.
+  actions to the registered device and holds no IoT policy write. The
+  preparation session (the token exchange role and the shared IoT policies)
+  gets the intersection with `build_tes_preparation_policy` and stays in the
+  Lambda.
 - The Lambda receives its ARN via the `QUICK_SETUP_PROVISIONING_ROLE_ARN`
   environment variable and selects it automatically when a Use_Case's
   `cross_account_role_arn` ends in `:root`.
@@ -105,9 +108,12 @@ policy and its role alias, and those credentials never leave the Lambda.
   `GreengrassV2TokenExchangeRoleAccess` managed policy, which it attaches to
   the role. Existing resources are left as they are. It then writes the four
   inline policies that `setup_station.sh` writes (`GreengrassComponentS3Access`,
-  `CloudWatchLogsPolicy`, `ECRComponentAccess`, `ShadowManagerSyncPolicy`).
+  `CloudWatchLogsPolicy`, `ECRComponentAccess`, `ShadowManagerSyncPolicy`) and
+  `BedrockInferenceAccess` (`bedrock:InvokeModel` for the device's Bedrock
+  Inference nodes, the statement of the `DDAPortalComponentAccessPolicy`
+  managed policy that `setup_station.sh` attaches on a manual install).
 - **Cross-account Use_Cases** — `DDAPortalAccessRole` may only write inline
-  policies on the role, so the Lambda writes the four inline policies when the
+  policies on the role, so the Lambda writes the five inline policies when the
   role exists.
 
 The response's `tes_role_prepared` field tells `run.sh` whether that
@@ -124,6 +130,40 @@ Before this change the station's credentials held `iam:CreateRole`,
 `iam:CreatePolicy` on `GreengrassV2TokenExchangeRole*` names, so a setup token
 holder could give that role any managed or inline policy, or create a
 similarly named role with any trust policy.
+
+### Shared IoT policy preparation
+
+Every Greengrass device certificate in an account and region carries two IoT
+policies: `GreengrassV2IoTThingPolicy` and
+`GreengrassTESCertificatePolicyGreengrassCoreTokenExchangeRoleAlias`, which
+lets the certificate use the token exchange role alias. In the same session,
+for a same-account Use_Case, `POST /quick-setup/credentials` prepares both
+(`backend/functions/iot_policies.py`):
+
+- a missing thing policy is created with the Greengrass installer's document
+  plus the `ShadowManagerHttpsDataPlaneSync` statement that `setup_station.sh`
+  adds on a manual install. ShadowManager syncs the portal's named shadows
+  over HTTPS with the device certificate, and the installer's document grants
+  MQTT only, so without the statement every cloud sync fails with 403;
+- an existing thing policy without that statement gets a new default version
+  that keeps every statement and appends it (at five versions the oldest
+  non-default one is deleted first);
+- a missing certificate policy is created with the installer's document.
+
+The response's `iot_policies_prepared` field tells `run.sh` whether that ran.
+When it is `true`, `run.sh` passes `DDA_IOT_POLICIES_PREPARED=1` to
+`setup_station.sh`, which then skips its own thing policy check. A
+cross-account Use_Case reports `false`: `DDAPortalAccessRole` holds no IoT
+policy permission, so the station keeps its own check, as on a manual
+install. A preparation failure returns `503 credential_issuance_failed` and
+leaves the setup token unused.
+
+Before this change the station's credentials held `iot:CreatePolicy`,
+`iot:CreatePolicyVersion`, `iot:DeletePolicyVersion` and
+`iot:ListPolicyVersions` on the thing policy, so a setup token holder could
+change what every device in the account may do, and they lacked the
+`iot:GetPolicyVersion` that the station's own shadow statement check reads
+first, so a Quick Setup device never got the statement.
 
 ## Detected Target_Architecture recording
 
