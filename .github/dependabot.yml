@@ -11,9 +11,9 @@ updates:
     directory: /.github/build-gate-suites
     schedule:
       interval: weekly
-    # One pull request for all packages that have a newer version, so that at
-    # most one is open for this directory. Its run of the job shows whether
-    # the suites pass with the new versions.
+    # One pull request for all packages that have a newer version, in place
+    # of one for each package. Its run of the job shows whether the suites
+    # pass with the new versions.
     groups:
       build-gate-suites:
         patterns:
@@ -50,7 +50,7 @@ updates:
       - dependency-name: uvicorn
         versions: [">= 0"]
       # Dependencies whose version fastapi, pydantic and httpx decide. No
-      # other version of one of them passes the job's `pip check`.
+      # newer version of one of them passes the job's `pip check`.
       - dependency-name: h11
         versions: [">= 0"]
       - dependency-name: httpcore
