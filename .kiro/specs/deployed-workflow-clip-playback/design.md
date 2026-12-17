@@ -1,6 +1,6 @@
 # Design Document: Clip playback for deployed workflows on the device
 
-*Design revision 5 (2026-12-14): Parts A and B as they were built, and a follow-up of two points in the Clips section before the pull request. Section 18 lists what changed in Part A against revision 1 while building, section 19 what changed in Part B against the design of revision 2, section 20 what changed after the review of revision 3, and section 21 what the follow-up changed, each with its reason. Code read at `origin/main` `f076f56d`. The evidence of section 16 is in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, under `early-tests/` and `proofs/`, and that of the follow-up in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-followup-2026-12-14/`, under `proofs/`.*
+*Design revision 6 (2026-12-17): Parts A and B as they were built, a follow-up of two points in the Clips section before the pull request, and what the pull request adds. Section 18 lists what changed in Part A against revision 1 while building, section 19 what changed in Part B against the design of revision 2, section 20 what changed after the review of revision 3, section 21 what the follow-up changed, and section 22 what changed at the pull request, each with its reason. Code read at `origin/main` `f076f56d`. The evidence of section 16 is in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, under `early-tests/` and `proofs/`, and that of the follow-up in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-followup-2026-12-14/`, under `proofs/`.*
 
 ## Overview
 
@@ -991,6 +991,8 @@ For any workflow id that can name a clip folder, any clip id and any start time,
 
 **Both framework generations.** The seven files are run twice: in an image with `fastapi==0.109.2`, and in the JetPack 6 image with FastAPI 0.162. The second run also proves the code on Python 3.10.
 
+**In the repository's checks,** since revision 6. The seven files run at every pull request and at every push to `main`, in the job "Run the suites that need no image" of `.github/workflows/build-gate-suites.yml`, as its step "Workflow clip suites": under Python 3.11, in a virtual environment of their own, without an image and with `--noconftest`, as the job's other steps run. The environment holds the packages that the files and the backend modules they import need, each at its pin of `src/backend/requirements.txt`, and `anyio` at the pin of the job's llama.cpp step. The step selects the files by the name pattern `test_clip_*.py`, so a new file of that name runs there too and must pass without an image. No workflow of the repository runs the device web UI's tests, so no check runs the three frontend test files below.
+
 **Frontend unit tests,** jest.
 
 | File | Covers |
@@ -1043,13 +1045,15 @@ The five existing test files of the page are not changed. jsdom does not play me
 
 **Documentation:** `docs/workflow-clips.md` (new), `docs/user-guide/22-device-web-ui.md` (section 22.7).
 
-**Not changed:** `src/backend/app.py`, `src/docker-compose.yaml`, every Dockerfile, `src/backend/requirements.txt`, every recipe, `station_install/setup_station.sh`, `src/host_scripts/`, `src/frontend/package.json`, `hmi/`, `edge-cv-portal/`.
+**Changed at the pull request:** `edge-cv-portal/CHANGELOG.md` (one entry under "Unreleased"), `.github/workflows/build-gate-suites.yml` (the step "Workflow clip suites", and the suite in the two lists of the file's header). Section 22 has the reasons.
+
+**Not changed:** `src/backend/app.py`, `src/docker-compose.yaml`, every Dockerfile, `src/backend/requirements.txt`, every recipe, `station_install/setup_station.sh`, `src/host_scripts/`, `src/frontend/package.json`, `hmi/`, `edge-cv-portal/` apart from the entry in its change log.
 
 ## 15. Open questions for the owner gate
 
 They are the six of the requirements: Q1 whether Part B is built into this stage's LocalServer build; Q2 which first-stage clips are published on the lab's device; Q3 the state that device is left in; Q4 which other variants get a build and a device check before a pull request; Q5 who submits the build; Q6 when the build and the device change happen. The owner answered all six as proposed on 2026-12-12, so Part B is built. The go-ahead for the changes outside the development machine is asked for apart.
 
-Decisions of this design that the owner may want different, none of which blocks the work: the folder `/aws_dda/clips`; writing by the group `dda_admin_group` and no upload route; the bound of 8 GiB for all workflows together, with no rule by age; the removal of anything in the folder that is not a clip after 15 minutes; clips listed per workflow and not per version; the section above the Executions table and hidden without clips; `Cache-Control: no-store` on clips; in Part B, `requireFaceBlur` off by default, uploads limited to clips of the last 24 hours, an unknown key of the section switching the upload off, and `maxBytesPerSecond` bounding the average from one clip to the next, at nine tenths of its value, without smoothing the traffic; and, in the Clips section, the four names of the kinds (Requirement 8.8), which the follow-up of revision 5 proposed.
+Decisions of this design that the owner may want different, none of which blocks the work: the folder `/aws_dda/clips`; writing by the group `dda_admin_group` and no upload route; the bound of 8 GiB for all workflows together, with no rule by age; the removal of anything in the folder that is not a clip after 15 minutes; clips listed per workflow and not per version; the section above the Executions table and hidden without clips; `Cache-Control: no-store` on clips; in Part B, `requireFaceBlur` off by default, uploads limited to clips of the last 24 hours, an unknown key of the section switching the upload off, and `maxBytesPerSecond` bounding the average from one clip to the next, at nine tenths of its value, without smoothing the traffic; and, in the Clips section, the four names of the kinds (Requirement 8.8), which the follow-up of revision 5 proposed. The owner has seen the four names and agreed to them, before the branch was pushed again on 2026-12-15.
 
 ## 16. Evidence (2026-12-12 to 2026-12-14)
 
@@ -1224,3 +1228,15 @@ The check on a device left two points of the Clips section open, and the owner a
 | The filter's choices are in the order of their names, and the text filter looks in the name as well as in the label | R8.4, §5.2 | A user reads and types what the table shows. The label still finds its clips. |
 | The Actions column is sticky with the Cloud column and without it | R8.9, §5.3 | In a window of 1280 px the nine columns are wider than their place, and the Download links scrolled out of view (§16). Revision 4 had left that case as it was. |
 | Requirement 8.9 leaves out a place narrower than the Actions column and 148 px together | R8.9, §5.3 | Cloudscape does not make a column sticky there. Measured in a window of 320 px, where the table's place is 240 px (§16). |
+
+## 22. Changes in revision 6, at the pull request
+
+Revisions 1 to 5 were written and built before the change was proposed for `main`. These are the changes that the pull request brought, each with its reason. No requirement changes, and no file under `src/` or `test/` does.
+
+| Change | Where | Why |
+|---|---|---|
+| An entry in `edge-cv-portal/CHANGELOG.md`, the first under "Unreleased" | §14 | The repository enters device features in that change log too. The branch left the file alone until the pull request. |
+| The seven backend test files run in the job "Run the suites that need no image", as the step "Workflow clip suites" | R13, §12, §14 | No workflow and no step of the image build ran them, so a later change that broke one would have shown in no check. The job is where the repository runs suites that need no image and that no build runs. The files pass there as they are: under Python 3.11 with the pins of `src/backend/requirements.txt`, without the conftest files, as a user that is not root. |
+| The three frontend test files stay outside the repository's checks | R13.3, §12 | No workflow of the repository runs the device web UI's tests. The pull request says so and gives their runs on a development machine. |
+| The branch holds `main`, by two merge commits: one before the second build, one before the pull request | §13 | The second build was to be `main` with this change. The pull request is made against the latest `main`, which had changed the change log where the entry goes. Neither time was a file changed on both sides, and neither merge changed a file of this change. |
+| The pull request is opened with builds of the JetPack 6 variant alone, and before the second build has run on a device | R12.6, §13, §15 | The owner decided to open it now. Requirement 12.6 is met for JetPack 6 by the first build: it ran on a JetPack 6 device, and it holds everything but the follow-up of revision 5. The second build holds the follow-up and has run on no device, so the follow-up is verified on a development machine only. For no other architecture does the change count as verified. What is built or checked on a device before the merge is the owner's call (Q4). |

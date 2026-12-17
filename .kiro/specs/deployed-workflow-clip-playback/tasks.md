@@ -16,8 +16,15 @@ Order of work:
 5. Integration on a development machine: the protocol over HTTP under both framework generations, a browser driven by a script, a cost guard, and a rehearsal with the first producer.
 6. The clip uploader: the module, its additions to Part A's files, its tests, its documentation and its checks on a development machine.
 7. After the owner's go-ahead: the branch pushed without a pull request, a JetPack 6 build of it, and the check on a device from that build (`.kiro/steering/builds.md`).
+8. At the pull request: the branch brought up to date with `main`, the change log entry, and a step for the backend tests in the repository's checks.
 
-**State on 2026-12-14.** Tasks 1 to 16 are done. Tasks 1 to 10, 11.1 and 16.1 to 16.5 were done on a development machine, and their results are in "Results on the branch" and under the tasks. After the review and the owner's go-ahead of 2026-12-13 the branch was pushed without a pull request, the JetPack 6 component 1.0.87 was built from the pushed commit `5083f5c2`, and tasks 13 to 15 and 16.6 were carried out on one JetPack 6 device. Their results are in "Results on a device" and under the tasks. Task 17 is open: it belongs to the pull request. Task 18 is a follow-up of two points in the Clips section before the pull request, done on a development machine on 2026-12-14. The component 1.0.87 does not hold it, so the device of tasks 13 to 15 does not have it, and its results are in "Results of the follow-up".
+**State on 2026-12-17.** Tasks 1 to 16 and 18 are done. Task 17, the pull request, is open: its first two points are done.
+
+- Tasks 1 to 10, 11.1 and 16.1 to 16.5 were done on a development machine, and their results are in "Results on the branch" and under the tasks.
+- After the review and the owner's go-ahead of 2026-12-13 the branch was pushed without a pull request, the JetPack 6 component 1.0.87 was built from the pushed commit `5083f5c2`, and tasks 13 to 15 and 16.6 were carried out on one JetPack 6 device. Their results are in "Results on a device" and under the tasks.
+- Task 18 is a follow-up of two points in the Clips section, done on a development machine on 2026-12-14. Its results are in "Results of the follow-up". The component 1.0.87 does not hold it, so the device of tasks 13 to 15 does not have it.
+- On 2026-12-15 the branch took in `main` by a merge commit, was pushed again, and the JetPack 6 component 1.0.90 was built from the pushed commit `9868c07b`. It holds task 18.
+- On 2026-12-17, for the pull request, the branch took in `main` again, and gained the change log entry and a step for its backend tests in the repository's checks. The results of both merges and of the second build are in "Results at the pull request".
 
 **No task is optional.** The tests are part of each task, so the `*` marker of other plans is not used.
 
@@ -25,7 +32,7 @@ Order of work:
 
 **Commits** (Requirement 12.6): the Build Fleet builds from a pushed ref, so the commits on the feature branch come before the device check. Each commit message says what was run and with what result, and what was not yet verified on a device. The change is not proposed for `main` before task 13 has passed.
 
-**Evidence.** Every result named in a checkpoint is the output of a script. The scripts and their outputs are kept in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, which is not part of the repository. Those of task 18 are in `.agents/tasks/DefectDetectionApplication-speed-pose-playback-followup-2026-12-14/`.
+**Evidence.** Every result named in a checkpoint is the output of a script. The scripts and their outputs are kept in the task folder `.agents/tasks/DefectDetectionApplication-speed-pose-playback-2026-12-12/`, which is not part of the repository. Those of task 18 are in `.agents/tasks/DefectDetectionApplication-speed-pose-playback-followup-2026-12-14/`. Those of the two merges, of the second build and of task 17 are kept with the records of that work, which are not part of the repository either.
 
 ### Verification commands
 
@@ -54,7 +61,7 @@ Run from the repository root unless a command changes directory.
 
 - Two rules for both backend commands:
   - **Run them on a copy of the tree.** `test/backend-test/conftest.py` creates and removes `test/backend-test/utils/tmp/` in the tree it runs in.
-  - **Do not mount the tree at `/repo`.** The repository root has an `__init__.py`, so pytest puts the parent of the mount point first on `sys.path`. With `/repo` that parent is `/`, where the backend image keeps its own copy of the backend, and the tests then import the image's code, not the tree's. A new module fails to import, and a changed one is tested in its old form. `/work/repo` has a parent that holds nothing else.
+  - **Do not mount the tree at `/repo`.** The repository root has an `__init__.py`, so pytest puts the parent of the mount point first on `sys.path`. With `/repo` that parent is `/`, where the backend image keeps its own copy of the backend, and the tests then import the image's code, not the tree's. A new module fails to import, and a changed one is tested in its old form. `/work/repo` has a parent that holds nothing else. Since the merge of 2026-12-15 the branch holds `main`'s correction of this: the root `__init__.py` is gone, `test/backend-test/conftest.py` fails a run that imported backend code from outside the tree, and `.kiro/steering/builds.md` teaches the container command with `/work/repo` and `python3`. The runs of "Results at the pull request" use that command.
 - `GUARD_SUITE` and the preservation suite: the commands of `.kiro/steering/builds.md`, "Before dispatching any build", step 5, and "Security preservation gate", step 3. The preservation suite reads files and imports no backend module, so the mount point does not matter to it.
 - `GATE_SUITES`: the steps of `.github/workflows/build-gate-suites.yml`, each run by its own command from the repository root.
 - `DEVICE_FRONTEND_TEST <paths>` = `cd src/frontend && npm ci --ignore-scripts && CI=true npx react-scripts test --watchAll=false <paths>`. `--ignore-scripts` keeps the package's `prepare` script from changing the repository's `core.hooksPath` and keeps Cypress from downloading its binary.
@@ -157,6 +164,39 @@ On a development machine, on 2026-12-14, after task 18. `src/frontend` is the tr
 
 **Not verified by the follow-up:** anything on a device, because no build holds task 18 yet; Safari and a browser on a phone, and so what Safari does when its window is made narrower. In the WebKit build of the test a click on a Download link opens the clip instead of saving it, as before.
 
+### Results at the pull request
+
+After the follow-up the branch took in `main` twice, each time by one merge commit and without a conflict, and was built once more. Neither merge and no later commit changed one of the 24 files of this change outside this specification: each is at the head what it was at `2db2151c`.
+
+**The merge of 2026-12-15 and the second build.** `main` at `7578f24f` was merged into the branch at `2db2151c`, which gave `9868c07b`. That commit was pushed and built. On a development machine, on the merged tree:
+
+| Check | Result |
+|---|---|
+| The suites of "Results of the follow-up" | 15 of 17 groups give what `2db2151c` gave, among them 875 passed under each framework generation, 4356 passed and 3 skipped in the engine suite, and 69, 75 and 24 checks of the scripted browser. One differs and one is new, and `main`'s own change explains both: the device web UI's whole suite has 56 test files and 551 tests passed, 1 skipped, with a test file that `main` added; and the two steps of `GATE_SUITES` that `main` changed or added, run for the first time, pass with 695 and 42 tests, as on `main`'s own tree |
+| The protocol over HTTP, the cost guard and the uploader with the S3 client of the backend images (10.1, 10.3, 16.5) | Each of the 32 outputs gives what it gave at `5083f5c2`: 32 of 32 and 36 of 36 checks under each framework generation, 5 of 5 pass marks in each of four runs, and 41, 4, 4 and 5 checks in each of the six runs |
+| The specification against the branch, the identifier scan and the tracked-paths check | 19 of 19 checks; no identifier in what the branch adds to `main`, with the scan's control at 6 of 6, and no media or model file; every tracked path passes |
+| The build: one job for the JetPack 6 variant, with the pushed commit's SHA as its ref | Succeeded at the first try in 18 minutes and published 1.0.90. The job's source ref and the build agent's log name the pushed commit, and the published backend image holds the commit's files. In the image: 139 backend unit tests, the stream camera components gate with 22 tests, the preservation suite with 174 passed and 13 skipped, and the other security suites, each with the counts of 1.0.87 |
+| What the published images hold, read from the images | The device web UI's image holds task 18: the four names of the kinds, and the Actions column sticky without a condition. A build of the commit on a development machine gives the image's 12 files byte for byte. The backend image holds the eight backend files of this change as the commit has them |
+| Third-party packages against 1.0.87 | Four differ: `boto3` and `botocore` are 1.45.0 where 1.0.87 has 1.44.23, `s3transfer` is 0.19.4 where it has 0.19.3, and one Debian package has a newer revision. The uploader's four checks of 16.5 pass on a development machine with the S3 client copied out of the published image, in 8 of 8 runs |
+
+**The merge of 2026-12-17, for the pull request.** `main` at `46d4de64` was merged into the branch at `9868c07b`, which gave `cc22a407`. Since `7578f24f` `main` had gained five pull requests with 53 files, none of them a file of this change. On a development machine:
+
+| Check | Result |
+|---|---|
+| The suites of "Results of the follow-up", on the merged tree | 16 of 17 groups give what `9868c07b` gave: 875 passed under each framework generation; 4356 passed and 3 skipped in the engine suite; 56 passed and 1 failed in the real application, which is the base's failure and fails on `main`'s own tree as well, with the probe at 24 of 24; 139 passed; 174 passed, 13 skipped; each of the 13 commands of `GATE_SUITES` exits 0; 216 passed; 118 tests in the three clip test files of the device web UI, and 56 test files with 551 tests passed, 1 skipped in its whole suite; types, lint and formatting clean; the production build compiles; 69, 75 and 24 checks of the scripted browser; the specification check as it was before the pull request, 19 of 19. One group differs, and `main`'s own change explains it: the build script suites pass with 104 tests where they passed with 42, with the two test files that `main` added, as on `main`'s own tree |
+| The protocol over HTTP, the cost guard and the uploader with the S3 client of the backend images, on the merged tree | Each of the 32 outputs gives what it gave at `5083f5c2`: 32 of 32 and 36 of 36 checks under each framework generation, 5 of 5 pass marks in each of four runs, and 41, 4, 4 and 5 checks in each of the six runs |
+| The step "Workflow clip suites" as the job runs it: Python 3.11, a virtual environment with the pinned packages, `--noconftest`, as a user that is not root | 875 passed |
+| Every step of the job "Run the suites that need no image", as the workflow file of the head has them | Each of the 12 steps that run on a development machine exits 0, with 2042 tests passed and 34 skipped in its pytest runs and 69 in its bats run. The job's two actions and its install step are GitHub's and were not run. 13 of the skipped tests need `jq`, which the job installs and the development machine does not have |
+| The specification against the branch, the identifier scan and the tracked-paths check, at the head | 20 of 20 checks, one of them new for the pull request; no identifier in what the branch adds to `main`, with the scan's control at 6 of 6, and no media or model file; every tracked path passes |
+
+**Not verified at the pull request:**
+
+- A build of the head. The two builds are of `5083f5c2` and of `9868c07b`, so what `main` gained after `7578f24f` was never built together with this change. Of that, the pinned Python packages of the JetPack 6 image and one file of the vLLM runtime reach a JetPack 6 build.
+- The component 1.0.90 on a device, and with it task 18 on a device. No device has run 1.0.90: its two images were read and not run. The device of tasks 13 to 15 still runs 1.0.87.
+- The repository's checks, which run at the pull request, CodeQL among them.
+- The backend tests on x86_64. Every run so far was on aarch64, and the job runs them on x86_64 for the first time.
+- Any variant other than JetPack 6.
+
 ## Task Dependency Graph
 
 ```json
@@ -177,7 +217,7 @@ On a development machine, on 2026-12-14, after task 18. `src/frontend` is the tr
     { "wave": 13, "tasks": ["14"], "description": "USER ACTION: clips published while a producer runs, the cost beside a running workflow, the bound over a soak." },
     { "wave": 14, "tasks": ["15"], "description": "USER ACTION: the device's end state, and the results recorded here." },
     { "wave": 15, "tasks": ["18"], "description": "Follow-up before the pull request, on a development machine: the kinds of the Clips section by their names and its Actions column in view in a narrow window, with their tests, documents and checks." },
-    { "wave": 16, "tasks": ["17"], "description": "At the pull request, not before task 13 has passed: the change log entry, the other variants as the owner decides on Q4, the repository's checks." }
+    { "wave": 16, "tasks": ["17"], "description": "At the pull request, not before task 13 has passed: the change log entry, the backend tests in a check of the repository, the other variants as the owner decides on Q4, the repository's checks." }
   ]
 }
 ```
@@ -445,9 +485,15 @@ On a development machine, on 2026-12-14, after task 18. `src/frontend` is the tr
     - _Requirements: 15.2, 16.1, 16.2, 19.1, 19.2_
 
 - [ ] 17. At the pull request, not before task 13 has passed
-  - The entry in `edge-cv-portal/CHANGELOG.md`, where device features are entered too. It is left out of this branch until then, because the design lists `edge-cv-portal/` as not changed.
+  - The entry in `edge-cv-portal/CHANGELOG.md`, where device features are entered too. It was left out of this branch until then, because the design listed `edge-cv-portal/` as not changed.
+    - Done on 2026-12-17: the first entry under "Unreleased", "Added - LocalServer: list and play a deployed workflow's clips on the device". The branch took in `main` first, because `main` had put an entry in the same place. Design 14 now names the file among those changed at the pull request.
+  - The branch's backend tests in a check of the pull request. Until then no workflow of the repository and no step of the image build ran them.
+    - Done on 2026-12-17: the step "Workflow clip suites" of the job "Run the suites that need no image" in `.github/workflows/build-gate-suites.yml` runs the seven files (design 12 and 22). On a development machine the step's command gives 875 passed, and each of the job's steps that run there exits 0 ("Results at the pull request").
+    - No check runs the three frontend test files: no workflow of the repository runs the device web UI's tests.
   - Builds and device checks of the other variants, as the owner decides on Q4.
+    - Open. None was made. The two builds, 1.0.87 and 1.0.90, are of the JetPack 6 variant, and one JetPack 6 device ran 1.0.87. The owner decided that the pull request is opened now and not after a later stage. The pull request names the other variants as not verified and leaves a build of them before the merge to the owner.
   - The repository's checks on the pull request: tracked paths, the build gate suites, CodeQL.
+    - Open until the pull request has run them. They have never run on this branch.
   - _Requirements: 12.6_
 
 - [x] 18. Follow-up before the pull request: two points of the Clips section
@@ -458,6 +504,7 @@ On a development machine, on 2026-12-14, after task 18. `src/frontend` is the tr
     - A scripted browser reads the Kind column of every row against the kind of the row's record, over three clip folders: the check's folder with a clip of a kind without a name added, the records of the clips that the device of task 13 listed, and the records that the first producer's publisher writes for its clips.
     - Done: 118 tests in the three clip test files (110 before). In Chromium 153, Firefox 155 and WebKit 26.6: 31 of 31 checks over 51 clips, 25 of 25 over 192 and 25 of 25 over 250.
     - The names are a proposal of 2026-12-14, which the owner sees before the branch is pushed again (design 15).
+    - Done: the owner saw the four names and agreed to them, and the branch was pushed again on 2026-12-15.
     - _Requirements: 8.2, 8.4, 8.8, 9.3, 13.3_
   - [x] 18.2 The Actions column in view where the table is wider than its place (design 5.3 and 21)
     - `stickyColumns={{ last: 1 }}` on the table, with the Cloud column and without it.
@@ -486,6 +533,8 @@ On a development machine, on 2026-12-14, after task 18. `src/frontend` is the tr
 - **The upload is off on every device until its configuration turns it on.** A build from this branch uploads nothing by itself. Three of its rules are decisions the owner may want different (design 15): a key the section does not know switches the upload off, `requireFaceBlur` is off by default, and only clips of the last 24 hours are uploaded by default.
 - `maxBytesPerSecond` bounds an average, from one clip to the next, and the uploader aims at nine tenths of it. The traffic is not smoothed: an object leaves in pieces of about 1 MiB, each at the speed of the line (requirement 17.4, design 6). This is a fourth decision the owner may want different (design 15).
 - Tasks 16.1 to 16.5 use a stand-in for S3. Task 16.6 uploaded 24 clips from a device to a real bucket: it shows the device's credentials, the role's grant and the uplink for that device and that bucket, and nothing about a bucket in another region.
-- Task 18 came after the build and the device check. The component 1.0.87 does not hold it, and the next build of the branch carries it. Its four names of the kinds are a decision the owner may want different (design 15).
+- Task 18 came after the first build and the device check. The component 1.0.87 does not hold it. The component 1.0.90, built on 2026-12-15, does: its web UI image was read and holds the four names and the sticky column. The owner agreed to the four names of the kinds.
+- The head of the pull request is not a commit that was built. The builds are of `5083f5c2` (1.0.87) and of `9868c07b` (1.0.90). After `9868c07b` the branch took in `main` once more, and gained the change log entry, the step in the repository's checks and this record. None of those commits changes a file under `src/` or `test/` apart from what `main` itself brought.
+- Since the pull request the seven backend test files run in a check of the repository, under Python 3.11 with FastAPI 0.109.2. The JetPack 6 generation of the framework is still run by hand, in the JetPack 6 image, and so are the three frontend test files.
 - With few jest workers the device web UI's whole suite is not stable on the development machine. With 4 or 8 workers, test files that this change does not touch failed by their one-second waits, other files in each run, before task 18 and after it alike. Task 8 ran the suite with jest's own number of workers, one less than that machine's 48 cores, so that a worker ran one or two of the 55 test files. Task 18 ran it as a process of its own for each test file, four at a time, and every test passes.
 - Not verified by this plan: Safari and a browser on a phone; any variant other than JetPack 6 (Q4), apart from the uploader's S3 client, which was run in the JetPack 5 and 7 backend images; CodeQL on the branch, which runs at the pull request; the token path of the media route on a device with sign-in on; an upload to a bucket in another region.
