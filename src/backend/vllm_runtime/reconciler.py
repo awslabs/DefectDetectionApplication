@@ -365,5 +365,3 @@ class VllmReconciler:
             model_name, response.status_code, response.text,
         )
         return False
-
-# scratch: one more line, to make the recorded sha256 stale
