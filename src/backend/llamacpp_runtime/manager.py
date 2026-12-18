@@ -60,6 +60,15 @@ memory must cover its host requirement (``memory_budget``). Without them
 it chooses among all candidates, and one WARNING says that the memory
 check ran unverified. Then the engine is started.
 
+**The reload.** After a backend start, :meth:`~LlamaCppRuntimeManager.
+start_reload` starts one thread that waits ``RELOAD_START_DELAY_S`` and
+then requests the load of every model that is still ``STAGED``, one at a
+time and in name order. A load that the preflight refused is repeated
+after 30, 120 and 480 s, at most four attempts for a model, because what
+the preflight measures can settle shortly after a restart. A load that
+failed for another reason is not repeated, and a model that another
+request has loaded, is loading or has unloaded is left as it is.
+
 **Generation** talks to the model's engine process over loopback HTTP with
 ``httpx``. Every call opens its own client in an ``async with`` block, so a
 request that is cancelled, or cut off by the caller's time limit, closes
@@ -86,6 +95,7 @@ from typing import (
     AsyncIterator,
     Callable,
     Dict,
+    Iterable,
     List,
     Mapping,
     NamedTuple,
@@ -241,6 +251,19 @@ def _clipped(text: str, limit: int = _REASON_MAX_CHARS) -> str:
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
+def _preflight_refused(status: ModelStatus) -> bool:
+    """Whether a model is ``FAILED`` because the preflight refused its
+    load."""
+    return (status.state is ModelState.FAILED
+            and (status.reason or "").startswith(PREFLIGHT_REFUSED))
+
+
+def _listed(names: Iterable[str]) -> str:
+    """Names for a log line, separated by a comma and a space; ``nothing``
+    when there is none."""
+    return ", ".join(names) or "nothing"
+
+
 def _error_text(error: BaseException) -> str:
     """An error for a reason: its type and its text. An ``httpx`` error
     can have an empty text."""
@@ -357,6 +380,9 @@ class LlamaCppRuntimeManager:
         #: The model whose load the worker is running.
         self._loading: Optional[_Model] = None
         self._closed = False
+        #: The thread of the reload, and what ends its waits.
+        self._reload_thread: Optional[threading.Thread] = None
+        self._reload_stop = threading.Event()
 
     # ------------------------------------------------------- inspection
 
@@ -583,7 +609,8 @@ class LlamaCppRuntimeManager:
         the first signal. An engine that is still running then is killed.
 
         No unload is recorded, so the models are loaded again after a
-        backend start. Afterwards no load is accepted.
+        backend start. Afterwards no load is accepted. The reload ends as
+        well: its wait at once, and its thread before its next request.
         """
         with self._lock:
             self._closed = True
@@ -593,6 +620,8 @@ class LlamaCppRuntimeManager:
                 entry.cancel.set()
             loading = self._loading
             worker = self._worker
+            reload_thread = self._reload_thread
+        self._reload_stop.set()
         self._queue.put(None)
         processes = [entry.process for entry in entries
                      if entry.process is not None]
@@ -607,6 +636,8 @@ class LlamaCppRuntimeManager:
             process.wait_stopped(deadline)
         if worker is not None:
             worker.join(max(0.0, deadline - self._clock()))
+        if reload_thread is not None:
+            reload_thread.join(max(0.0, deadline - self._clock()))
         if entries:
             logger.info(
                 "llama.cpp runtime: shut down; stopped the engines of %s",
@@ -645,6 +676,189 @@ class LlamaCppRuntimeManager:
                 "llama.cpp model %s: the unload marker could not be "
                 "written; the unload succeeds, and the model is loaded "
                 "again after a backend start", model_name, exc_info=True)
+
+    # ------------------------------------------------------- the reload
+
+    def start_reload(
+        self,
+        *,
+        wait: Optional[Callable[[float], bool]] = None,
+        start_delay_s: Optional[float] = None,
+        backoff: Optional[Sequence[float]] = None,
+    ) -> None:
+        """Start the reload of the staged models after a backend start:
+        one daemon thread, ``llamacpp-reload``, which runs when this
+        returns. A second call starts no second thread, and a call after
+        :meth:`shutdown` starts none.
+
+        The thread first waits ``start_delay_s``. Then it takes one
+        snapshot, in name order, of the models that report ``STAGED`` and
+        of those that are ``FAILED`` with a ``preflight-refused:`` reason,
+        which only a load that a model component requested during the
+        wait can have left. Right after the snapshot it writes the
+        reload's line at INFO, whether or not the snapshot holds a name::
+
+            llama.cpp reload: to load: <names>; to repeat: <names>; not
+            requested: <name>=<STATE>, ...
+
+        The first list holds the ``STAGED`` models, the second the refused
+        ones, and the third every other model of :meth:`list_models` with
+        its state. A list without a name reads ``nothing``.
+
+        Then it makes up to ``len(backoff) + 1`` passes over the snapshot,
+        four on a device, and waits the next value of ``backoff`` before
+        every pass but the first. The first pass requests the load of each
+        model that is still ``STAGED`` and waits for that load to end
+        before it goes on, so the models load one at a time. A later pass
+        repeats the load of each model that the preflight refused, and the
+        passes end as soon as there is none. A refusal that the snapshot
+        found is that model's first attempt, so no model gets more
+        attempts than there are passes. A load that failed for another
+        reason is not repeated.
+
+        A model whose turn comes and that is ``LOADING``, ``READY`` or
+        ``UNLOADED`` by then, or no longer staged, is not requested,
+        because a model component or an operator got there first; one INFO
+        line names it and its state. A model that the preflight still
+        refuses after the last pass stays ``FAILED`` with its reason, and
+        one ERROR line says that the automatic retries are used up.
+
+        :meth:`shutdown` ends the wait and the thread. An error in the
+        thread is logged and reaches neither the backend nor the
+        Control_Server.
+
+        For tests: ``wait(seconds)`` waits and returns whether the
+        shutdown ended the wait (on a device, the wait on an event that
+        :meth:`shutdown` sets); ``start_delay_s``
+        (``RELOAD_START_DELAY_S``); and ``backoff``
+        (``RELOAD_RETRY_BACKOFF_SECONDS``).
+        """
+        if wait is None:
+            wait = self._reload_stop.wait
+        if start_delay_s is None:
+            start_delay_s = constants.RELOAD_START_DELAY_S
+        if backoff is None:
+            backoff = constants.RELOAD_RETRY_BACKOFF_SECONDS
+        with self._lock:
+            if self._reload_thread is not None or self._closed:
+                return
+            self._reload_thread = threading.Thread(
+                target=self._run_reload,
+                args=(wait, start_delay_s, tuple(backoff)),
+                name="llamacpp-reload", daemon=True)
+            self._reload_thread.start()
+
+    def _run_reload(self, wait: Callable[[float], bool],
+                    start_delay_s: float, backoff: Tuple[float, ...]) -> None:
+        """The reload thread. Whatever fails in it ends the reload and
+        nothing else."""
+        try:
+            self._reload(wait, start_delay_s, backoff)
+        except Exception:  # noqa: BLE001 - the backend goes on without it
+            logger.exception(
+                "llama.cpp reload: the reload failed and has ended; it "
+                "requests no further load")
+
+    def _reload(self, wait: Callable[[float], bool], start_delay_s: float,
+                backoff: Tuple[float, ...]) -> None:
+        """What the reload thread does (:meth:`start_reload`)."""
+        if wait(start_delay_s) or self._reload_stop.is_set():
+            return
+        statuses = self.list_models()
+        to_load = sorted(name for name, status in statuses.items()
+                         if status.state is ModelState.STAGED)
+        to_repeat = sorted(name for name, status in statuses.items()
+                           if _preflight_refused(status))
+        logger.info(
+            "llama.cpp reload: to load: %s; to repeat: %s; not requested: "
+            "%s", _listed(to_load), _listed(to_repeat),
+            _listed("{0}={1}".format(name, statuses[name].state.value)
+                    for name in sorted(statuses)
+                    if name not in to_load and name not in to_repeat))
+        attempts = len(backoff) + 1
+
+        # The first pass. A refusal that the snapshot found was that
+        # model's first attempt.
+        refused = list(to_repeat)
+        for name in to_load:
+            if self._reload_stop.is_set():
+                return
+            status = self.state(name)
+            if status.state is ModelState.STAGED:
+                self.request_load(name)
+                self._await_load(name)
+                status = self.state(name)
+            elif not _preflight_refused(status):
+                self._log_not_requested(name, status)
+                continue
+            if _preflight_refused(status):
+                refused.append(name)
+
+        # The later passes: the loads that the preflight refused.
+        for attempt, delay in enumerate(backoff, start=2):
+            refused = [name for name in sorted(refused)
+                       if self._reload_repeats(name)]
+            if not refused:
+                return
+            logger.warning(
+                "llama.cpp reload: refused by the preflight: %s; attempt "
+                "%d of %d follows in %g s", ", ".join(refused), attempt,
+                attempts, delay)
+            if wait(delay):
+                return
+            repeated = []
+            for name in refused:
+                if self._reload_stop.is_set():
+                    return
+                if not self._reload_repeats(name):
+                    continue
+                self.request_load(name)
+                self._await_load(name)
+                if _preflight_refused(self.state(name)):
+                    repeated.append(name)
+            refused = repeated
+
+        # A model that was unloaded or loaded while the last pass went on
+        # is no longer refused.
+        for name in sorted(refused):
+            if _preflight_refused(self.state(name)):
+                logger.error(
+                    "llama.cpp reload: %s is still refused by the "
+                    "preflight after %d attempts; the automatic retries "
+                    "are used up", name, attempts)
+
+    def _reload_repeats(self, model_name: str) -> bool:
+        """Whether the reload repeats the model's load: the model is still
+        staged, and still ``FAILED`` because the preflight refused it.
+        When not, one INFO line names the model and its state."""
+        status = self.state(model_name)
+        if _preflight_refused(status) and self._staged(model_name):
+            return True
+        self._log_not_requested(model_name, status)
+        return False
+
+    def _log_not_requested(self, model_name: str,
+                           status: ModelStatus) -> None:
+        """The line of a model of the snapshot that the reload does not
+        request when its turn comes."""
+        if not self._staged(model_name):
+            logger.info(
+                "llama.cpp reload: %s is no longer staged; not requested",
+                model_name)
+        else:
+            logger.info("llama.cpp reload: %s is %s; not requested",
+                        model_name, status.state.value)
+
+    def _await_load(self, model_name: str) -> None:
+        """Wait until the load worker has finished with the model's load,
+        whoever requested it. A model that is not ``LOADING`` is not
+        waited for. A shutdown ends the load, and with it the wait."""
+        with self._lock:
+            entry = self._models.get(model_name)
+            loading = (entry is not None
+                       and entry.status.state is ModelState.LOADING)
+        if loading:
+            entry.done.wait()
 
     # -------------------------------------------------- the load worker
 
