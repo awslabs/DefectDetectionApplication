@@ -84,6 +84,12 @@ MODEL = "model-a"
 OTHER = "model-b"
 MARKER = ".dda_explicit_unload"
 
+#: The one WARNING of a load whose repository carries no sizing values,
+#: as the repositories of this file do.
+UNVERIFIED = (
+    "llama.cpp model model-a: the repository carries no sizing values; the "
+    "memory check ran unverified")
+
 #: Made-up GPU UUIDs of the valid shape.
 ABSENT_GPU = "GPU-00000000-0000-0000-0000-0000000000aa"
 ALSO_ABSENT_GPU = "GPU-00000000-0000-0000-0000-0000000000bb"
@@ -481,16 +487,17 @@ def test_the_engine_is_started_on_the_weights_of_the_store_layout(runtime):
 
 
 def test_a_weights_file_that_is_missing_fails_the_load(runtime):
+    """The weights step asks its source for the file, and the source of
+    the harness answers 404."""
     document = runtime.stage(MODEL, weights=False)
 
     status = runtime.load(MODEL)
 
     path = os.path.join(
         weights_directory(runtime.weights_dir, document), "model-a.gguf")
-    assert status == ModelStatus(
-        ModelState.FAILED,
-        "weights-unavailable: the file {0} is not in the weights "
-        "store".format(path))
+    assert status.state is ModelState.FAILED
+    assert status.reason.startswith("weights-unavailable: ")
+    assert path in status.reason and "HTTP 404" in status.reason
     assert runtime.popen.calls == []
 
 
@@ -503,10 +510,11 @@ def test_a_weights_file_of_another_size_fails_the_load(runtime):
 
     status = runtime.load(MODEL)
 
-    assert status == ModelStatus(
-        ModelState.FAILED,
-        "weights-unavailable: the file {0} has 8 bytes, and 7 are "
-        "registered".format(path))
+    # The file of 8 bytes is discarded, and its download fails.
+    assert status.state is ModelState.FAILED
+    assert status.reason.startswith("weights-unavailable: ")
+    assert path in status.reason and "HTTP 404" in status.reason
+    assert not os.path.exists(path)
     assert runtime.popen.calls == []
 
     # With the registered size the next request loads the model.
@@ -834,9 +842,10 @@ def test_a_reasoning_setting_that_cannot_be_read_never_fails_a_load(
         runtime.close()
 
     assert len(setting.calls) == 1
+    # The setting's line, and then the one line of the load's preflight.
     assert messages(caplog, logging.WARNING) == [
         "llama.cpp runtime: the device reasoning setting could not be read "
-        "before a load"]
+        "before a load", UNVERIFIED]
 
 
 # ---------------------------------------------------------------------------
@@ -1154,7 +1163,9 @@ def test_an_unload_writes_no_marker_without_a_staged_repository(
     assert os.listdir(runtime.model_dir) == ["empty-directory"]
     assert runtime.manager.state(MODEL) == UNKNOWN_STATUS
     assert runtime.child(MODEL).returncode is not None
-    assert messages(caplog, logging.WARNING) == []
+    # The two unloads warn of nothing. The one line is of the model's
+    # load.
+    assert messages(caplog, logging.WARNING) == [UNVERIFIED]
 
 
 def test_an_unload_kills_an_engine_that_ignores_the_signal(runtime, caplog):

@@ -31,10 +31,10 @@ The transitions:
   ``repository-invalid:``, and nothing is queued.
 * A load is requested for a model that is ``LOADING`` or ``READY``:
   nothing changes, and ``model.json`` is not read.
-* While ``LOADING``: weights that are missing or of another size give
-  ``FAILED`` with ``weights-unavailable:``; a preflight that refuses,
-  ``preflight-refused:``; an engine that exits before it is healthy,
-  ``engine-start-failed:``; one that is not healthy in time,
+* While ``LOADING``: weights that cannot be brought into the weights
+  store give ``FAILED`` with ``weights-unavailable:``; a preflight that
+  refuses, ``preflight-refused:``; an engine that exits before it is
+  healthy, ``engine-start-failed:``; one that is not healthy in time,
   ``engine-start-timeout:``. A healthy engine gives ``READY``.
 * The engine of a ``READY`` model exits: ``FAILED`` with
   ``engine-exited:``.
@@ -42,12 +42,23 @@ The transitions:
   the unload marker is written and the engine is stopped.
 
 A ``FAILED`` reason starts with exactly one of the six category tokens.
-While a model is ``LOADING`` its status reason is a progress phrase.
+While a model is ``LOADING`` its status reason is a progress phrase, which
+holds the byte counts while the model's weights are downloaded.
 
 **Loads** run one at a time on one worker thread. A load request answers at
 once: it validates ``model.json``, queues the load and returns ``LOADING``.
 Each model has a cancel flag, checked between the steps of its load and in
 every wait, so an unload ends a load that is under way.
+
+**The steps of a load.** The weights step (``weights.ensure_files``)
+verifies the model's files in the weights store and downloads those that
+are missing. The preflight lists the GPUs, reads the allow-list of the
+LocalServer configuration and chooses the GPU. With the sizing values of
+the repository it chooses among the candidates whose free memory less a
+safety margin covers the model's GPU requirement, and the host's available
+memory must cover its host requirement (``memory_budget``). Without them
+it chooses among all candidates, and one WARNING says that the memory
+check ran unverified. Then the engine is started.
 
 **Generation** talks to the model's engine process over loopback HTTP with
 ``httpx``. Every call opens its own client in an ``async with`` block, so a
@@ -91,7 +102,9 @@ from llamacpp_runtime import (
     engine_process,
     gpu,
     localserver_config,
+    memory_budget,
     repository,
+    weights,
 )
 from llamacpp_runtime.engine_process import (
     ENGINE_EXITED,
@@ -102,6 +115,7 @@ from llamacpp_runtime.engine_process import (
     EngineStartError,
 )
 from llamacpp_runtime.repository import RepositoryInvalid, RepositorySpec
+from vllm_runtime import memory_budget as host_memory
 from vllm_runtime.generation_metrics import GenerationPhaseBreakdown
 from vllm_runtime.manager import (
     GenerationError,
@@ -125,8 +139,13 @@ FAILURE_CATEGORIES = (
 #: The status reason of a ``LOADING`` model: where its load is.
 PROGRESS_QUEUED = "waiting for the load worker"
 PROGRESS_WEIGHTS = "locating weights"
+#: While the weights step downloads: the bytes of the model's files that
+#: the weights store holds, and the bytes of all of them, in GiB.
+PROGRESS_DOWNLOAD = "downloading weights {0:.1f} of {1:.1f} GiB"
 PROGRESS_PREFLIGHT = "choosing a GPU"
 PROGRESS_ENGINE = "starting engine"
+
+GIB = 1024 ** 3
 
 #: The finding of the control-token check.
 CONTROL_TOKEN_REASON = (
@@ -292,6 +311,10 @@ class LlamaCppRuntimeManager:
     configuration (the Greengrass reader of ``localserver_config``);
     ``engine_factory(spec, weights_dir, gpu_uuid, on_exit)``
     (:class:`~llamacpp_runtime.engine_process.EngineProcess`);
+    ``ensure_files(spec, weights_dir, progress, cancel)``, the weights
+    step of a load, which returns the model's directory in the weights
+    store once every file is verified there (``weights.ensure_files``,
+    which downloads from ``huggingface.co``);
     ``stop_grace_s``, the one deadline of :meth:`shutdown`
     (``ENGINE_STOP_GRACE_S``); and ``clock``, which must be the clock of
     the engine processes (``time.monotonic``).
@@ -309,6 +332,7 @@ class LlamaCppRuntimeManager:
         list_gpus: Optional[Callable[[], Sequence[gpu.Gpu]]] = None,
         config_reader: Optional[Callable[[], Any]] = None,
         engine_factory: Optional[Callable[..., Any]] = None,
+        ensure_files: Optional[Callable[..., str]] = None,
         stop_grace_s: Optional[float] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -320,6 +344,7 @@ class LlamaCppRuntimeManager:
         self._list_gpus = list_gpus or gpu.list_gpus
         self._config_reader = config_reader
         self._engine_factory = engine_factory or EngineProcess
+        self._ensure_files = ensure_files or weights.ensure_files
         self._stop_grace_s = (
             stop_grace_s if stop_grace_s is not None
             else constants.ENGINE_STOP_GRACE_S)
@@ -648,10 +673,10 @@ class LlamaCppRuntimeManager:
         category = WEIGHTS_UNAVAILABLE
         try:
             self._begin_step(entry, PROGRESS_WEIGHTS)
-            weights_dir = self._locate_weights(entry.spec)
+            weights_dir = self._ensure_weights(entry)
             category = PREFLIGHT_REFUSED
             self._begin_step(entry, PROGRESS_PREFLIGHT)
-            chosen = self._choose_gpu(entry.name)
+            chosen = self._choose_gpu(entry.name, entry.spec)
             category = ENGINE_START_FAILED
             self._begin_step(entry, PROGRESS_ENGINE)
             # Here, off the event loop, so that the model's first request
@@ -753,46 +778,48 @@ class LlamaCppRuntimeManager:
             entry.process = None
         self._log_transition(process.model_name, previous, failed)
 
-    def _locate_weights(self, spec: RepositorySpec) -> str:
-        """The directory of the model's weight files in the weights store,
-        ``{weights_dir}/{owner}--{name}/{revision}``, after every file was
-        found there with its registered size."""
-        owner, _, name = spec.huggingface_repo.partition("/")
-        directory = _path_under(
-            self.weights_dir, "{0}--{1}".format(owner, name), spec.revision)
-        if directory is None:
-            raise _LoadFailure(
-                WEIGHTS_UNAVAILABLE,
-                "the weights of {0} at {1} are not below the weights store "
-                "{2}".format(spec.huggingface_repo, spec.revision,
-                             self.weights_dir))
-        for entry in spec.files:
-            path = _path_under(directory, entry.path)
-            if path is None:
-                raise _LoadFailure(
-                    WEIGHTS_UNAVAILABLE,
-                    "the file {0} is not below {1}".format(
-                        entry.path, directory))
-            try:
-                size = os.path.getsize(path) if os.path.isfile(path) else None
-            except OSError:
-                size = None
-            if size is None:
-                raise _LoadFailure(
-                    WEIGHTS_UNAVAILABLE,
-                    "the file {0} is not in the weights store".format(path))
-            if size != entry.size:
-                raise _LoadFailure(
-                    WEIGHTS_UNAVAILABLE,
-                    "the file {0} has {1} bytes, and {2} are "
-                    "registered".format(path, size, entry.size))
-        return directory
+    def _ensure_weights(self, entry: _Model) -> str:
+        """The weights step of a load: the model's directory in the
+        weights store, ``{weights_dir}/{owner}--{name}/{revision}``, once
+        every file of the model is verified there. A file that is missing
+        is downloaded, and the model's status reason then holds the byte
+        counts. An unload ends the step, in a download and in a wait."""
+        reporting = threading.Event()
+        reporting.set()
 
-    def _choose_gpu(self, model_name: str) -> gpu.Gpu:
-        """The preflight of this stage: list the GPUs, read the allow-list
-        of the LocalServer configuration, and choose the candidate with
-        the most free memory. A model's memory requirement is not known
-        yet, so every candidate qualifies."""
+        def progress(downloaded: int, total: int) -> None:
+            status = ModelStatus(
+                ModelState.LOADING,
+                PROGRESS_DOWNLOAD.format(downloaded / GIB, total / GIB))
+            with self._lock:
+                # Only while the step runs: a report that comes later
+                # must not change the status of a model that serves.
+                if reporting.is_set():
+                    entry.status = status
+
+        try:
+            return self._ensure_files(
+                entry.spec, self.weights_dir, progress, entry.cancel)
+        except weights.WeightsCancelled:
+            raise _LoadCancelled() from None
+        except weights.WeightsUnavailable as error:
+            raise _LoadFailure(WEIGHTS_UNAVAILABLE, str(error)) from error
+        finally:
+            with self._lock:
+                reporting.clear()
+
+    def _choose_gpu(self, model_name: str, spec: RepositorySpec) -> gpu.Gpu:
+        """The preflight: list the GPUs, read the allow-list of the
+        LocalServer configuration, and choose the candidate with the most
+        free memory among those that can hold the model.
+
+        With the sizing values of its repository, a candidate holds the
+        model when its free memory less the safety margin covers the
+        model's GPU requirement, and the host's available memory must
+        cover its host requirement as well. Without them every candidate
+        qualifies and the host is not compared: one WARNING says that the
+        memory check ran unverified. A refusal for memory states every
+        term of the calculation and the measured values."""
         try:
             gpus = self._list_gpus()
         except gpu.GpuListingError as error:
@@ -810,20 +837,61 @@ class LlamaCppRuntimeManager:
             # A configuration that cannot be read is never taken for one
             # without an allow-list.
             raise _LoadFailure(PREFLIGHT_REFUSED, str(error)) from error
-        selection = gpu.select_gpu(gpus, allow_list, 0, 0)
+        requirement = memory_budget.model_requirement(
+            spec.sizing, spec.engine_configuration,
+            spec.mmproj_file is not None)
+        if requirement is None:
+            required, margin = 0, 0
+        else:
+            required = requirement.gpu_required_bytes
+            margin = memory_budget.VRAM_SAFETY_MARGIN_BYTES
+        selection = gpu.select_gpu(gpus, allow_list, required, margin)
         for uuid in selection.missing:
             logger.warning(
                 "llama.cpp model %s: the GPU %s, listed in %s, is not "
                 "present and is skipped", model_name, uuid,
                 gpu.TEXT_GENERATION_GPUS_KEY)
-        if selection.gpu is None:
+        if allow_list and not selection.candidates:
+            # None of the listed GPUs is present. No memory was compared.
             raise _LoadFailure(PREFLIGHT_REFUSED, selection.refusal)
+        if requirement is None:
+            logger.warning(
+                "llama.cpp model %s: the repository carries no sizing "
+                "values; the memory check ran unverified", model_name)
+        if selection.gpu is None:
+            refusal = selection.refusal
+            if requirement is not None:
+                refusal = "{0}; {1}".format(refusal, requirement.gpu_terms())
+            raise _LoadFailure(PREFLIGHT_REFUSED, refusal)
         chosen = selection.gpu
         logger.info(
             "llama.cpp model %s: chose GPU %d (%s, %s) with %d MiB free",
             model_name, chosen.index, chosen.uuid, chosen.name,
             chosen.memory_free_mib)
+        if requirement is not None:
+            self._check_host_memory(model_name, requirement, chosen)
         return chosen
+
+    @staticmethod
+    def _check_host_memory(model_name: str,
+                           requirement: memory_budget.Requirement,
+                           chosen: gpu.Gpu) -> None:
+        """The last step of the preflight: the host's available memory
+        must cover the model's host requirement. A reading that cannot be
+        taken refuses nothing."""
+        reading = host_memory.read_memory()
+        if reading is None:
+            logger.warning(
+                "llama.cpp model %s: the host's available memory could not "
+                "be read; the host memory check was skipped", model_name)
+        verdict = memory_budget.device_fit(
+            requirement, chosen.free_bytes,
+            reading.available_bytes if reading is not None else None)
+        if not verdict.fits:
+            raise _LoadFailure(
+                PREFLIGHT_REFUSED,
+                "{0}; the GPU is GPU {1} ({2}, {3})".format(
+                    verdict.reason, chosen.index, chosen.uuid, chosen.name))
 
     # ------------------------------------------------------- generation
 

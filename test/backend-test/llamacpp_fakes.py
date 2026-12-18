@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Fakes for the llama.cpp runtime tests (llamacpp-engine-support): a child
-process and an engine HTTP server. No test starts a real engine, touches a
-GPU or needs the engine binary.
+process, an engine HTTP server and a source of weight files. No test starts
+a real engine, touches a GPU, needs the engine binary or makes a request
+outside its process.
 
 Standard library only, and Python 3.10 syntax, because the host suites and
 the container suites import this one module.
@@ -53,6 +54,17 @@ waits before it answers, until the test releases it or the client closes
 the connection. A ``Hold`` can also stand between two lines of a
 ``Stream``, which keeps the stream open.
 
+:func:`weights_source` makes an in-process source for the weights step of
+a load, which answers every request with 404 and records it. A manager of
+a test gets ``bound_ensure_files(source)`` as its weights step: the real
+step, which asks that source and never ``huggingface.co``::
+
+    source = weights_source()
+    manager = LlamaCppRuntimeManager(
+        ..., ensure_files=bound_ensure_files(source))
+    ...
+    assert source.requests == []       # every file was in the store
+
 :class:`RuntimeHarness` puts the real runtime manager on these fakes, over
 temporary directories, with a scripted GPU listing and component
 configuration. It imports the runtime when it is created, not when this
@@ -63,8 +75,11 @@ module is imported::
     assert runtime.load("model-a").state.value == "READY"
     runtime.engine("model-a").chat = [Json(completion("4"))]
     text = asyncio.run(runtime.manager.generate("model-a", "2+2?"))
+    assert runtime.weights_source.requests == []
     runtime.close()                           # at the end of the test
 """
+import functools
+import hashlib
 import http.server
 import json
 import os
@@ -755,16 +770,24 @@ def root_owned_directory(path):
     return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
 
 
+def weights_sha256(size):
+    """The SHA-256 of the ``size`` bytes that :func:`write_weights` writes
+    for a file of that size."""
+    return hashlib.sha256(b"\0" * size).hexdigest()
+
+
 def repository_document(model_name="model-a", projector=True, **settings):
     """A valid ``model.json`` document: one model file of 11 bytes, with
     ``projector`` a projector file of 7 bytes, and the engine settings
-    with ``settings`` over them."""
+    with ``settings`` over them. Each file is registered with the SHA-256
+    of the bytes :func:`write_weights` writes for it, so that the weights
+    step of a load verifies a staged model's files."""
     files = [{"role": "model", "path": model_name + ".gguf", "size": 11,
-              "sha256": "0" * 64}]
+              "sha256": weights_sha256(11)}]
     if projector:
         files.append({"role": "mmproj",
                       "path": "mmproj-" + model_name + ".gguf", "size": 7,
-                      "sha256": "1" * 64})
+                      "sha256": weights_sha256(7)})
     configuration = {
         "ctx_size": 4096, "image_min_tokens": 1024, "image_max_tokens": None,
         "cache_ram_mib": 0, "target_gpu_memory_mib": None}
@@ -819,6 +842,42 @@ def stage_repository(model_dir, weights_dir, model_name="model-a",
     return document
 
 
+def weights_source():
+    """A new in-process source for the weights step of a load
+    (``llamacpp_runtime.weights.ensure_files``). It answers every request
+    with 404, and records the URL and the headers of each in its
+    ``requests``, in order. So a model that is staged with its files loads
+    without a request, and one that is staged without them fails at once,
+    on any host."""
+    def source(url, headers):
+        source.requests.append((url, dict(headers)))
+        return 404, {}, iter(())
+
+    source.requests = []
+    return source
+
+
+def _no_wait(seconds, cancel):
+    """The pause between two attempts of a download, in a test: none."""
+
+
+def _one_tebibyte_free(path):
+    return 2 ** 40
+
+
+def bound_ensure_files(source):
+    """The weights step for the manager of a test: the real
+    ``llamacpp_runtime.weights.ensure_files``, bound to the in-process
+    ``source(url, headers)``, to a wait that returns at once and to a
+    free-space reader that reports 1 TiB. The clock is the real one. With
+    it a load makes no request outside the test's process."""
+    from llamacpp_runtime import weights
+
+    return functools.partial(
+        weights.ensure_files, source=source, wait=_no_wait,
+        free_space=_one_tebibyte_free)
+
+
 class RuntimeHarness:
     """The runtime manager on the fakes (module docstring).
 
@@ -833,6 +892,10 @@ class RuntimeHarness:
       function is called for the list.
     * ``config``: what the read of the component configuration returns;
       an exception is raised instead.
+    * ``weights_source``: the source that the weights step of every load
+      asks for a file that is not in the weights store, a
+      :func:`weights_source` unless a test sets another
+      ``source(url, headers)``.
     * ``engine_options``: keyword options of every engine process the
       manager creates (``health_probe``, ``start_timeout_s``, ``clock``,
       ``environ`` and the others of ``EngineProcess``).
@@ -841,7 +904,8 @@ class RuntimeHarness:
 
     ``processes`` holds every engine process the manager created.
     Keyword arguments beyond ``popen`` and ``reasoning_setting`` go to the
-    manager.
+    manager. Its weights step is ``bound_ensure_files`` on
+    ``weights_source``, unless a test passes its own ``ensure_files``.
     """
 
     def __init__(self, root, popen=None, reasoning_setting=None,
@@ -869,7 +933,12 @@ class RuntimeHarness:
         self.engine_class = EngineProcess
         self.processes = []
         self._popens = [self.popen]
+        self.weights_source = weights_source()
         manager_options.setdefault("stop_grace_s", 2.0)
+        # The real weights step, on the source this harness has at the
+        # time of a request.
+        manager_options.setdefault("ensure_files", bound_ensure_files(
+            lambda url, headers: self.weights_source(url, headers)))
         self.manager = LlamaCppRuntimeManager(
             model_dir=self.model_dir, weights_dir=self.weights_dir,
             reasoning_setting=reasoning_setting, list_gpus=self._list_gpus,

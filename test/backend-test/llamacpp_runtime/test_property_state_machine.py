@@ -32,6 +32,14 @@ the transition table, with the one worker that runs the loads in the order
 of their requests. After every event the manager must settle in the states
 the reference gives, for all three models at once.
 
+The step outcomes are those of the real steps. The weights step runs on
+what the sequence put into the weights store, a file that is verified,
+missing, short, corrupt or partly downloaded, and on an in-process source
+that has no file, serves it, serves it after two busy answers, or cannot
+be reached. The preflight runs on a GPU listing, a component configuration
+and a host memory reading that the sequence chose, for repositories with
+and without sizing values. No request leaves the test's process.
+
 Runs under ``--noconftest`` and needs pytest, Hypothesis, Requests and
 httpx.
 
@@ -41,6 +49,7 @@ Run (finite, non-watch):
         -q -p no:cacheprovider --noconftest
 """
 import contextlib
+import json
 import logging
 import os
 import re
@@ -57,12 +66,15 @@ from llamacpp_fakes import (
     SERVER_BIN,
     ChildScript,
     FakePopen,
+    bound_ensure_files,
     free_port_range,
     repository_document,
     root_owned_directory,
     stage_repository,
     wait_until,
     weights_directory,
+    weights_sha256,
+    weights_source,
     write_weights,
 )
 from llamacpp_runtime.engine_process import (
@@ -81,6 +93,7 @@ from llamacpp_runtime.manager import (
     WEIGHTS_UNAVAILABLE,
     LlamaCppRuntimeManager,
 )
+from vllm_runtime import memory_budget as host_memory
 from vllm_runtime.manager import ModelState
 
 NAMES = ("m0", "m1", "m2")
@@ -91,20 +104,50 @@ PORT_RANGE = free_port_range(2)
 
 GPU = Gpu(index=0, uuid=GPU_UUID, name="Tesla PG500-216",
           memory_total_mib=32768, memory_used_mib=10, memory_free_mib=32484)
+#: The same card with less free memory than any model with sizing values
+#: needs: the runtime's overhead alone is 1,536 MiB.
+BUSY_GPU = Gpu(index=0, uuid=GPU_UUID, name="Tesla PG500-216",
+               memory_total_mib=32768, memory_used_mib=31470,
+               memory_free_mib=1024)
 ABSENT_UUID = "GPU-00000000-0000-0000-0000-0000000000ff"
 
-#: What the staged ``model.json`` of a model holds: a valid document, or
-#: one of three that the parser rejects.
-DOCUMENTS = ("valid", "not-json", "other-engine", "other-name")
+#: What the staged ``model.json`` of a model holds: a valid document
+#: without or with sizing values, or one of three that the parser rejects.
+DOCUMENTS = ("valid", "sized", "not-json", "other-engine", "other-name")
+#: The documents the parser accepts.
+VALID = ("valid", "sized")
 #: How the engine of a load behaves: healthy at once, healthy when the
 #: sequence releases it, gone before it is healthy, or never healthy.
 PLANS = ("ready", "hold", "exit", "timeout")
-#: What the preflight finds when a load reaches it.
+#: What the preflight finds when a load reaches it. The last three matter
+#: to a model with sizing values only: a GPU and a host with too little
+#: free memory for it, and a host whose memory cannot be read.
 PREFLIGHTS = ("ok", "gpus-unlistable", "config-raises", "config-empty",
               "config-list", "config-no-shadow", "malformed-allow-list",
-              "none-present")
-#: The weights of a model in the weights store.
-WEIGHTS = ("present", "missing", "short")
+              "none-present", "gpu-short", "host-short", "host-unreadable")
+#: The outcomes that refuse a model with sizing values and no other.
+MEMORY_SHORT = ("gpu-short", "host-short")
+#: The outcomes that refuse no model.
+NO_REFUSAL = ("ok", "host-unreadable")
+#: The weights of a model in the weights store: its file with the
+#: registered bytes, that file with a marker of another modification time,
+#: no file, a file of 3 bytes, a file of the registered size with other
+#: bytes, and the first 4 bytes of a download.
+WEIGHTS = ("present", "stale-marker", "missing", "short", "corrupt",
+           "partial")
+#: The weights the weights step verifies without a request.
+VERIFIABLE = ("present", "stale-marker")
+#: The source the weights step asks for a file it does not have: one
+#: without the file (404), one that serves it, one that answers 429 twice
+#: and serves it then, and one that cannot be reached.
+SOURCES = ("absent", "serving", "busy", "unreachable")
+#: The sources that bring a file into the store.
+SERVING = ("serving", "busy")
+
+#: The bytes of each model's one file, as ``write_weights`` writes them.
+CONTENT = b"\0" * 11
+
+GIB = 1024 ** 3
 
 
 #: A transition as the manager logs it: the model, the two states and,
@@ -192,7 +235,18 @@ def document_of(name, kind):
         document["engine"] = "vllm"
     elif kind == "other-name":
         document["model_name"] = name + "-renamed"
+    elif kind == "sized":
+        # About 1,536 MiB on the GPU and 4 GiB on the host.
+        document["sizing"] = {
+            "gpu_weights_bytes": 11, "kv_bytes_per_token": 1,
+            "host_resident_small_bytes": 0}
     return document
+
+
+def meminfo(available_bytes):
+    """The two lines of ``/proc/meminfo`` the preflight reads."""
+    return "MemTotal:       {0} kB\nMemAvailable:   {1} kB\n".format(
+        128 * GIB // 1024, available_bytes // 1024)
 
 
 # ---------------------------------------------------------------------------
@@ -214,11 +268,15 @@ class Reference:
         self.staged = dict(staged)          # name -> a document kind, or None
         self.marker = {name: False for name in NAMES}
         self.weights = {name: "present" for name in NAMES}
+        self.source = "absent"
         self.preflight = "ok"
         self.tracked = {}
         self.queue = []
         self.held = None
         self.plans = {}
+        #: Whether the repository a load was requested for carries sizing
+        #: values: a load keeps the ``model.json`` of its request.
+        self.sized = {}
 
     def expected(self, name):
         if name in self.tracked:
@@ -242,23 +300,41 @@ class Reference:
         if self.staged[name] is None:
             self.tracked.pop(name, None)
             return "UNKNOWN"
-        if self.staged[name] != "valid":
+        if self.staged[name] not in VALID:
             self.tracked[name] = ("FAILED", REPOSITORY_INVALID)
             return "FAILED"
         self.marker[name] = False
         self.tracked[name] = ("LOADING", PROGRESS_QUEUED)
         self.plans[name] = plan
+        self.sized[name] = self.staged[name] == "sized"
         self.queue.append(name)
         self._work()
         return "LOADING"
+
+    def _weights_arrive(self, name):
+        """The weights step of a load: the file is verified in the store,
+        or the source brings it there, where it stays."""
+        if self.weights[name] in VERIFIABLE:
+            return True
+        if self.source in SERVING:
+            self.weights[name] = "present"
+            return True
+        return False
+
+    def _refused(self, name):
+        """The preflight of a load. The memory is compared only for a
+        repository with sizing values."""
+        if self.preflight in MEMORY_SHORT:
+            return self.sized[name]
+        return self.preflight not in NO_REFUSAL
 
     def _work(self):
         while self.held is None and self.queue:
             name = self.queue.pop(0)
             plan = self.plans[name]
-            if self.weights[name] != "present":
+            if not self._weights_arrive(name):
                 self.tracked[name] = ("FAILED", WEIGHTS_UNAVAILABLE)
-            elif self.preflight != "ok":
+            elif self._refused(name):
                 self.tracked[name] = ("FAILED", PREFLIGHT_REFUSED)
             elif plan == "ready":
                 self.tracked[name] = ("READY", None)
@@ -327,6 +403,10 @@ class Device:
         self.weights_dir = os.path.join(root, "weights")
         os.makedirs(self.model_dir)
         self.preflight = "ok"
+        self.source = "absent"
+        self.busy = 0
+        #: The source without a file, which records what it is asked for.
+        self.weights_source = weights_source()
         self.plans = {}
         self.releases = {}
         self.popens = []
@@ -334,19 +414,51 @@ class Device:
             write_weights(self.weights_dir, document_of(name, "valid"))
             if staged[name] is not None:
                 self.stage(name, staged[name])
+        # The host memory the preflight reads is this device's.
+        self._meminfo_reader = host_memory._default_proc_meminfo_reader
+        host_memory._default_proc_meminfo_reader = self._read_meminfo
         self.manager = LlamaCppRuntimeManager(
             model_dir=self.model_dir, weights_dir=self.weights_dir,
             list_gpus=self._list_gpus, config_reader=self._read_config,
-            engine_factory=self._engine, stop_grace_s=2.0)
+            engine_factory=self._engine,
+            ensure_files=bound_ensure_files(self._source), stop_grace_s=2.0)
 
     # --------------------------------------------- the manager's injections
+
+    def _source(self, url, headers):
+        """The in-process source of the weights step. Every request is for
+        the one file of one of the three models."""
+        assert url in [
+            "https://huggingface.co/org/{0}/resolve/{1}/{0}.gguf".format(
+                name, "a" * 40) for name in NAMES], url
+        if self.source == "absent":
+            return self.weights_source(url, headers)
+        if self.source == "unreachable":
+            raise ConnectionError("the network is unreachable")
+        if self.source == "busy" and self.busy:
+            self.busy -= 1
+            return 429, {}, iter(())
+        first = 0
+        if "Range" in headers:
+            first = int(re.fullmatch(
+                "bytes=([0-9]+)-", headers["Range"]).group(1))
+            return 206, {"Content-Range": "bytes {0}-{1}/{2}".format(
+                first, len(CONTENT) - 1, len(CONTENT))}, iter(
+                    [CONTENT[first:]])
+        return 200, {}, iter([CONTENT])
+
+    def _read_meminfo(self):
+        if self.preflight == "host-unreadable":
+            raise OSError("/proc/meminfo cannot be read")
+        return meminfo(
+            1 * GIB if self.preflight == "host-short" else 64 * GIB)
 
     def _list_gpus(self):
         if self.preflight == "gpus-unlistable":
             raise GpuListingError(
                 "nvidia-smi could not be run: [Errno 2] No such file or "
                 "directory: 'nvidia-smi'")
-        return [GPU]
+        return [BUSY_GPU if self.preflight == "gpu-short" else GPU]
 
     def _read_config(self):
         if self.preflight == "config-raises":
@@ -401,17 +513,34 @@ class Device:
         shutil.rmtree(os.path.join(self.model_dir, name), ignore_errors=True)
 
     def set_weights(self, name, kind):
+        """Put the model's file into the weights store as ``kind`` says,
+        in place of whatever the store holds for it."""
         document = document_of(name, "valid")
         path = os.path.join(weights_directory(self.weights_dir, document),
                             name + ".gguf")
-        if kind == "missing":
-            if os.path.exists(path):
-                os.unlink(path)
-        else:
-            write_weights(self.weights_dir, document)
-            if kind == "short":
-                with open(path, "wb") as handle:
-                    handle.write(b"\0" * 3)
+        marker, part = path + ".dda-verified.json", path + ".part"
+        for leftover in (path, marker, part):
+            if os.path.lexists(leftover):
+                os.unlink(leftover)
+        content = {"present": CONTENT, "stale-marker": CONTENT,
+                   "short": CONTENT[:3],
+                   "corrupt": b"\1" * len(CONTENT)}.get(kind)
+        if content is not None:
+            with open(path, "wb") as handle:
+                handle.write(content)
+        if kind == "partial":
+            with open(part, "wb") as handle:
+                handle.write(CONTENT[:4])
+        if kind == "stale-marker":
+            with open(marker, "w", encoding="utf-8") as handle:
+                json.dump({"sha256": weights_sha256(len(CONTENT)),
+                           "size": len(CONTENT),
+                           "mtime_ns": os.stat(path).st_mtime_ns - 1},
+                          handle)
+
+    def set_source(self, kind):
+        self.source = kind
+        self.busy = 2 if kind == "busy" else 0
 
     def load(self, name, plan, queues):
         if queues:
@@ -456,9 +585,12 @@ class Device:
                       if child.returncode is None)
 
     def close(self):
-        self.manager.shutdown()
-        for popen in self.popens:
-            popen.close()
+        try:
+            self.manager.shutdown()
+            for popen in self.popens:
+                popen.close()
+        finally:
+            host_memory._default_proc_meminfo_reader = self._meminfo_reader
 
 
 # ---------------------------------------------------------------------------
@@ -466,9 +598,9 @@ class Device:
 # ---------------------------------------------------------------------------
 
 plans = st.sampled_from(("ready", "hold") + PLANS)
-documents = st.sampled_from(("valid",) + DOCUMENTS)
+documents = st.sampled_from(VALID + DOCUMENTS)
 initially_staged = st.fixed_dictionaries({
-    name: st.sampled_from(("valid", "valid", "valid", "not-json", None))
+    name: st.sampled_from(("valid", "valid", "sized", "not-json", None))
     for name in NAMES})
 
 
@@ -487,6 +619,8 @@ def events_after(reference):
         st.tuples(st.just("unstage"), names),
         st.tuples(st.just("weights"), names, st.sampled_from(
             ("present", "present") + WEIGHTS)),
+        st.tuples(st.just("source"), st.sampled_from(
+            ("absent",) + SOURCES)),
         st.tuples(st.just("preflight"), st.sampled_from(
             ("ok", "ok", "ok") + PREFLIGHTS)),
     ]
@@ -516,7 +650,7 @@ def apply(event, device, reference):
     if kind == "load":
         untouched = reference.state(name) in ("LOADING", "READY")
         status, children = manager.state(name), device.children()
-        queues = not untouched and reference.staged[name] == "valid"
+        queues = not untouched and reference.staged[name] in VALID
         answer = device.load(name, event[2], queues)
         assert answer == reference.load(name, event[2]), event
         if untouched:
@@ -539,6 +673,9 @@ def apply(event, device, reference):
     elif kind == "weights":
         device.set_weights(name, event[2])
         reference.weights[name] = event[2]
+    elif kind == "source":
+        device.set_source(name)
+        reference.source = name
     else:
         device.preflight = reference.preflight = name
 
@@ -551,7 +688,8 @@ def test_every_model_follows_the_transition_table(staged, data):
     **Validates: Requirements 3.3, 3.4, 3.5, 3.6, 19.2**
 
     For any sequence of load requests, unload requests, step outcomes,
-    child exits and changes of ``model.json`` over three models: after
+    child exits and changes of ``model.json`` over three models, with the
+    outcomes of the weights step and of the preflight among them: after
     every event each model is in the state the transition table gives, so
     a failure changes only its own model's state; a load request answers
     with the state the table gives, and for a ``LOADING`` or ``READY``
