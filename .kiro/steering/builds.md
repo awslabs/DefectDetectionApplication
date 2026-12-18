@@ -210,6 +210,10 @@ an intended edit.
   script's text without its image save block (around `save_image_tar`). Only
   a change outside that block makes this baseline stale.
 
+The directory also holds `src_backend_pip_constraints_jp6.sha256.txt`, the
+record of the three JP6 lists. It has its own rule, under "Pinned Python
+packages (JP6)" below.
+
 A change to one of these scripts must update its baseline **in the same
 commit**, although the suite's code and its failure message call the
 baselines frozen. The gate in `build-custom.sh` does not run this suite, so
@@ -267,9 +271,38 @@ vLLM layer install.
   that it does not: every package it names is in `requirements-py310.txt` as
   well, and ten of its versions are replaced before the image is finished,
   so its alerts would be doubles or would name versions that the image does
-  not ship. A Dependabot pull request against a list is a notice: it changes
-  one file, and a version changes together with a build and a check on a
-  device.
+  not ship.
+- **A change of a list writes the record of the lists anew in the same
+  commit.**
+  `test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_jp6.sha256.txt`
+  holds the sha256 of each of the three lists, one line for each, as
+  `sha256sum` prints it. From the repository root:
+  ```
+  sha256sum src/backend/pip_constraints/jp6/* \
+    > test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_jp6.sha256.txt
+  ```
+  Then run the suite above. It fails while a list differs from its line of
+  the record, while a list has no line there and while the record is
+  missing: the suite never writes this record, unlike the script baselines
+  of that directory. It also fails while the two Python 3.10 lists hold a
+  package at two versions, unless the header of
+  `py310-before-vllm.constraints` names the package, and while a package
+  that the header names has one version in both. Say in the commit which
+  version changed and why. Do NOT weaken or delete the two tests, and do
+  NOT write the record anew for a change of a list that you did not make
+  yourself.
+- **A Dependabot pull request against a list is a notice. Do not merge it
+  and do not push to its branch.** It changes the package's line in the
+  lists that Dependabot reads and nothing else, so its check "Run the suites
+  that need no image" fails at the record. That failing check is what keeps
+  the pull request out of `main`: an app, `avm-dependabot-auto-merge`,
+  approves some of Dependabot's pull requests in this repository and merges
+  those about seven days after they were opened, with no person involved,
+  and no file of the repository configures it. A version changes together
+  with a build and a check on a device. Make the change in a pull request
+  of your own, or close Dependabot's with a comment that says what holds
+  the version. README.md, section 4.8, "What holds a version", names what
+  holds the versions that cannot move at present.
 - **An edit of `src/backend/Dockerfile.jp6` updates its two baselines in the
   same commit.** Delete the masked copy and run its test once, which writes
   the file anew, then write the new sha256:
