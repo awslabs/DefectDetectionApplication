@@ -1,0 +1,43 @@
+# Python packages of the job "Run the suites that need no image"
+# (.github/workflows/build-gate-suites.yml), for the job's interpreter. The
+# job's pytest steps run with them. The three steps that run in the job's
+# virtual environment have them too: requirements-test-venv.txt adds its own
+# packages to these.
+#
+# One `name==version` line for every package that the job installs,
+# dependencies included. The job installs the list with
+# `pip install --no-deps`, so pip installs what the list names and nothing
+# else, and `pip check` then fails the job when a dependency has no line or
+# two lines do not fit together. It installs wheels only (`--only-binary`),
+# so a version needs a wheel for the runner. pip and setuptools have no line:
+# they come with the interpreter.
+#
+# To add a package, add its line and the lines of its dependencies, which
+# `pip check` names. A package has one line in the two lists together.
+#
+# The file's name has "requirements" in it, so that GitHub's dependency graph
+# and Dependabot read it, and "test", so that Dependabot marks its alerts as
+# development scope.
+
+# The versions of src/backend/requirements.txt, which every LocalServer image
+# installs. A version changes there first, and here in the same change.
+# Dependabot opens no pull request for these lines, for a newer version or
+# for a security update (.github/dependabot.yml).
+pyyaml==6.0.1
+requests==2.34.2
+urllib3==2.8.0
+
+# The job's own packages, and the dependencies of every line of this list.
+# src/backend/requirements.txt names none of them. Dependabot opens a pull
+# request when a newer version exists, and that pull request's run of the job
+# shows whether the suites pass with it.
+certifi==2026.11.20
+charset-normalizer==3.5.3
+hypothesis==6.176.1
+idna==3.22
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+pygments==2.21.0
+pytest==9.2.0
+sortedcontainers==2.4.0

@@ -1,6 +1,7 @@
 # Run the LocalServer build gate's test suites that need no built image, the
 # station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites,
-# the amd64Nvidia lifecycle parity test and the build script suites.
+# the amd64Nvidia lifecycle parity test, the build script suites, the vLLM
+# model reload suites and the JP6 vLLM KV cache OOM suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -9,13 +10,16 @@
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
 # interpreter on every target but JP6), then the station setup suites, the
 # llama.cpp runtime suites, the vLLM HF cache suites, the amd64Nvidia
-# lifecycle parity test and the build script suites.
+# lifecycle parity test, the build script suites, the vLLM model reload
+# suites and the JP6 vLLM KV cache OOM suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
 # security/test_bug_condition_exploration.py and the two preservation files
 # ignored below. To run a step locally, run its command from the repository
-# root.
+# root. A step that names $RUNNER_TEMP runs in the virtual environment: set
+# RUNNER_TEMP to a directory and first run the install step's commands that
+# create it.
 #
 # If a test fails because a pinned file's sha256 changed and the change is
 # intended, update the hash as "How to fix (intended change)" in
@@ -27,6 +31,15 @@
 # test/backend-test/build_save_pkgs/baselines/. The test that reads them names
 # the baseline file in its message, not the script, and calls the baseline
 # frozen. It stops at the first baseline that differs, so check all four.
+# The two vLLM suites that run last hold a sha256 as a constant of a test
+# file: PREP_SHA256 in
+# test/backend-test/vllm_model_reload/test_preservation_vllm_model_reload.py
+# for src/backend/dda_triton/vllm_model_prep.py, which the vLLM HF cache
+# golden holds too, and RECONCILER_SOURCE_SHA256 in
+# test/backend-test/jp6_vllm_kv_cache_oom/test_preservation_jp6_kv_cache_oom.py
+# for src/backend/vllm_runtime/reconciler.py. Their messages say that a spec
+# must not touch the file. When the change is intended, set the constant to
+# the file's new sha256.
 # Steps that select a directory also run new test files added to it: such a
 # file must pass without the image, or be excluded with --ignore.
 name: Build gate suites
@@ -42,7 +55,9 @@ permissions:
 jobs:
   test:
     name: Run the suites that need no image
-    runs-on: ubuntu-latest
+    # ubuntu-26.04 is the image that ubuntu-latest named when the label was
+    # set here. GitHub still replaces the image's build under this label.
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -55,14 +70,43 @@ jobs:
         with:
           python-version: "3.11"
 
-      # pytest and Hypothesis are unpinned, as the gate installs them. The CSI
-      # suite reads the recipes with PyYAML, which the image ships, and 13 of
-      # its tests skip without jq. The vLLM HF cache suite imports
-      # vllm_model_prep.py, which imports Requests, which the image also ships.
-      - name: Install pytest, Hypothesis, PyYAML, Requests, bats and jq
+      # Every Python package of the job comes from the two lists in
+      # .github/build-gate-suites. A list holds one exact version for each
+      # package, dependencies included. With --no-deps pip installs what a
+      # list names and nothing else, and `pip check` fails the step when a
+      # list lacks a dependency or two of its versions do not fit together.
+      # With --only-binary pip installs wheels only. To build a package from
+      # source it would fetch build tools that no list names, so a version
+      # that has no wheel for the runner fails the step.
+      #
+      # requirements-test.txt is for the job's interpreter: pytest and
+      # Hypothesis, which the gate installs without a version, PyYAML and
+      # Requests. The CSI suite reads the recipes with PyYAML, which the image
+      # ships, and 13 of its tests skip without jq. The vLLM HF cache suite
+      # imports vllm_model_prep.py, which imports Requests, which the image
+      # also ships.
+      #
+      # requirements-test-venv.txt is for a virtual environment that holds
+      # the backend's FastAPI, uvicorn and httpx as well. Three steps run in
+      # it. The job's interpreter does not get those packages, so that no
+      # other step gains a package that would make its skipped tests run.
+      #
+      # `pip freeze --all` prints what each of the two then holds. pip and
+      # setuptools are in that output and in no list: they come with the
+      # interpreter.
+      - name: Install the Python packages, bats and jq
         id: install
         run: |
-          python -m pip install --quiet pytest hypothesis pyyaml requests
+          python -m pip install --quiet --no-deps --only-binary :all: \
+            -r .github/build-gate-suites/requirements-test.txt
+          python -m pip check
+          python -m pip freeze --all
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet \
+            --no-deps --only-binary :all: \
+            -r .github/build-gate-suites/requirements-test-venv.txt
+          "$RUNNER_TEMP/venv/bin/python" -m pip check
+          "$RUNNER_TEMP/venv/bin/python" -m pip freeze --all
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends bats jq
 
@@ -152,30 +196,16 @@ jobs:
       # test/backend-test, so that a test can import the helper modules in
       # test/backend-test without the conftest.
       #
-      # The step has a virtual environment of its own. The runtime's modules
-      # import httpx, FastAPI and uvicorn, which the job's shared install does
+      # The step runs in the virtual environment. The runtime's modules
+      # import httpx, FastAPI and uvicorn, which the job's interpreter does
       # not hold, and a test file that fails collection fails this required
-      # check. The shared install stays as it is, so that no other step gains
-      # a package that would make its skipped tests run.
-      #
-      # FastAPI, uvicorn, httpx and pydantic have the pins of
-      # src/backend/requirements.txt. anyio is not listed there: 4.16.0 is the
-      # release that the LocalServer image builds and this step resolved when
-      # the pin was set. Starlette 0.36.3's TestClient, which
-      # test_control_server.py imports, uses anyio.abc.BlockingPortal, and
-      # anyio 4.16.0 warns that this alias is deprecated. A release without
-      # the alias would fail that file's collection.
+      # check.
       - name: llama.cpp runtime suites
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           PYTHONPATH: src/backend:test/backend-test
         run: |
-          python -m venv "$RUNNER_TEMP/llamacpp-venv"
-          "$RUNNER_TEMP/llamacpp-venv/bin/python" -m pip install --quiet \
-            pytest hypothesis pyyaml requests jsonschema \
-            fastapi==0.109.2 uvicorn==0.23.2 httpx==0.24.1 \
-            anyio==4.16.0 pydantic==2.6.4
-          "$RUNNER_TEMP/llamacpp-venv/bin/python" -m pytest --noconftest \
+          "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
             -p no:cacheprovider -v test/backend-test/llamacpp_runtime
 
       # The tests in test/backend-test/vllm_hf_cache, by directory: HF_HOME in
@@ -215,3 +245,32 @@ jobs:
         run: |
           python -m pytest --noconftest -p no:cacheprovider -v \
             test/backend-test/build_save_pkgs
+
+      # The tests in test/backend-test/vllm_model_reload, by directory: the
+      # vLLM runtime's reload of the staged models after a backend restart,
+      # the single load at a LocalServer restart, and the sha256 of
+      # vllm_model_prep.py. No build gate runs them. The step runs in the
+      # virtual environment, with the PYTHONPATH of the llama.cpp step.
+      - name: vLLM model reload suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend:test/backend-test
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
+            -p no:cacheprovider -v test/backend-test/vllm_model_reload
+
+      # The tests in test/backend-test/jp6_vllm_kv_cache_oom, by directory:
+      # the device's memory budget and preflight for a vLLM model, its
+      # starvation latch and failure classification, and the sha256 of
+      # vllm_runtime/reconciler.py. No build gate runs them. Three of them
+      # skip, because they need a device. The step runs in the virtual
+      # environment. Its PYTHONPATH also holds edge-cv-portal/backend:
+      # test_property_portal_device_parity.py compares the Portal's fit check
+      # with the device's memory budget.
+      - name: JP6 vLLM KV cache OOM suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend:test/backend-test:edge-cv-portal/backend
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
+            -p no:cacheprovider -v test/backend-test/jp6_vllm_kv_cache_oom
