@@ -1,0 +1,59 @@
+# Python packages of the job "Run the suites that need no image"
+# (.github/workflows/build-gate-suites.yml), for the job's virtual
+# environment: the packages of requirements-test.txt and the ones below. The
+# steps "llama.cpp runtime suites", "vLLM model reload suites" and "JP6 vLLM
+# KV cache OOM suites" run in it, because their tests import the backend's
+# FastAPI, uvicorn and httpx. The job's interpreter does not get these
+# packages, so that no other step gains one that would make its skipped tests
+# run.
+#
+# The rules of requirements-test.txt apply here too: one `name==version` line
+# for every package, dependencies included, installed as wheels with
+# `pip install --no-deps` and checked with `pip check`, and one line for a
+# package in the two lists together.
+
+-r requirements-test.txt
+
+# The versions of src/backend/requirements.txt, which every LocalServer image
+# installs. A version changes there first, and here in the same change.
+# Dependabot opens no pull request for these lines, for a newer version or
+# for a security update (.github/dependabot.yml). pillow has that file's
+# version for Python 3.11 and later.
+asgi-correlation-id==4.2.0
+fastapi==0.109.2
+httpx==0.24.1
+jsonschema==4.17.3
+marshmallow==3.26.2
+pillow==13.0.0
+pydantic==2.6.4
+structlog==22.1.0
+uvicorn==0.23.2
+
+# Dependencies whose version the lines above decide. Each is the newest
+# release that its requirement allows: fastapi 0.109.2 requires
+# starlette<0.37.0, pydantic 2.6.4 requires pydantic-core==2.16.3,
+# httpx 0.24.1 requires httpcore<0.18.0, and httpcore 0.17.3 requires
+# h11<0.15. A version changes only together with fastapi, pydantic or httpx,
+# so Dependabot opens no pull request for these lines either. An alert for
+# one of them is fixed in src/backend/requirements.txt, with a newer fastapi,
+# pydantic or httpx.
+h11==0.14.0
+httpcore==0.17.3
+pydantic-core==2.16.3
+starlette==0.36.3
+
+# The other dependencies of the lines above. src/backend/requirements.txt
+# names none of them, and Dependabot opens a pull request when a newer
+# version exists, as for the job's own packages in requirements-test.txt.
+#
+# anyio: Starlette 0.36.3's TestClient, which
+# test/backend-test/llamacpp_runtime/test_control_server.py imports, uses
+# anyio.abc.BlockingPortal, and anyio 4.16.0 warns that this alias is
+# deprecated. A release without the alias fails that file's collection.
+annotated-types==0.8.0
+anyio==4.16.0
+attrs==26.1.0
+click==8.5.1
+pyrsistent==0.20.0
+sniffio==1.3.1
+typing-extensions==4.16.0
