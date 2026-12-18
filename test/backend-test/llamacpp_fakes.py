@@ -78,10 +78,12 @@ module is imported::
     assert runtime.weights_source.requests == []
     runtime.close()                           # at the end of the test
 """
+import contextlib
 import functools
 import hashlib
 import http.server
 import json
+import logging
 import os
 import random
 import select
@@ -761,6 +763,22 @@ def wait_until(condition, timeout=5.0, interval=0.001):
             return True
         time.sleep(interval)
     return bool(condition())
+
+
+@contextlib.contextmanager
+def root_logger_kept():
+    """Leave the root logger as it was before the block. For the import
+    of a module that a model component runs on the host, such as
+    ``dda_triton.model_autostart_utils``: it calls ``logging.basicConfig``
+    when it is imported, which would give every later test of the process
+    a root logger at ``DEBUG`` with a handler of its own."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    try:
+        yield
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(level)
 
 
 def root_owned_directory(path):
