@@ -124,18 +124,24 @@ LLAMA_SERVER_BIN = text_generation_engines.LLAMA_SERVER_BIN
 LLAMACPP_MODEL_DIR = _path(
     "LLAMACPP_MODEL_DIR", "/aws_dda/dda_triton/llamacpp_model_repo")
 
+#: The runtime's own directory. It holds the three directories below,
+#: unless one of them has an override of its own. A load sets the owners
+#: and modes of what it finds there (``ownership``).
+LLAMACPP_ROOT_DIR = _path("LLAMACPP_ROOT_DIR", "/aws_dda/llamacpp")
+
 #: The store of model weight files.
 LLAMACPP_WEIGHTS_DIR = _path(
-    "LLAMACPP_WEIGHTS_DIR", "/aws_dda/llamacpp/weights")
+    "LLAMACPP_WEIGHTS_DIR", os.path.join(LLAMACPP_ROOT_DIR, "weights"))
 
 #: Mode 0700, owned by the user the engine runs as. It holds the API key
 #: files and is the engine's ``HOME``.
-LLAMACPP_STATE_DIR = _path("LLAMACPP_STATE_DIR", "/aws_dda/llamacpp/run")
+LLAMACPP_STATE_DIR = _path(
+    "LLAMACPP_STATE_DIR", os.path.join(LLAMACPP_ROOT_DIR, "run"))
 
 #: Mode 0700, owned by the user the engine runs as: the engine's CUDA
 #: kernel cache.
 LLAMACPP_CUDA_CACHE_DIR = _path(
-    "LLAMACPP_CUDA_CACHE_DIR", "/aws_dda/llamacpp/cuda_cache")
+    "LLAMACPP_CUDA_CACHE_DIR", os.path.join(LLAMACPP_ROOT_DIR, "cuda_cache"))
 
 # --- ports -----------------------------------------------------------------
 
@@ -218,6 +224,14 @@ RELOAD_START_DELAY_S = _reload_start_delay()
 RELOAD_RETRY_BACKOFF_SECONDS = (30, 120, 480)
 
 # --- names and values without an override ------------------------------------
+
+#: The user id and the group id every engine process runs as: a user of
+#: the engine's own, which owns nothing but the state directory and the
+#: CUDA cache directory. Two literals with no override, so that no setting
+#: of a device can change who the engine is. The ids need no account:
+#: a process is started with them as numbers.
+ENGINE_UID = 71000
+ENGINE_GID = 71000
 
 #: A model name, which is also the name of its staged directory. Match a
 #: whole string against it (``re.fullmatch``): ``$`` alone also matches

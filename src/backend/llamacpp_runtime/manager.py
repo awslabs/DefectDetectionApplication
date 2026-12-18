@@ -33,9 +33,11 @@ The transitions:
   nothing changes, and ``model.json`` is not read.
 * While ``LOADING``: weights that cannot be brought into the weights
   store give ``FAILED`` with ``weights-unavailable:``; a preflight that
-  refuses, ``preflight-refused:``; an engine that exits before it is
-  healthy, ``engine-start-failed:``; one that is not healthy in time,
-  ``engine-start-timeout:``. A healthy engine gives ``READY``.
+  refuses, ``preflight-refused:``; an entry of the runtime's directory
+  that the repair of its owners and modes refuses or cannot change, and
+  an engine that exits before it is healthy, ``engine-start-failed:``;
+  an engine that is not healthy in time, ``engine-start-timeout:``. A
+  healthy engine gives ``READY``.
 * The engine of a ``READY`` model exits: ``FAILED`` with
   ``engine-exited:``.
 * An unload is requested, in any state: the model is no longer tracked,
@@ -50,15 +52,25 @@ once: it validates ``model.json``, queues the load and returns ``LOADING``.
 Each model has a cancel flag, checked between the steps of its load and in
 every wait, so an unload ends a load that is under way.
 
-**The steps of a load.** The weights step (``weights.ensure_files``)
-verifies the model's files in the weights store and downloads those that
-are missing. The preflight lists the GPUs, reads the allow-list of the
-LocalServer configuration and chooses the GPU. With the sizing values of
-the repository it chooses among the candidates whose free memory less a
+**The steps of a load.** The repair (``ownership``) sets the owners and
+modes of the runtime's directory right: the directory itself, the weights
+store with the directories and files of the model, and the state
+directory and the CUDA cache directory with what they hold. It follows no
+link, and an entry that it must not change ends the load before anything
+is downloaded. The weights step (``weights.ensure_files``) verifies the
+model's files in the weights store and downloads those that are missing.
+The preflight lists the GPUs, reads the allow-list of the LocalServer
+configuration and chooses the GPU. With the sizing values of the
+repository it chooses among the candidates whose free memory less a
 safety margin covers the model's GPU requirement, and the host's available
 memory must cover its host requirement (``memory_budget``). Without them
 it chooses among all candidates, and one WARNING says that the memory
-check ran unverified. Then the engine is started.
+check ran unverified. Then the engine start begins with a second run of
+the repair, for the model's directories and files alone, because the
+weights step can have put a file in place since the first. So every file
+of the model is examined before an engine is started on it. The engine
+runs as a user of its own, ``engine_user``, which the repair gets as
+well.
 
 **The reload.** After a backend start, :meth:`~LlamaCppRuntimeManager.
 start_reload` starts one thread that waits ``RELOAD_START_DELAY_S`` and
@@ -80,6 +92,7 @@ The backend never initializes CUDA here: the GPUs are listed by a
 subprocess (``gpu.list_gpus``) and used only by the engine processes.
 """
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -113,6 +126,7 @@ from llamacpp_runtime import (
     gpu,
     localserver_config,
     memory_budget,
+    ownership,
     repository,
     weights,
 )
@@ -148,6 +162,7 @@ FAILURE_CATEGORIES = (
 
 #: The status reason of a ``LOADING`` model: where its load is.
 PROGRESS_QUEUED = "waiting for the load worker"
+PROGRESS_REPAIR = "preparing the runtime's directory"
 PROGRESS_WEIGHTS = "locating weights"
 #: While the weights step downloads: the bytes of the model's files that
 #: the weights store holds, and the bytes of all of them, in GiB.
@@ -182,6 +197,9 @@ _EXIT_POLL_S = 0.01
 #: is bounded by the engine process.
 _REASON_MAX_CHARS = 2000
 _MESSAGE_MAX_CHARS = 300
+
+#: How many of the entries that a repair changed its one line names.
+_REPAIR_LOG_ENTRIES = 20
 
 
 class GenerationDetails(NamedTuple):
@@ -333,11 +351,23 @@ class LlamaCppRuntimeManager:
     ``config_reader()``, which returns the LocalServer component
     configuration (the Greengrass reader of ``localserver_config``);
     ``engine_factory(spec, weights_dir, gpu_uuid, on_exit)``
-    (:class:`~llamacpp_runtime.engine_process.EngineProcess`);
+    (:class:`~llamacpp_runtime.engine_process.EngineProcess` with the
+    manager's ``engine_user``; a factory that a test passes sets the
+    engine's user itself);
     ``ensure_files(spec, weights_dir, progress, cancel)``, the weights
     step of a load, which returns the model's directory in the weights
     store once every file is verified there (``weights.ensure_files``,
     which downloads from ``huggingface.co``);
+    ``repair(spec, engine_user, model_files_only=False)``, the repair of
+    the runtime's directory, which returns the entries it changed,
+    removed or made, and raises ``ownership.RepairRefused`` or an
+    ``OSError`` (``ownership.repair_runtime_directory`` on
+    ``LLAMACPP_ROOT_DIR``, the manager's ``weights_dir``,
+    ``LLAMACPP_STATE_DIR`` and ``LLAMACPP_CUDA_CACHE_DIR``, with the
+    paths of the model's files and the user the backend runs as);
+    ``engine_user``, the ``(uid, gid)`` that every engine runs as and
+    that the repair gives the state directory and the CUDA cache
+    directory to (``ENGINE_UID`` and ``ENGINE_GID``);
     ``stop_grace_s``, the one deadline of :meth:`shutdown`
     (``ENGINE_STOP_GRACE_S``); and ``clock``, which must be the clock of
     the engine processes (``time.monotonic``).
@@ -356,6 +386,8 @@ class LlamaCppRuntimeManager:
         config_reader: Optional[Callable[[], Any]] = None,
         engine_factory: Optional[Callable[..., Any]] = None,
         ensure_files: Optional[Callable[..., str]] = None,
+        repair: Optional[Callable[..., Iterable[Any]]] = None,
+        engine_user: Optional[Tuple[int, int]] = None,
         stop_grace_s: Optional[float] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -366,8 +398,15 @@ class LlamaCppRuntimeManager:
         self._reasoning_setting = reasoning_setting
         self._list_gpus = list_gpus or gpu.list_gpus
         self._config_reader = config_reader
-        self._engine_factory = engine_factory or EngineProcess
+        #: The one source of the engine's ids: the repair and the engine
+        #: get the same.
+        self._engine_user: Tuple[int, int] = (
+            (engine_user[0], engine_user[1]) if engine_user is not None
+            else (constants.ENGINE_UID, constants.ENGINE_GID))
+        self._engine_factory = engine_factory or functools.partial(
+            EngineProcess, engine_user=self._engine_user)
         self._ensure_files = ensure_files or weights.ensure_files
+        self._repair = repair or self._default_repair
         self._stop_grace_s = (
             stop_grace_s if stop_grace_s is not None
             else constants.ENGINE_STOP_GRACE_S)
@@ -884,8 +923,11 @@ class LlamaCppRuntimeManager:
         """The steps of one load. A failed step sets the model ``FAILED``
         with the step's category; a cancelled load changes nothing."""
         self._read_reasoning_setting()
-        category = WEIGHTS_UNAVAILABLE
+        category = ENGINE_START_FAILED
         try:
+            self._begin_step(entry, PROGRESS_REPAIR)
+            self._repair_directory(entry, model_files_only=False)
+            category = WEIGHTS_UNAVAILABLE
             self._begin_step(entry, PROGRESS_WEIGHTS)
             weights_dir = self._ensure_weights(entry)
             category = PREFLIGHT_REFUSED
@@ -893,6 +935,10 @@ class LlamaCppRuntimeManager:
             chosen = self._choose_gpu(entry.name, entry.spec)
             category = ENGINE_START_FAILED
             self._begin_step(entry, PROGRESS_ENGINE)
+            # The weights step can have put a file in place since the
+            # first run: every file of the model is examined before an
+            # engine is started on it.
+            self._repair_directory(entry, model_files_only=True)
             # Here, off the event loop, so that the model's first request
             # does not pay for it there.
             _tls_context()
@@ -991,6 +1037,71 @@ class LlamaCppRuntimeManager:
             previous, entry.status = entry.status, failed
             entry.process = None
         self._log_transition(process.model_name, previous, failed)
+
+    def _repair_directory(self, entry: _Model,
+                          model_files_only: bool) -> None:
+        """One run of the repair of the runtime's directory for a load:
+        the first, of everything the load uses, or the one before the
+        engine start, of the model's directories and files alone. An entry
+        that the repair refuses, and a call of it that fails, end the load
+        as ``engine-start-failed:`` with the entry and what was found. A
+        run that changed, removed or made something is logged with one
+        WARNING, whether or not it failed then."""
+        try:
+            changes = self._repair(
+                entry.spec, self._engine_user,
+                model_files_only=model_files_only)
+        except weights.WeightsUnavailable as error:
+            # A file of the model that leads outside the weights store.
+            raise _LoadFailure(WEIGHTS_UNAVAILABLE, str(error)) from error
+        except ownership.RepairRefused as refusal:
+            self._log_repair(entry.name, refusal.changes)
+            raise _LoadFailure(
+                ENGINE_START_FAILED,
+                "the repair of the runtime's directory refused an entry: "
+                "{0}".format(refusal)) from refusal
+        except OSError as error:
+            self._log_repair(entry.name, getattr(error, "changes", ()))
+            raise _LoadFailure(
+                ENGINE_START_FAILED,
+                "the repair of the runtime's directory failed: {0}".format(
+                    _error_text(error))) from error
+        self._log_repair(entry.name, changes)
+
+    @staticmethod
+    def _log_repair(model_name: str,
+                    changes: Optional[Iterable[Any]]) -> None:
+        """The one line of a run of the repair: a WARNING with the number
+        of entries it changed, removed or made and the first of them, each
+        with what it had and what it has now."""
+        changed = list(changes or ())
+        if not changed:
+            logger.debug(
+                "llama.cpp model %s: the repair of the runtime's directory "
+                "changed nothing", model_name)
+            return
+        logger.warning(
+            "llama.cpp model %s: the repair of the runtime's directory "
+            "changed %d entries: %s", model_name, len(changed),
+            "; ".join(str(change)
+                      for change in changed[:_REPAIR_LOG_ENTRIES]))
+
+    def _default_repair(
+            self, spec: RepositorySpec, engine_user: Tuple[int, int],
+            model_files_only: bool = False) -> List[ownership.Change]:
+        """The repair of a device: ``ownership.repair_runtime_directory``
+        on the runtime's directory, this manager's weights store and the
+        state and CUDA cache directories of the constants, for the files
+        of ``spec``, with the user the backend runs as."""
+        files = [
+            weights.local_path(self.weights_dir, spec.huggingface_repo,
+                               spec.revision, entry.path)
+            for entry in spec.files]
+        return ownership.repair_runtime_directory(
+            constants.LLAMACPP_ROOT_DIR, self.weights_dir,
+            constants.LLAMACPP_STATE_DIR, constants.LLAMACPP_CUDA_CACHE_DIR,
+            files, (os.geteuid(), os.getegid()), engine_user,
+            model_files_only)
 
     def _ensure_weights(self, entry: _Model) -> str:
         """The weights step of a load: the model's directory in the

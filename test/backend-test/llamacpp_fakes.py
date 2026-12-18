@@ -61,9 +61,22 @@ step, which asks that source and never ``huggingface.co``::
 
     source = weights_source()
     manager = LlamaCppRuntimeManager(
-        ..., ensure_files=bound_ensure_files(source))
+        ..., ensure_files=bound_ensure_files(source), repair=no_repair)
     ...
     assert source.requests == []       # every file was in the store
+
+:func:`no_repair` stands in for the repair of the runtime's directory,
+which a manager that is given none runs on the device's own directory. It
+changes nothing. Every manager of a test gets it, or a repair of the test
+that stays inside the test's temporary directory.
+
+No test runs as root, so none can give a file to the engine's user. An
+engine process of a test therefore gets a ``fchown`` of the test in place
+of ``os.fchown``, and the state directory it writes its key file into is
+made by the test, as the repair makes it on a device. The tests of the
+repair itself keep the owners and modes of their temporary tree in a
+:class:`TreeOwners`, whose calls the repair gets in place of those of
+``os``.
 
 :class:`RuntimeHarness` puts the real runtime manager on these fakes, over
 temporary directories, with a scripted GPU listing and component
@@ -896,6 +909,106 @@ def bound_ensure_files(source):
         free_space=_one_tebibyte_free)
 
 
+def no_repair(spec, engine_user, model_files_only=False):
+    """The repair of the runtime's directory for the manager of a test:
+    it looks at nothing, changes nothing and returns no change. The
+    repair of a device works on that device's own directory, which no
+    test may touch."""
+    return []
+
+
+class TreeOwners:
+    """The owners and modes of the entries of a temporary tree, for a
+    test of the repair of the runtime's directory
+    (``llamacpp_runtime.ownership``).
+
+    No test runs as root. It cannot give an entry to another user, and a
+    directory that it made unreadable would stop its own repair. So what
+    an entry has is kept here, by the entry's inode, and the repair gets
+    the calls of this object in place of those of ``os`` that read or set
+    an owner, a group or a mode::
+
+        owners = TreeOwners()
+        owners.give(path, 1001, 1001, 0o770)   # what a reading will find
+        repair_runtime_directory(..., **owners.calls)
+        assert owners.of(path) == (0, 0, 0o755)
+
+    ``lstat``, ``stat`` and ``fstat`` answer with the entry's real kind,
+    link count and inode, and with the owner, the group and the
+    permission bits that are kept here for an entry that was given some.
+    ``fchown`` and ``fchmod`` change what is kept and nothing on the file
+    system. Each adds ``(call, inode, arguments)`` to ``recorded``.
+    ``mkdir`` makes the directory and forgets what was kept for an entry
+    that had its inode before.
+    """
+
+    def __init__(self):
+        self._kept = {}
+        self.recorded = []
+
+    @staticmethod
+    def _key(status):
+        return status.st_dev, status.st_ino
+
+    def _status(self, status):
+        owner, group, mode = self._kept.get(self._key(status), (
+            status.st_uid, status.st_gid, stat.S_IMODE(status.st_mode)))
+        return types.SimpleNamespace(
+            st_mode=stat.S_IFMT(status.st_mode) | mode, st_uid=owner,
+            st_gid=group, st_nlink=status.st_nlink, st_ino=status.st_ino,
+            st_dev=status.st_dev)
+
+    def give(self, path, owner, group, mode):
+        """Let a reading of the entry at ``path``, a symbolic link
+        itself and not its target, find this owner, group and mode."""
+        self._kept[self._key(os.lstat(path))] = (owner, group, mode)
+
+    def of(self, path):
+        """``(owner, group, mode)`` of the entry at ``path``, as a
+        reading that follows no link finds them."""
+        status = self._status(os.lstat(path))
+        return status.st_uid, status.st_gid, stat.S_IMODE(status.st_mode)
+
+    @property
+    def calls(self):
+        """The keyword arguments for ``repair_runtime_directory``."""
+        return dict(lstat=self.lstat, stat=self.stat, fstat=self.fstat,
+                    fchown=self.fchown, fchmod=self.fchmod, mkdir=self.mkdir)
+
+    # --------------------------------------------- the calls of the repair
+
+    def lstat(self, path):
+        return self._status(os.lstat(path))
+
+    def stat(self, path, **options):
+        return self._status(os.stat(path, **options))
+
+    def fstat(self, descriptor):
+        return self._status(os.fstat(descriptor))
+
+    def fchown(self, descriptor, owner, group):
+        status = os.fstat(descriptor)
+        _, _, mode = self.of_status(status)
+        self._kept[self._key(status)] = (owner, group, mode)
+        self.recorded.append(("fchown", status.st_ino, (owner, group)))
+
+    def fchmod(self, descriptor, mode):
+        status = os.fstat(descriptor)
+        owner, group, _ = self.of_status(status)
+        self._kept[self._key(status)] = (owner, group, mode)
+        self.recorded.append(("fchmod", status.st_ino, (mode,)))
+
+    def mkdir(self, path, mode=0o777, **options):
+        os.mkdir(path, mode, **options)
+        self._kept.pop(self._key(os.stat(
+            path, follow_symlinks=False, **options)), None)
+
+    def of_status(self, status):
+        """``(owner, group, mode)`` for a status that ``os`` returned."""
+        kept = self._status(status)
+        return kept.st_uid, kept.st_gid, stat.S_IMODE(kept.st_mode)
+
+
 class RuntimeHarness:
     """The runtime manager on the fakes (module docstring).
 
@@ -916,14 +1029,24 @@ class RuntimeHarness:
       ``source(url, headers)``.
     * ``engine_options``: keyword options of every engine process the
       manager creates (``health_probe``, ``start_timeout_s``, ``clock``,
-      ``environ`` and the others of ``EngineProcess``).
+      ``environ`` and the others of ``EngineProcess``). They hold no
+      ``engine_user``, so the engines run with the device's ids, and a
+      ``fchown`` that records its call in ``fchown_calls``.
     * ``engine_class``: the class of those engine processes,
       ``EngineProcess`` unless a test replaces it.
 
     ``processes`` holds every engine process the manager created.
+    ``fchown_calls`` holds ``(inode, uid, gid)`` for every owner an engine
+    process set: the file behind the descriptor it was called with, and
+    the ids. ``state_dir`` and ``cuda_cache_dir`` are the engines' state
+    directory and CUDA cache directory, which the harness makes, because
+    an engine start makes no directory.
+
     Keyword arguments beyond ``popen`` and ``reasoning_setting`` go to the
     manager. Its weights step is ``bound_ensure_files`` on
-    ``weights_source``, unless a test passes its own ``ensure_files``.
+    ``weights_source``, unless a test passes its own ``ensure_files``, and
+    its repair is :func:`no_repair`, unless a test passes its own
+    ``repair``.
     """
 
     def __init__(self, root, popen=None, reasoning_setting=None,
@@ -935,17 +1058,22 @@ class RuntimeHarness:
         root = str(root)
         self.model_dir = os.path.join(root, "model_repo")
         self.weights_dir = os.path.join(root, "weights")
+        self.state_dir = os.path.join(root, "run")
+        self.cuda_cache_dir = os.path.join(root, "cuda_cache")
         os.makedirs(self.model_dir)
         os.makedirs(self.weights_dir)
+        os.makedirs(self.state_dir, mode=0o700)
+        os.makedirs(self.cuda_cache_dir, mode=0o700)
         self.popen = popen if popen is not None else FakePopen()
         self.gpus = [Gpu(index=0, uuid=GPU_UUID, name="Tesla PG500-216",
                          memory_total_mib=32768, memory_used_mib=10,
                          memory_free_mib=32484)]
         self.config = dict(DEFAULT_CONFIGURATION)
+        self.fchown_calls = []
         self.engine_options = dict(
             lstat=root_owned_directory, environ={"PATH": "/usr/bin"},
-            server_bin=SERVER_BIN, state_dir=os.path.join(root, "run"),
-            cuda_cache_dir=os.path.join(root, "cuda_cache"),
+            server_bin=SERVER_BIN, state_dir=self.state_dir,
+            cuda_cache_dir=self.cuda_cache_dir, fchown=self._fchown,
             port_range=free_port_range(4), poll_interval_s=0.005,
             stop_grace_s=2.0)
         self.engine_class = EngineProcess
@@ -957,6 +1085,9 @@ class RuntimeHarness:
         # time of a request.
         manager_options.setdefault("ensure_files", bound_ensure_files(
             lambda url, headers: self.weights_source(url, headers)))
+        # No load of a test works on the runtime's directory of the host
+        # that runs it.
+        manager_options.setdefault("repair", no_repair)
         self.manager = LlamaCppRuntimeManager(
             model_dir=self.model_dir, weights_dir=self.weights_dir,
             reasoning_setting=reasoning_setting, list_gpus=self._list_gpus,
@@ -976,6 +1107,11 @@ class RuntimeHarness:
         if isinstance(self.config, Exception):
             raise self.config
         return self.config
+
+    def _fchown(self, descriptor, uid, gid):
+        """Stands in for ``os.fchown`` in the engine processes: it sets
+        no owner, and records whose file it was called for."""
+        self.fchown_calls.append((os.fstat(descriptor).st_ino, uid, gid))
 
     def _engine(self, spec, weights_dir, gpu_uuid, on_exit):
         options = dict(self.engine_options)

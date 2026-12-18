@@ -19,12 +19,18 @@ the ``/props`` read are the real ones, over loopback HTTP. The reader of
 the working directory is injected, so the tests need no ``/opt`` and do not
 run as root. Time limits are short, or driven by an injected clock.
 
+Every start runs the child as the engine's own user and gives that user
+the key file. A test cannot give a file to another user, so the harness
+passes a ``fchown`` that records its call in place of ``os.fchown``. It
+also makes the state directory and the CUDA cache directory, which a load's
+repair makes on a device: a start makes no directory.
+
 * The start: the command, the engine's own directory as the working
   directory, an environment without ``LD_LIBRARY_PATH``, the first free
   port, the wait for ``/health``, and the start limit.
 * A child that prints ``invalid device: CUDA0`` and exits with status 1.
 * The stop in two steps, and the report of an exit nobody asked for.
-* The key file, the run-as user and the owner of the engine's files.
+* The key file, the engine's own user and the owner of the key file.
 * The ``/props`` read, its failures and the line that logs what was kept.
 * The working directories that are refused, and those that cannot be read.
 * The engine's log file and the last lines kept in memory.
@@ -39,15 +45,19 @@ Run (finite, non-watch):
         test/backend-test/llamacpp_runtime/test_engine_process.py \
         -q -p no:cacheprovider --noconftest
 """
+import ast
+import inspect
 import logging
 import os
 import signal
 import socket
 import stat
 import subprocess
+import sys
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 import requests
@@ -61,7 +71,8 @@ from llamacpp_fakes import (
     Raw,
     free_port_range,
 )
-from llamacpp_runtime import engine_process
+from llamacpp_runtime import constants, engine_process
+from llamacpp_runtime.constants import ENGINE_GID, ENGINE_UID
 from llamacpp_runtime.engine_process import (
     ENGINE_START_FAILED,
     ENGINE_START_TIMEOUT,
@@ -75,7 +86,6 @@ from llamacpp_runtime.engine_process import (
     default_props_reader,
     describe_exit,
     describe_log_tail,
-    run_as_user,
 )
 from llamacpp_runtime.repository import parse_document
 
@@ -142,27 +152,43 @@ class StepClock:
 
 class Harness:
     """Builds engine processes over temporary directories and a fake
-    child, records the exits they report, and ends them."""
+    child, records the exits they report and the owners they set, and
+    ends them."""
 
     def __init__(self, tmp_path):
         self.popen = FakePopen()
         self.state_dir = str(tmp_path / "run")
         self.cuda_cache_dir = str(tmp_path / "cuda_cache")
         self.weights_dir = str(tmp_path / "weights")
+        # A start makes no directory. On a device the repair of the load
+        # has made these two.
+        os.mkdir(self.state_dir, 0o700)
+        os.mkdir(self.cuda_cache_dir, 0o700)
         self.port_range = free_port_range(3)
         self.exits = []
+        #: ``(inode, uid, gid)`` of every owner a process set: the file
+        #: behind the descriptor, and the ids.
+        self.chowned = []
         self._processes = []
 
     def script(self, **script):
         """Give the fake children this behaviour."""
         self.popen = FakePopen(default=ChildScript(**script))
 
+    def fchown(self, descriptor, uid, gid):
+        """Stands in for ``os.fchown``, which a test that does not run as
+        root cannot call for another user. ``os.fstat`` takes a
+        descriptor and no path."""
+        assert isinstance(descriptor, int)
+        self.chowned.append((os.fstat(descriptor).st_ino, uid, gid))
+
     def process(self, **options):
         settings = dict(
             popen=self.popen, lstat=lstat_of(), environ={"PATH": "/usr/bin"},
             server_bin=SERVER_BIN, state_dir=self.state_dir,
-            cuda_cache_dir=self.cuda_cache_dir, port_range=self.port_range,
-            poll_interval_s=0.01, stop_grace_s=2.0)
+            cuda_cache_dir=self.cuda_cache_dir, fchown=self.fchown,
+            port_range=self.port_range, poll_interval_s=0.01,
+            stop_grace_s=2.0)
         settings.update(options)
         process = EngineProcess(
             SPEC, self.weights_dir, GPU_UUID, self.exits.append, **settings)
@@ -604,7 +630,8 @@ def test_a_failing_exit_report_is_contained(harness, caplog):
         SPEC, harness.weights_dir, GPU_UUID, on_exit, popen=harness.popen,
         lstat=lstat_of(), environ={}, server_bin=SERVER_BIN,
         state_dir=harness.state_dir, cuda_cache_dir=harness.cuda_cache_dir,
-        port_range=harness.port_range, poll_interval_s=0.01)
+        fchown=harness.fchown, port_range=harness.port_range,
+        poll_interval_s=0.01)
     process.start()
 
     harness.child.exit(1)
@@ -659,8 +686,6 @@ def test_the_key_is_in_a_file_only_its_owner_can_read_and_is_never_logged(
     with open(process.key_file, encoding="ascii") as handle:
         assert handle.read() == key + "\n"
     assert stat.S_IMODE(os.stat(process.key_file).st_mode) == 0o600
-    assert stat.S_IMODE(os.stat(harness.state_dir).st_mode) == 0o700
-    assert stat.S_IMODE(os.stat(harness.cuda_cache_dir).st_mode) == 0o700
 
     argv, options = harness.popen.calls[0]
     assert argv[argv.index("--api-key-file") + 1] == process.key_file
@@ -695,16 +720,49 @@ def test_each_start_has_a_new_key_in_a_new_file(harness, tmp_path):
     assert victim.read_text() == "keep me"
 
 
-def test_existing_directories_are_made_private(harness):
+def test_a_start_makes_no_directory_and_sets_no_mode_by_a_path(
+        harness, monkeypatch):
+    """The repair of the load prepares the state directory and the CUDA
+    cache directory. A start writes its key file into the first and
+    leaves both as it finds them."""
     for directory in (harness.state_dir, harness.cuda_cache_dir):
-        os.makedirs(directory)
         os.chmod(directory, 0o755)
+    by_path = []
+    for name in ("chmod", "chown", "lchown", "mkdir", "makedirs"):
+        monkeypatch.setattr(
+            os, name,
+            lambda *arguments, _name=name, **options: by_path.append(
+                (_name, arguments)))
     process = harness.process()
 
     process.start()
+    monkeypatch.undo()
 
-    assert stat.S_IMODE(os.stat(harness.state_dir).st_mode) == 0o700
-    assert stat.S_IMODE(os.stat(harness.cuda_cache_dir).st_mode) == 0o700
+    assert by_path == []
+    assert stat.S_IMODE(os.stat(harness.state_dir).st_mode) == 0o755
+    assert stat.S_IMODE(os.stat(harness.cuda_cache_dir).st_mode) == 0o755
+    assert os.listdir(harness.state_dir) == [MODEL + ".key"]
+    assert os.listdir(harness.cuda_cache_dir) == []
+    assert stat.S_IMODE(os.stat(process.key_file).st_mode) == 0o600
+
+
+def test_a_start_without_a_state_directory_fails_and_makes_none(
+        harness, tmp_path):
+    absent = tmp_path / "absent"
+    process = harness.process(
+        state_dir=str(absent / "run"),
+        cuda_cache_dir=str(absent / "cuda_cache"))
+
+    with pytest.raises(EngineStartError) as raised:
+        process.start()
+
+    assert raised.value.reason.startswith(
+        "engine-start-failed: the engine's state directory, key file and "
+        "CUDA cache directory could not be prepared: ")
+    assert str(absent / "run") in raised.value.reason
+    assert not absent.exists()
+    assert harness.chowned == []
+    assert harness.popen.calls == []
 
 
 def test_files_that_cannot_be_prepared_fail_the_start(harness, tmp_path):
@@ -723,32 +781,141 @@ def test_files_that_cannot_be_prepared_fail_the_start(harness, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# The run-as user
+# The engine's own user
 # ---------------------------------------------------------------------------
+
+BACKEND_DIR = str(Path(constants.__file__).resolve().parent.parent)
+
+
+def test_the_engines_ids_are_one_fixed_number_with_no_override():
+    """71000 lies in the range that no tool of a host hands out by
+    default, 65536 to 99999. The two ids are literals of the constants:
+    no variable of the environment changes who the engine is."""
+    assert ENGINE_UID == ENGINE_GID == 71000
+    assert 65536 <= ENGINE_UID <= 99999
+    tree = ast.parse(Path(constants.__file__).read_text(encoding="utf-8"))
+    assigned = {
+        target.id: ast.unparse(node.value) for node in tree.body
+        if isinstance(node, ast.Assign) for target in node.targets
+        if isinstance(target, ast.Name)
+        and target.id in ("ENGINE_UID", "ENGINE_GID")}
+    assert assigned == {"ENGINE_UID": "71000", "ENGINE_GID": "71000"}
+
+    # In an interpreter that starts with every name an override could
+    # have, and with the two variables the engine's user came from once.
+    environment = dict(
+        os.environ, LLAMACPP_ENGINE_UID="1234", LLAMACPP_ENGINE_GID="1234",
+        ENGINE_UID="1234", ENGINE_GID="1234", DDA_SYSTEM_USER_ID="1000",
+        DDA_SYSTEM_GROUP_ID="1001")
+    result = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "from llamacpp_runtime import constants\n"
+         "print(constants.ENGINE_UID, constants.ENGINE_GID)\n"],
+        cwd=BACKEND_DIR, env=environment, capture_output=True, text=True,
+        timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["71000", "71000"]
+
+
+def test_an_engine_process_has_the_engines_user_and_os_fchown_by_default(
+        harness):
+    """As the manager of a device builds it. This test starts nothing:
+    ``os.fchown`` to another user takes root."""
+    parameters = inspect.signature(EngineProcess.__init__).parameters
+    assert parameters["engine_user"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["engine_user"].default is None
+    assert parameters["fchown"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["fchown"].default is os.fchown
+    assert "chown" not in parameters
+
+    process = EngineProcess(SPEC, harness.weights_dir, GPU_UUID)
+
+    assert process.engine_user == (ENGINE_UID, ENGINE_GID)
+    assert process._fchown is os.fchown
+
+
+def test_the_engine_runs_as_its_own_user_whatever_the_environment_holds(
+        harness, caplog):
+    """The backend's environment holds the ids of the DDA system user.
+    The engine does not run as it, and the start warns of nothing."""
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    process = harness.process(environ={
+        "PATH": "/usr/bin", "DDA_SYSTEM_USER_ID": "1000",
+        "DDA_SYSTEM_GROUP_ID": "1001"})
+
+    process.start()
+
+    assert process.engine_user == (71000, 71000)
+    options = harness.popen.calls[0][1]
+    assert options["user"] == 71000
+    assert options["group"] == 71000
+    assert options["extra_groups"] == []
+    # Numbers, which are passed on as they are: no account is looked up.
+    assert type(options["user"]) is int and type(options["group"]) is int
+    assert harness.chowned == [
+        (os.stat(process.key_file).st_ino, 71000, 71000)]
+    assert messages(caplog, logging.WARNING) == []
+
+
+def test_every_start_gives_its_key_file_to_the_engines_user_by_descriptor(
+        harness, monkeypatch):
+    """Once for each start, on the descriptor of the key file that the
+    start has just created, after its mode is set. No owner is set by a
+    path, under which another file could be by then."""
+    by_path = []
+    for name in ("chown", "lchown"):
+        monkeypatch.setattr(
+            os, name,
+            lambda *arguments, _name=name, **options: by_path.append(
+                (_name, arguments)))
+    seen = []
+
+    def fchown(descriptor, uid, gid):
+        status = os.fstat(descriptor)
+        seen.append((stat.S_ISREG(status.st_mode),
+                     stat.S_IMODE(status.st_mode), status.st_nlink))
+        harness.fchown(descriptor, uid, gid)
+
+    first = harness.process(fchown=fchown)
+    first.start()
+
+    assert harness.chowned == [
+        (os.stat(first.key_file).st_ino, ENGINE_UID, ENGINE_GID)]
+    first.stop()
+    second = harness.process(fchown=fchown)
+    # With a file mode mask under which a new file is not writable: the
+    # mode is set before the owner is.
+    mask = os.umask(0o277)
+    try:
+        second.start()
+    finally:
+        os.umask(mask)
+
+    assert len(harness.chowned) == 2
+    assert harness.chowned[1] == (
+        os.stat(second.key_file).st_ino, ENGINE_UID, ENGINE_GID)
+    # Each time a regular file of mode 0600 with one name.
+    assert seen == [(True, 0o600, 1)] * 2
+    assert by_path == []
 
 
 def test_with_a_run_as_user_the_engine_runs_as_it_and_owns_its_files(
         harness, tmp_path, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER)
-    chowned = []
-    environ = {"PATH": "/usr/bin", "DDA_SYSTEM_USER_ID": "1000",
-               "DDA_SYSTEM_GROUP_ID": "1001",
+    environ = {"PATH": "/usr/bin",
                "COMPONENT_WORK_PATH": str(tmp_path / "work")}
     # The engine's directory belongs to that user: it passes.
     process = harness.process(
-        environ=environ,
-        chown=lambda path, uid, gid: chowned.append((path, uid, gid)),
+        environ=environ, engine_user=(1000, 1001),
         lstat=lstat_of({WORKING_DIRECTORY: (stat.S_IFDIR | 0o755, 1000)}))
 
     process.start()
 
-    assert sorted(chowned) == sorted([
-        (harness.state_dir, 1000, 1001),
-        (process.key_file, 1000, 1001),
-        (harness.cuda_cache_dir, 1000, 1001)])
-    # The log file stays the backend's: one of its threads writes it.
-    log_dir = str(tmp_path / "work" / "logs")
-    assert not any(path.startswith(log_dir) for path, _, _ in chowned)
+    # One owner is set, the key file's, through its descriptor. The state
+    # directory and the CUDA cache directory are the repair's to give,
+    # and the log file stays the backend's: one of its threads writes it.
+    assert harness.chowned == [
+        (os.stat(process.key_file).st_ino, 1000, 1001)]
     options = harness.popen.calls[0][1]
     assert options["user"] == 1000
     assert options["group"] == 1001
@@ -756,60 +923,41 @@ def test_with_a_run_as_user_the_engine_runs_as_it_and_owns_its_files(
     assert messages(caplog, logging.WARNING) == []
 
 
-def test_without_a_run_as_user_the_engine_runs_as_the_backend_with_a_warning(
-        harness, caplog):
-    chowned = []
-    process = harness.process(
-        chown=lambda path, uid, gid: chowned.append(path))
-
-    process.start()
-
-    assert chowned == []
-    options = harness.popen.calls[0][1]
-    assert "user" not in options
-    assert "group" not in options
-    assert "extra_groups" not in options
-    assert messages(caplog, logging.WARNING) == [
-        "llama.cpp model model-a: DDA_SYSTEM_USER_ID and DDA_SYSTEM_GROUP_ID "
-        "are not both positive integers; the engine runs as the backend's "
-        "user"]
-
-
-@pytest.mark.parametrize("environ, expected", [
-    ({"DDA_SYSTEM_USER_ID": "1000", "DDA_SYSTEM_GROUP_ID": "1001"},
-     (1000, 1001)),
-    ({"DDA_SYSTEM_USER_ID": " 1000 ", "DDA_SYSTEM_GROUP_ID": "1"}, (1000, 1)),
-    ({}, None),
-    ({"DDA_SYSTEM_USER_ID": "1000"}, None),
-    ({"DDA_SYSTEM_GROUP_ID": "1001"}, None),
-    ({"DDA_SYSTEM_USER_ID": "0", "DDA_SYSTEM_GROUP_ID": "1001"}, None),
-    ({"DDA_SYSTEM_USER_ID": "1000", "DDA_SYSTEM_GROUP_ID": "0"}, None),
-    ({"DDA_SYSTEM_USER_ID": "", "DDA_SYSTEM_GROUP_ID": "1001"}, None),
-    ({"DDA_SYSTEM_USER_ID": "-5", "DDA_SYSTEM_GROUP_ID": "5"}, None),
-    ({"DDA_SYSTEM_USER_ID": "+5", "DDA_SYSTEM_GROUP_ID": "5"}, None),
-    ({"DDA_SYSTEM_USER_ID": "dda", "DDA_SYSTEM_GROUP_ID": "dda"}, None),
-    ({"DDA_SYSTEM_USER_ID": "1000.0", "DDA_SYSTEM_GROUP_ID": "1001"}, None),
-    ({"DDA_SYSTEM_USER_ID": "1_000", "DDA_SYSTEM_GROUP_ID": "1001"}, None),
-    ({"DDA_SYSTEM_USER_ID": "9" * 11, "DDA_SYSTEM_GROUP_ID": "1001"}, None),
-])
-def test_the_run_as_user_needs_two_positive_integers(environ, expected):
-    assert run_as_user(environ) == expected
-
-
 def test_an_owner_that_cannot_be_set_fails_the_start(harness):
-    def chown(path, uid, gid):
-        raise PermissionError(1, "Operation not permitted", path)
+    def fchown(descriptor, uid, gid):
+        raise PermissionError(1, "Operation not permitted")
 
-    process = harness.process(
-        environ={"DDA_SYSTEM_USER_ID": "1000", "DDA_SYSTEM_GROUP_ID": "1001"},
-        chown=chown)
+    process = harness.process(fchown=fchown)
 
     with pytest.raises(EngineStartError) as raised:
         process.start()
 
     assert raised.value.category == ENGINE_START_FAILED
-    assert "Operation not permitted" in raised.value.reason
+    assert raised.value.reason == (
+        "engine-start-failed: the engine's state directory, key file and "
+        "CUDA cache directory could not be prepared: [Errno 1] Operation "
+        "not permitted")
     assert harness.popen.calls == []
+
+
+def test_a_backend_that_may_not_switch_users_starts_no_engine(harness):
+    """A backend that is not root cannot start a child as the engine's
+    user. The start fails, and no child is started as another user."""
+    harness.script(raises=PermissionError(1, "Operation not permitted"))
+    process = harness.process()
+
+    with pytest.raises(EngineStartError) as raised:
+        process.start()
+
+    assert raised.value.reason == (
+        "engine-start-failed: the engine could not be started: [Errno 1] "
+        "Operation not permitted")
+    # The one attempt was as the engine's user.
+    (_, options), = harness.popen.calls
+    assert (options["user"], options["group"], options["extra_groups"]) == (
+        ENGINE_UID, ENGINE_GID, [])
+    assert harness.popen.children == []
+    assert not process.is_running
 
 
 # ---------------------------------------------------------------------------
@@ -834,7 +982,7 @@ def test_the_capabilities_of_the_chat_template_are_kept_and_logged(
     request, = harness.child.engine.requests_to("/props")
     assert request.method == "GET"
     assert request.headers["authorization"] == "Bearer " + process.api_key
-    assert messages(caplog, logging.WARNING)[1:] == []
+    assert messages(caplog, logging.WARNING) == []
 
 
 def test_a_template_without_reasoning_effort_is_kept_as_such(harness, caplog):
@@ -883,8 +1031,8 @@ def test_a_failed_or_malformed_props_answer_leaves_the_capabilities_unknown(
     caplog.set_level(logging.INFO, logger=LOGGER)
     harness.script(props=props)
     process = harness.process(
-        environ={"DDA_SYSTEM_USER_ID": "1000", "DDA_SYSTEM_GROUP_ID": "1001"},
-        chown=lambda path, uid, gid: None)
+        engine_user=(1000, 1001),
+        fchown=lambda descriptor, uid, gid: None)
 
     process.start()
 
@@ -961,36 +1109,41 @@ def test_a_refused_or_unreadable_working_directory_starts_no_child(
     assert not process.is_running
 
 
-def test_without_a_run_as_user_the_backends_own_directories_pass(harness):
-    own = (stat.S_IFDIR | 0o755, os.geteuid())
+def test_the_directories_of_the_engines_user_pass(harness):
+    """The directory and its parents must belong to root or to the user
+    the engine runs as. Here all of them are that user's."""
+    own = (stat.S_IFDIR | 0o755, 1000)
     chain = [WORKING_DIRECTORY, "/opt/dda/llama.cpp", "/opt/dda", "/opt", "/"]
-    process = harness.process(lstat=lstat_of({path: own for path in chain}))
+    process = harness.process(
+        engine_user=(1000, 1001),
+        lstat=lstat_of({path: own for path in chain}))
 
     process.start()
 
     assert harness.popen.calls[0][1]["cwd"] == WORKING_DIRECTORY
 
 
-def test_without_a_run_as_user_another_users_directories_are_refused(harness):
-    other = (stat.S_IFDIR | 0o755, os.geteuid() + 4321)
+def test_the_directories_of_another_user_are_refused(harness):
+    """With the engine's user of a device, whose ids are the default."""
+    other = (stat.S_IFDIR | 0o755, ENGINE_UID + 4321)
     chain = [WORKING_DIRECTORY, "/opt/dda/llama.cpp", "/opt/dda", "/opt", "/"]
     process = harness.process(lstat=lstat_of({path: other for path in chain}))
 
     with pytest.raises(EngineStartError) as raised:
         process.start()
 
-    assert "uid {0}".format(os.geteuid() + 4321) in raised.value.reason
+    assert "engine's user, uid {0} (owner uid {1}, ".format(
+        ENGINE_UID, ENGINE_UID + 4321) in raised.value.reason
     assert harness.popen.calls == []
+    assert harness.chowned == []
 
 
 def test_with_a_run_as_user_the_backends_own_directories_are_refused(harness):
     """The directory must belong to root or to the user the engine runs
-    as. With a run-as user that is not the backend's."""
+    as, which is not the backend's."""
     backend = os.geteuid() or 4321
     process = harness.process(
-        environ={"DDA_SYSTEM_USER_ID": str(backend + 1),
-                 "DDA_SYSTEM_GROUP_ID": "1001"},
-        chown=lambda path, uid, gid: None,
+        engine_user=(backend + 1, 1001),
         lstat=lstat_of({"/opt/dda": (stat.S_IFDIR | 0o755, backend)}))
 
     with pytest.raises(EngineStartError) as raised:

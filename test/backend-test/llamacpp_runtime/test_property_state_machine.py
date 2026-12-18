@@ -32,6 +32,12 @@ the transition table, with the one worker that runs the loads in the order
 of their requests. After every event the manager must settle in the states
 the reference gives, for all three models at once.
 
+The manager's repair of the runtime's directory is one that changes
+nothing (``llamacpp_fakes.no_repair``), the test makes the state directory
+that an engine start writes its key file into, and the owner of that file
+is set by a function of the test, which records the ids. So the test
+touches no directory of the host and needs no root.
+
 The step outcomes are those of the real steps. The weights step runs on
 what the sequence put into the weights store, a file that is verified,
 missing, short, corrupt or partly downloaded, and on an in-process source
@@ -68,6 +74,7 @@ from llamacpp_fakes import (
     FakePopen,
     bound_ensure_files,
     free_port_range,
+    no_repair,
     repository_document,
     root_owned_directory,
     stage_repository,
@@ -77,6 +84,7 @@ from llamacpp_fakes import (
     weights_source,
     write_weights,
 )
+from llamacpp_runtime.constants import ENGINE_GID, ENGINE_UID
 from llamacpp_runtime.engine_process import (
     ENGINE_EXITED,
     ENGINE_START_FAILED,
@@ -401,7 +409,14 @@ class Device:
         self.root = root
         self.model_dir = os.path.join(root, "model_repo")
         self.weights_dir = os.path.join(root, "weights")
+        self.state_dir = os.path.join(root, "run")
         os.makedirs(self.model_dir)
+        # An engine start makes no directory: on a device the repair of
+        # the load has made the one the key file goes into.
+        os.makedirs(self.state_dir)
+        #: The owners the engine processes set: ``(uid, gid)`` of each
+        #: call. No test can give a file to another user.
+        self.fchown_calls = []
         self.preflight = "ok"
         self.source = "absent"
         self.busy = 0
@@ -421,7 +436,8 @@ class Device:
             model_dir=self.model_dir, weights_dir=self.weights_dir,
             list_gpus=self._list_gpus, config_reader=self._read_config,
             engine_factory=self._engine,
-            ensure_files=bound_ensure_files(self._source), stop_grace_s=2.0)
+            ensure_files=bound_ensure_files(self._source), repair=no_repair,
+            stop_grace_s=2.0)
 
     # --------------------------------------------- the manager's injections
 
@@ -497,8 +513,10 @@ class Device:
             spec, weights_dir, gpu_uuid, on_exit, popen=popen,
             health_probe=healthy,
             props_reader=lambda port, key: DEFAULT_PROPS,
+            fchown=lambda descriptor, uid, gid: self.fchown_calls.append(
+                (uid, gid)),
             lstat=root_owned_directory, environ={"PATH": "/usr/bin"},
-            server_bin=SERVER_BIN, state_dir=os.path.join(self.root, "run"),
+            server_bin=SERVER_BIN, state_dir=self.state_dir,
             cuda_cache_dir=os.path.join(self.root, "cuda_cache"),
             port_range=PORT_RANGE, poll_interval_s=0.001, stop_grace_s=2.0,
             **options)
@@ -699,7 +717,9 @@ def test_every_model_follows_the_transition_table(staged, data):
     exactly one category token; the model list reports the same states;
     and every transition the manager logs is a row of the table, with a
     category token of that row. After the shutdown no child is alive, no
-    unload is recorded, and every name reports from disk again.
+    unload is recorded, and every name reports from disk again. Every
+    child was started as the engine's own user, with no supplementary
+    group.
     """
     reference = Reference(staged)
     with tempfile.TemporaryDirectory() as root, \
@@ -726,6 +746,14 @@ def test_every_model_follows_the_transition_table(staged, data):
 
         assert all(child.returncode is not None
                    for child in device.children())
+        # Every engine ran as the engine's own user, which got the key
+        # file of that start.
+        for child in device.children():
+            assert (child.kwargs["user"], child.kwargs["group"],
+                    child.kwargs["extra_groups"]) == (
+                        ENGINE_UID, ENGINE_GID, [])
+        assert len(device.fchown_calls) >= len(device.children())
+        assert set(device.fchown_calls) <= {(ENGINE_UID, ENGINE_GID)}
         for name in NAMES:
             reference.tracked.pop(name, None)
             assert (manager.state(name).state.value
