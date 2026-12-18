@@ -28,6 +28,7 @@ from uvicorn.protocols.utils import get_path_with_query_string
 import logging
 
 from exceptions.api.base_types.validation_exception import ValidationException
+from exceptions.handlers.exception_handlers import _body_for_log
 from utils.auth import authorize_request
 
 logger = logging.getLogger(__name__)
@@ -95,31 +96,70 @@ def exception_status_code(request: Request, exc: Exception) -> int:
           PipelineExecutionException, GrpcException, ...) carries, as status_code, the status
           that handler answers. The handler is the one Starlette picks: that of the first of
           the exception's classes, in method resolution order, that has one.
-        - Anything else is answered with 500. So is a ValidationException that
-          validation_exception_handler answers and whose as_validation_exception fails or
-          is not implemented (GreengrassOperationException): the handler calls that method
-          and fails with it. The same call is made here, and an error of it gives 500.
+        - Anything else is answered with 500. So is an exception whose handler fails on it:
+          the handler for unhandled errors then answers. The handler's own calls on the
+          exception are made here, and an error of one gives 500.
+          - request_validation_exception_handler walks each error's input and the request's
+            body, level by level, and makes the text of its answer from them. It fails on a
+            body that is nested several hundred levels deep.
+          - Each handler of the application's own types names the exception in its log line
+            and puts the exception's text into a JSON answer, which is written as UTF-8.
+            validation_exception_handler takes that text from as_validation_exception. So
+            such a handler fails on an as_validation_exception that fails or is not
+            implemented (GreengrassOperationException), and on a message that cannot be
+            written as UTF-8, such as one that names a file whose name is not UTF-8.
 
-        The 400 of a RequestValidationError is the answer of the handler that app.py
-        registers, and it is not looked up. On an application that uses this route class
-        without that handler, FastAPI's own handler answers 422 and the line says 400.
+        Limits:
 
-        test/backend-test/api-endpoints/test_access_log_status.py holds a case for each
+        - The 400 of a RequestValidationError is the answer of the handler that app.py
+          registers, and it is not looked up. On an application that uses this route class
+          without that handler, FastAPI's own handler answers 422 and the line says 400.
+        - The calls of a failed validation are made here a few calls deeper than the
+          handler makes them, so they fail on a body that is nested slightly less deeply
+          than the handler fails on: one level less under Python 3.10 and 3.11. For such a
+          body the line says 500 and the client receives 400. And the body is walked, and
+          the text of the error made, once more for each failed validation.
+        - The handler's calls are not made for an HTTPException. Its line names its
+          status, as it did before this function, also when http_exception_handler fails
+          on a detail that cannot be written as UTF-8 and the client receives 500.
+        - The status is worked out from the exception. What fails after the line is
+          written, and not because of the exception, is not seen. The newer FastAPI of the
+          JetPack 6 image runs the cleanup of a dependency with yield (the get_db functions
+          close their database session there) after this route class has written the line.
+          When that cleanup fails for a request whose route raised, the client receives 500
+          and the line names the status worked out here. Under the FastAPI that
+          requirements.txt pins the cleanup runs inside the route handler, and the line
+          says 500.
+
+        test/backend-test/api-endpoints/test_access_log_status.py holds cases for each
         handler, and compares the status of the line with the status the client receives.
     '''
     if isinstance(exc, HTTPException):
         return exc.status_code
     if isinstance(exc, RequestValidationError):
+        try:
+            # The handler's own calls on the exception, in its order.
+            errors = exc.errors()
+            safe_errors = [dict(error, input=_body_for_log(error["input"])) if "input" in error
+                           else error for error in errors]
+            _body_for_log(exc.body)
+            text = str(exc) if safe_errors == errors else str(safe_errors)
+            text.encode("utf-8")
+        except Exception:  # noqa: BLE001 - the handler fails on it, whatever it raises
+            return 500
         return 400
     handlers = getattr(request.scope.get("app"), "exception_handlers", None) or {}
     handled_as = next((cls for cls in type(exc).__mro__ if cls in handlers), Exception)
     if handled_as is Exception:
         return 500
-    if handled_as is ValidationException:
-        try:
-            str(exc.as_validation_exception())
-        except Exception:  # noqa: BLE001 - the handler fails on it, whatever it raises
-            return 500
+    try:
+        # The handler's own calls on the exception, in its order.
+        text = str(exc)
+        if handled_as is ValidationException:
+            text = str(exc.as_validation_exception())
+        text.encode("utf-8")
+    except Exception:  # noqa: BLE001 - the handler fails on it, whatever it raises
+        return 500
     status_code = getattr(exc, "status_code", None)
     return status_code if isinstance(status_code, int) else 500
 

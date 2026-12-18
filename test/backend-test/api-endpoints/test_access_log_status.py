@@ -23,11 +23,17 @@ and in its ``http.status_code`` field, with the status the client receives.
 
 * ``app.py`` cannot be imported off a device, so its
   ``app.add_exception_handler`` calls are read from its source and made
-  here with the classes and handlers it names. Only ``app.py`` is read: a
+  here with the classes and handlers it names. A handler that ``app.py``
+  registers in another way stops this file. Only ``app.py`` is read: a
   handler that another module registers on the application has no case
   here and fails no test.
 * ``CASES`` has an entry for each exception class ``app.py`` registers a
   handler for. A test fails when a handler is registered without one.
+* A handler that fails on its exception leaves the answer to the handler
+  for unhandled errors, and the client receives 500. ``CASES`` has such an
+  exception for each handler of the application's own exception types: one
+  with a message that cannot be written as UTF-8. For the handler of a
+  failed validation it has a body nested too deeply for the handler to walk.
 * A request that succeeds, an ``HTTPException`` and an error nobody handles
   have the status in their line that they had before the line took the
   status of other exceptions.
@@ -87,7 +93,8 @@ def read_app_py():
     ``app.add_exception_handler`` call of ``app.py``, in its order, and for
     each name ``app.py`` imports at module scope its module and attribute.
     A handler registered in another way is an error: this file would not
-    see it."""
+    see it. So is any use of the attribute ``exception_handlers``, where
+    the application keeps its handlers."""
     tree = ast.parse(APP_PATH.read_text(encoding="utf-8"), filename=str(APP_PATH))
     imported = {
         alias.asname or alias.name: (node.module, alias.name)
@@ -95,6 +102,11 @@ def read_app_py():
         for alias in node.names}
     calls = []
     for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "exception_handlers":
+            raise AssertionError(
+                "app.py:{0} uses {1}, where the application keeps its exception handlers: "
+                "this file does not read a handler put there".format(
+                    node.lineno, ast.unparse(node)))
         if not isinstance(node, ast.Call):
             continue
         method = node.func.attr if isinstance(node.func, ast.Attribute) else None
@@ -152,6 +164,25 @@ class BrokenValidationException(ValidationException):
         return ValidationException(self.message, self.status_code)
 
 
+class UnprintableValidationException(ValidationException):
+    """A ``ValidationException`` whose own text cannot be made, while its
+    ``as_validation_exception`` works. ``validation_exception_handler``
+    names the exception in its log line before it makes its answer, and
+    fails with it."""
+
+    def __str__(self):
+        raise RuntimeError("no text")
+
+    def as_validation_exception(self):
+        return ValidationException("not ready", self.status_code)
+
+
+#: A message that names a file whose name is not UTF-8, as a folder listing
+#: gives the name: the byte that is not UTF-8 becomes a lone surrogate, which
+#: cannot be written as UTF-8. A handler that puts the message into its JSON
+#: answer fails on it, and the client receives 500.
+UNWRITABLE = "moved to " + b"caf\xe9.jpg".decode("utf-8", "surrogateescape")
+
 #: For each exception class that ``app.py`` registers a handler for: requests
 #: that handler answers, each with the status the client receives.
 CASES = {
@@ -165,6 +196,12 @@ CASES = {
         Case("RequestValidationError raised by the route", 400, lambda: RequestValidationError(
             [{"type": "json_invalid", "loc": ("body", 0), "msg": "JSON decode error",
               "input": {}}])),
+        # request_validation_exception_handler walks the body level by level and fails on
+        # this one. Under Python 3.10 and 3.11, with two calls for a level, it fails from
+        # about 490 levels on. From about 960 on, FastAPI cannot read the body (400).
+        Case("a body nested too deeply for the handler to walk", 500, method="POST",
+             path="/items", content=b'{"limit": ' + b"[" * 700 + b"]" * 700 + b"}",
+             headers={"content-type": "application/json"}),
     ],
     "HTTPException": [
         Case("HTTPException", 409, lambda: HTTPException(status_code=409, detail="in use")),
@@ -188,22 +225,36 @@ CASES = {
         # validation_exception_handler with it, so the client receives 500.
         Case("a subtype whose as_validation_exception fails", 500,
              lambda: BrokenValidationException("not ready", status_code=409)),
+        # It carries 409. validation_exception_handler fails on its text.
+        Case("a subtype whose own text cannot be made", 500,
+             lambda: UnprintableValidationException("not ready", status_code=409)),
+        # It carries 404. Here and below: the handler fails on the message.
+        Case("AravisCameraNotFound with a message that cannot be written as UTF-8", 500,
+             lambda: AravisCameraNotFound(UNWRITABLE)),
     ],
     "PipelineExecutionException": [
         Case("PipelineExecutionException", 400, lambda: PipelineExecutionException("failed")),
         Case("PipelineExecutionException with 503", 503,
              lambda: PipelineExecutionException("recovering", status_code=503)),
+        Case("PipelineExecutionException with a message that cannot be written as UTF-8", 500,
+             lambda: PipelineExecutionException(UNWRITABLE)),
     ],
     "PipelineSyntaxException": [
         Case("PipelineSyntaxException", 400, lambda: PipelineSyntaxException("no such element")),
+        Case("PipelineSyntaxException with a message that cannot be written as UTF-8", 500,
+             lambda: PipelineSyntaxException(UNWRITABLE)),
     ],
     "CapturedImageException": [
         Case("CapturedImageException", 400, lambda: CapturedImageException("corrupted")),
         Case("CapturedImageException with 422", 422,
              lambda: CapturedImageException("corrupted", status_code=422)),
+        Case("CapturedImageException with 422 and a message that cannot be written as UTF-8", 500,
+             lambda: CapturedImageException(UNWRITABLE, status_code=422)),
     ],
     "ImageNotFoundException": [
         Case("ImageNotFoundException", 442, lambda: ImageNotFoundException("no image")),
+        Case("ImageNotFoundException with a message that cannot be written as UTF-8", 500,
+             lambda: ImageNotFoundException(UNWRITABLE)),
     ],
     "GrpcException": [
         Case("GrpcException, NOT_FOUND", 404,
@@ -211,10 +262,14 @@ CASES = {
         Case("GrpcException, INVALID_ARGUMENT", 400,
              lambda: GrpcException("no input", grpc.StatusCode.INVALID_ARGUMENT)),
         Case("GrpcException, INTERNAL", 500, lambda: GrpcException("failed")),
+        Case("GrpcException, NOT_FOUND, with a message that cannot be written as UTF-8", 500,
+             lambda: GrpcException(UNWRITABLE, grpc.StatusCode.NOT_FOUND)),
     ],
     "AravisCameraException": [
         Case("AravisCameraException", 404, lambda: AravisCameraException("unplugged")),
         Case("AravisCameraOpenError", 422, lambda: AravisCameraOpenError("held open")),
+        Case("AravisCameraException with a message that cannot be written as UTF-8", 500,
+             lambda: AravisCameraException(UNWRITABLE)),
     ],
 }
 
