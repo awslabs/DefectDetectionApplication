@@ -1,0 +1,22 @@
+# What the image builds that use this directory as their build context leave
+# out of a checkout: Python bytecode.
+#
+# Tests that run on a checkout leave __pycache__ directories beside the
+# sources, and the test gate at the end of every build is one of them. Git
+# ignores those directories, so the checkout of a build server keeps them. A
+# COPY of a directory would take them into the image. Its layer would then be
+# another layer than the one kept from the build before, and that step and
+# every step after it would run again: all installs, at the newest versions of
+# that day wherever no version is named.
+#
+# Bytecode and nothing else: what is kept out here is missing in the image, and
+# no build step reports it. Each pattern has **/ in front: without it a
+# pattern matches in the root of the build context only.
+# test/backend-test/build_save_pkgs/test_build_context_ignore.py holds both.
+**/__pycache__
+**/*.pyc
+
+# build-custom.sh stages a copy of src/edgemlsdk in edgemlsdk/edgemlsdk, and
+# COPY edgemlsdk takes all of it. This is that copy's .dockerignore, the one
+# of the SDK builder's build context. No image holds it.
+edgemlsdk/edgemlsdk/.dockerignore
