@@ -18,14 +18,16 @@ updates:
       build-gate-suites:
         patterns:
           - "*"
-    # No pull request for the lines that follow src/backend/requirements.txt,
-    # for a newer version or for a security update. The two lists say which
-    # lines they are. An entry holds for security updates only when it has
-    # `versions`. An alert for one of these lines stays open until the line
-    # changes.
+    # No pull request for the lines that follow src/backend/requirements.txt
+    # or src/backend/dda_triton/model_conversion_requirements.txt, for a newer
+    # version or for a security update. The two lists say which lines they
+    # are. An entry holds for security updates only when it has `versions`.
+    # An alert for one of these lines stays open until the line changes.
     ignore:
       # Versions of src/backend/requirements.txt. They change there first.
       - dependency-name: asgi-correlation-id
+        versions: [">= 0"]
+      - dependency-name: awsiotsdk
         versions: [">= 0"]
       - dependency-name: fastapi
         versions: [">= 0"]
@@ -49,8 +51,15 @@ updates:
         versions: [">= 0"]
       - dependency-name: uvicorn
         versions: [">= 0"]
-      # Dependencies whose version fastapi, pydantic and httpx decide. No
-      # newer version of one of them passes the job's `pip check`.
+      # The version of
+      # src/backend/dda_triton/model_conversion_requirements.txt. It changes
+      # there first.
+      - dependency-name: protobuf
+        versions: [">= 0"]
+      # Dependencies whose version awsiotsdk, fastapi, pydantic and httpx
+      # decide. No newer version of one of them passes the job's `pip check`.
+      - dependency-name: awscrt
+        versions: [">= 0"]
       - dependency-name: h11
         versions: [">= 0"]
       - dependency-name: httpcore

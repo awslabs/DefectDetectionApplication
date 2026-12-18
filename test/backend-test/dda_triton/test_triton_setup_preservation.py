@@ -43,8 +43,9 @@ DEST_DDA_TRITON = "/aws_dda/dda_triton/"   # constants.DDA_TRITON_FOLDER
 DEST_AWS_DDA = "/aws_dda"                   # constants.DDA_ROOT_FOLDER
 RESOURCES_DEST = "/aws_dda/resources_for_copy"
 RESOURCES_SRC = SOURCE_FOLDER + "resources_for_copy/"
-# The path cp_model_conversion_files() probes to decide between a full tree copy and
-# per-file copies (the destination dir, with a trailing slash).
+# The path cp_model_conversion_files() probes to decide between a first copy of the
+# resource tree and a re-sync into the existing one (the destination dir, with a
+# trailing slash).
 RESOURCES_DEST_CHECK = "/aws_dda/resources_for_copy/"
 
 # Files copied to the dda_triton destination (Req 3.2).
@@ -67,13 +68,6 @@ EXPECTED_AWS_DDA_COPIES = {
     (SOURCE_FOLDER + "convert_model_cleanup.py", DEST_AWS_DDA),
     (SOURCE_FOLDER + "model_conversion_requirements.txt", DEST_AWS_DDA),
     (SOURCE_FOLDER + "vllm_model_prep.py", DEST_AWS_DDA),
-}
-
-# Resource files copied individually when the resources destination already exists.
-EXPECTED_RESOURCE_FILE_COPIES = {
-    (RESOURCES_SRC + "ensemble_model", RESOURCES_DEST),
-    (RESOURCES_SRC + "lfv_model_template.py", RESOURCES_DEST),
-    (RESOURCES_SRC + "marshal_for_capture_template.py", RESOURCES_DEST),
 }
 
 # The pinned model conversion dependency version specifiers, the single source of
@@ -112,7 +106,8 @@ def _patched_cp_call(dda_triton_exists, resources_exist):
     """Run cp_model_conversion_files() against a simulated destination pre-state and
     capture every filesystem mutation it requests, without touching the real disk.
 
-    Returns (copy2_calls, copytree_calls, makedirs_calls).
+    Returns (copy2_calls, copytree_calls, makedirs_calls). A copytree call is
+    recorded as (src, dst, dirs_exist_ok).
     """
     from unittest.mock import patch
 
@@ -128,8 +123,11 @@ def _patched_cp_call(dda_triton_exists, resources_exist):
             return resources_exist
         return real_exists(path)
 
+    def fake_copytree(src, dst, dirs_exist_ok=False):
+        copytree_calls.append((src, dst, dirs_exist_ok))
+
     with patch("shutil.copy2", side_effect=lambda s, d: copy2_calls.append((s, d))), \
-         patch("shutil.copytree", side_effect=lambda s, d: copytree_calls.append((s, d))), \
+         patch("shutil.copytree", side_effect=fake_copytree), \
          patch.object(ts.os, "makedirs", side_effect=lambda p: makedirs_calls.append(p)), \
          patch.object(ts.os.path, "exists", side_effect=fake_exists):
         cp_model_conversion_files()
@@ -161,10 +159,17 @@ def test_cp_model_conversion_files_copies_same_files_to_same_destinations(
       - constants.py / model_config_pb2.py / model_autostart_utils.py -> /aws_dda/dda_triton/
       - model_convertor.py / convert_model_cleanup.py /
         model_conversion_requirements.txt -> /aws_dda
-      - resources: if /aws_dda/resources_for_copy/ exists -> the 3 resource files are
-        copied individually into it; otherwise the whole resources_for_copy/ tree is
-        copytree'd into /aws_dda/resources_for_copy
+      - resources: the whole resources_for_copy/ tree is copytree'd into
+        /aws_dda/resources_for_copy; if /aws_dda/resources_for_copy/ exists, with
+        dirs_exist_ok=True, which re-syncs the tree into it
       - the dda_triton destination is created (makedirs) iff it did not already exist
+
+    The resources line is not what the unfixed code did for an existing
+    /aws_dda/resources_for_copy/: it copied three resource files individually
+    (ensemble_model, lfv_model_template.py, marshal_for_capture_template.py) and
+    so never delivered inference_runtimes.py. The
+    triton-inference-runtimes-missing-fix spec replaced those copies with the
+    re-sync of the whole tree, and this baseline reflects that intended change.
 
     Validates: Requirements 3.2
     """
@@ -185,20 +190,15 @@ def test_cp_model_conversion_files_copies_same_files_to_same_destinations(
 
     # Resource handling depends solely on whether the resources destination exists.
     if resources_exist:
-        # Individual resource files copied in; no tree copy.
-        assert EXPECTED_RESOURCE_FILE_COPIES <= copy2_set
-        assert copytree_calls == []
+        # Whole resource tree re-synced into the existing destination.
+        assert copytree_calls == [(RESOURCES_SRC, RESOURCES_DEST, True)]
     else:
-        # Whole resource tree copied; no individual resource copies.
-        assert copytree_calls == [(RESOURCES_SRC, RESOURCES_DEST)]
-        assert EXPECTED_RESOURCE_FILE_COPIES.isdisjoint(copy2_set)
+        # Whole resource tree copied to a new destination.
+        assert copytree_calls == [(RESOURCES_SRC, RESOURCES_DEST, False)]
 
     # No stray destinations: every copy2 target is one of the known destinations.
-    allowed = (
-        EXPECTED_DDA_TRITON_COPIES
-        | EXPECTED_AWS_DDA_COPIES
-        | EXPECTED_RESOURCE_FILE_COPIES
-    )
+    # None of them is a resource file: no resource is copied on its own.
+    allowed = EXPECTED_DDA_TRITON_COPIES | EXPECTED_AWS_DDA_COPIES
     assert copy2_set <= allowed
 
 
@@ -212,7 +212,7 @@ def test_cp_model_conversion_files_default_pre_state_baseline():
         dda_triton_exists=False, resources_exist=False
     )
     assert set(copy2_calls) == EXPECTED_DDA_TRITON_COPIES | EXPECTED_AWS_DDA_COPIES
-    assert copytree_calls == [(RESOURCES_SRC, RESOURCES_DEST)]
+    assert copytree_calls == [(RESOURCES_SRC, RESOURCES_DEST, False)]
     assert makedirs_calls == [DEST_DDA_TRITON]
 
 
