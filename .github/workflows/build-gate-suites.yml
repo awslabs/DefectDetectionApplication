@@ -47,7 +47,7 @@ name: Build gate suites
 
 on:
   push:
-    branches: [main, fix/dda-triton-tests-ci]
+    branches: [main]
   pull_request:
 
 permissions:
