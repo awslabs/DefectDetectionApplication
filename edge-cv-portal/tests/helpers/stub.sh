@@ -83,6 +83,10 @@
 #   5. As `sudo` it records the command and never runs it. When the command
 #      installs the Docker packages, it also puts a docker stub next to itself,
 #      the way a real install puts docker on PATH.
+#   6. `<runtime> build ...` (docker, or the stub a test installs for
+#      CDK_DOCKER) answers from its own opt-in fixtures while one of them is
+#      set, so that `info` can succeed and the build fail:
+#         STUB_<NAME>_BUILD_STDOUT / STUB_<NAME>_BUILD_STDERR / STUB_<NAME>_BUILD_EXIT
 #
 # Everything runs fully offline; no real AWS account or network is touched.
 
@@ -471,6 +475,26 @@ _sudo_main() {
   _fixture_exit
 }
 
+# ---- container image build --------------------------------------------------
+# `<runtime> build ...` with a STUB_<NAME>_BUILD_* fixture set: that stdout,
+# stderr and exit code (0 when unset). Without one, the generic answer.
+_build_fixture_set() {
+  local v
+  for v in "STUB_${STUB_KEY}_BUILD_STDOUT" "STUB_${STUB_KEY}_BUILD_STDERR" "STUB_${STUB_KEY}_BUILD_EXIT"; do
+    [ -n "${!v+x}" ] && return 0
+  done
+  return 1
+}
+
+_build_main() {
+  local out_var="STUB_${STUB_KEY}_BUILD_STDOUT"
+  local err_var="STUB_${STUB_KEY}_BUILD_STDERR"
+  local exit_var="STUB_${STUB_KEY}_BUILD_EXIT"
+  [ -n "${!out_var:-}" ] && printf '%s\n' "${!out_var}"
+  [ -n "${!err_var:-}" ] && printf '%s\n' "${!err_var}" >&2
+  exit "${!exit_var:-0}"
+}
+
 # ---- dispatch ---------------------------------------------------------------
 case "$STUB_NAME" in
   aws)
@@ -480,6 +504,9 @@ case "$STUB_NAME" in
     _sudo_main "$@"
     ;;
   *)
+    if [ "${1:-}" = "build" ] && _build_fixture_set; then
+      _build_main
+    fi
     _emit_fixture_output
     _fixture_exit
     ;;

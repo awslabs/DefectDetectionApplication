@@ -92,9 +92,9 @@ The portal uses two different scoping models depending on where data is stored:
 ### Prerequisites
 
 - AWS CLI configured with admin credentials, with a region: a default region (`aws configure`) or `AWS_REGION` (`deploy-portal.sh` also takes `--region <region>`)
-- Node.js 18+, Python 3.11+
+- Node.js 20.19 or a later 20.x, or 22.12 or later (what the frontend's build tool, vite, runs on), and Python 3.11+
 - AWS CDK: `npm install -g aws-cdk`
-- Docker (the compute stack builds a Lambda container image during `cdk deploy`)
+- Docker (the compute stack builds a Lambda container image during `cdk deploy`). The image is `linux/amd64`, so on an arm64 host Docker needs an emulator for it: see "Docker" in the [README](../README.md#docker)
 
 ### Deploy the Portal (One Command)
 
