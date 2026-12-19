@@ -1,7 +1,8 @@
 # Run the LocalServer build gate's test suites that need no built image, the
 # station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites,
 # the amd64Nvidia lifecycle parity test, the build script suites, the vLLM
-# model reload suites and the JP6 vLLM KV cache OOM suites.
+# model reload suites, the JP6 vLLM KV cache OOM suites and the dda_triton
+# suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -11,7 +12,7 @@
 # interpreter on every target but JP6), then the station setup suites, the
 # llama.cpp runtime suites, the vLLM HF cache suites, the amd64Nvidia
 # lifecycle parity test, the build script suites, the vLLM model reload
-# suites and the JP6 vLLM KV cache OOM suites.
+# suites, the JP6 vLLM KV cache OOM suites and the dda_triton suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -31,8 +32,8 @@
 # test/backend-test/build_save_pkgs/baselines/. The test that reads them names
 # the baseline file in its message, not the script, and calls the baseline
 # frozen. It stops at the first baseline that differs, so check all four.
-# The two vLLM suites that run last hold a sha256 as a constant of a test
-# file: PREP_SHA256 in
+# The vLLM model reload suites and the JP6 vLLM KV cache OOM suites hold a
+# sha256 as a constant of a test file: PREP_SHA256 in
 # test/backend-test/vllm_model_reload/test_preservation_vllm_model_reload.py
 # for src/backend/dda_triton/vllm_model_prep.py, which the vLLM HF cache
 # golden holds too, and RECONCILER_SOURCE_SHA256 in
@@ -87,7 +88,7 @@ jobs:
       # also ships.
       #
       # requirements-test-venv.txt is for a virtual environment that holds
-      # the backend's FastAPI, uvicorn and httpx as well. Three steps run in
+      # the backend's FastAPI, uvicorn and httpx as well. Four steps run in
       # it. The job's interpreter does not get those packages, so that no
       # other step gains a package that would make its skipped tests run.
       #
@@ -118,8 +119,8 @@ jobs:
 
       # The two backend unit-test files of the gate that need no image, with
       # the PYTHONPATH the gate exports. test/backend-test/conftest.py needs
-      # the backend's packages, hence --noconftest here and below; these files
-      # use none of its fixtures.
+      # the backend's packages, hence --noconftest here and below, the
+      # dda_triton suites excepted; these files use none of its fixtures.
       - name: Backend unit tests that need no image
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -274,3 +275,34 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
             -p no:cacheprovider -v test/backend-test/jp6_vllm_kv_cache_oom
+
+      # The tests in test/backend-test/dda_triton, by directory: the files
+      # that the backend copies to /aws_dda when it starts (triton_setup.py),
+      # the conversion of a model to Triton's layout and its staging
+      # (model_convertor.py), the switch between Triton and the Lookout for
+      # Vision agent, the readiness and the start of a model, and the
+      # load-failure log of vllm_model_prep.py. No build gate runs them. The
+      # step runs in the virtual environment, which holds protobuf and the
+      # AWS IoT SDK for it.
+      #
+      # This step loads test/backend-test/conftest.py, which every other
+      # step leaves out with --noconftest: test_vllm_load_failure_log.py uses
+      # its caplog fixture. The conftest imports sarge. It also sets
+      # PYTHONHOME for the test process, as it does in an image, so a test
+      # that starts a Python child must take that variable out of the child's
+      # environment. pytest puts test/backend-test on sys.path when it loads
+      # the conftest, so PYTHONPATH is the gate's.
+      #
+      # Two files need a built image and do not run here: test_eml_triton.py
+      # and test_triton_edge_client.py import panorama, the edgemlsdk's
+      # Python module, and start a Triton server in the test process. Run
+      # them in a flask-app image, as test/README.md describes.
+      - name: dda_triton suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -p no:cacheprovider -v \
+            test/backend-test/dda_triton \
+            --ignore=test/backend-test/dda_triton/test_eml_triton.py \
+            --ignore=test/backend-test/dda_triton/test_triton_edge_client.py
