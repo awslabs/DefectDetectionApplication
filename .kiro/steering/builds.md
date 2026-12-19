@@ -322,3 +322,42 @@ vLLM layer install.
   variant at its next build, and a variant without lists then installs the
   newest versions of that day. Do not edit there for a change that only JP6
   needs.
+
+## Build contexts: the ignore files keep Python bytecode out, and nothing else
+
+A build sends three directories of the checkout to Docker as build contexts:
+`src/edgemlsdk` for the SDK builder image (`src/edgemlsdk/build.sh`), and
+`src/backend` and `src/frontend` for the backend image and the web UI image
+(`src/docker-compose.yaml`). `src/backend/.dockerignore` and
+`src/edgemlsdk/.dockerignore` keep `__pycache__` directories and `*.pyc`
+files out of the first two.
+
+Tests that run on a checkout leave bytecode beside the Python sources, and
+the gate at the end of every build is one of them. Git ignores it, so the
+checkout of a build server keeps it. Without the ignore files the next
+build's `COPY` of a directory takes it into the image. Its layer is then
+another layer than the one kept from the build before, and that step and
+every step after it run again: all installs, at the newest versions of that
+day wherever no version is named.
+
+- **Keep both files and their lines, and give no Dockerfile an ignore file
+  of its own.** Docker reads a `Dockerfile.jp6.dockerignore` beside the
+  Dockerfile in place of the context's `.dockerignore`.
+- **Keep `**/` in front of each pattern.** A line as `.gitignore` has it
+  (`__pycache__/`, `*.pyc`) matches in the root of a build context only.
+- **Add no line for anything else.** What an ignore file keeps out is
+  missing in the image, and no build step reports it. The one other line,
+  in the backend's file, keeps out the copy of the SDK builder's
+  `.dockerignore` that `build-custom.sh` stages in the backend's context
+  with the rest of `src/edgemlsdk`, so that no image holds it.
+- **A new build context that holds Python sources gets a `.dockerignore`
+  with the two bytecode lines.** `src/frontend` has none: it holds no Python
+  source.
+- **The ignore files do not clean a checkout.** The bytecode stays where
+  the tests wrote it. Only the image builds leave it out.
+- `test/backend-test/build_save_pkgs/test_build_context_ignore.py` fails
+  otherwise. It needs no image:
+  ```
+  python3 -m pytest test/backend-test/build_save_pkgs \
+    -p no:cacheprovider --noconftest -q
+  ```
