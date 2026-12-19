@@ -89,7 +89,7 @@ jobs:
       # also ships.
       #
       # requirements-test-venv.txt is for a virtual environment that holds
-      # the backend's FastAPI, uvicorn and httpx as well. Four steps run in
+      # the backend's FastAPI, uvicorn and httpx as well. Five steps run in
       # it. The job's interpreter does not get those packages, so that no
       # other step gains a package that would make its skipped tests run.
       #
@@ -217,22 +217,19 @@ jobs:
       # The file has cases for each exception handler that src/backend/app.py
       # registers, and fails when a handler is registered without one.
       #
-      # The step has a virtual environment of its own, as the step above has,
-      # with the packages that the route class and the handlers import. They
-      # have the pins of src/backend/requirements.txt, and anyio the pin of
-      # the step above, for the same TestClient.
+      # The step runs in the virtual environment, as the llama.cpp step does.
+      # The route class, the handlers and the backend modules they import
+      # need FastAPI, uvicorn, httpx, pydantic, structlog,
+      # asgi-correlation-id, PyYAML, marshmallow and grpcio, and of these the
+      # job's interpreter holds PyYAML alone. requirements-test-venv.txt has
+      # grpcio for this step: the other steps pass without it. PYTHONPATH is
+      # the gate's.
       - name: Access log status test
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           PYTHONPATH: src/backend
         run: |
-          python -m venv "$RUNNER_TEMP/access-log-venv"
-          "$RUNNER_TEMP/access-log-venv/bin/python" -m pip install --quiet \
-            pytest fastapi==0.109.2 uvicorn==0.23.2 httpx==0.24.1 \
-            anyio==4.16.0 pydantic==2.6.4 structlog==22.1.0 \
-            asgi-correlation-id==4.2.0 pyyaml==6.0.1 marshmallow==3.26.2 \
-            grpcio==1.71.2
-          "$RUNNER_TEMP/access-log-venv/bin/python" -m pytest --noconftest \
+          "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
             -p no:cacheprovider -v \
             test/backend-test/api-endpoints/test_access_log_status.py
 
