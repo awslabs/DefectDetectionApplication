@@ -43,6 +43,24 @@ The transitions:
 * An unload is requested, in any state: the model is no longer tracked,
   the unload marker is written and the engine is stopped.
 
+**An engine that does not exit.** A process can still be running after
+``SIGKILL`` and the wait that follows it. Nothing ends such a process, so
+the manager reports it and goes on. It keeps the process in a table of
+the engines it could not stop, by model name, whenever it lets go of one
+that is still running: in an unload, after a start that failed, timed out
+or was cancelled, and in the shutdown. An unload first removes the model's
+entry, writes the marker and stops the entry's engine. Then it sends
+``SIGKILL`` again to the processes that the table held for the name and
+waits for all of them against one deadline. Only at its end does it raise
+:class:`EngineStopFailed`, when a process of the name is still running, so
+an unload never leaves a loaded model behind. While such a process runs
+and the name has no entry, the name reports ``UNLOADED`` with a reason
+that names the process, whether or not its repository is still staged. A
+``FAILED`` reason of a start that left its engine running ends with that
+sentence. A process that has exited leaves the table when the table is
+read. A load of the name is not refused: the preflight measures what the
+old process still holds.
+
 A ``FAILED`` reason starts with exactly one of the six category tokens.
 While a model is ``LOADING`` its status reason is a progress phrase, which
 holds the byte counts while the model's weights are downloaded.
@@ -246,6 +264,24 @@ class _LoadCancelled(Exception):
     """The load was cancelled between two of its steps."""
 
 
+class EngineStopFailed(Exception):
+    """An unload could not stop every engine process of its model.
+
+    The unload itself stands: the model is no longer tracked and its
+    unload marker is written. ``model_name`` is the model, ``pids`` the
+    process id of each engine process of that name that is still running,
+    and ``reason`` the sentence that names them: the engine was still
+    running after ``SIGKILL``, and the memory of its GPU may still be in
+    use."""
+
+    def __init__(self, model_name: str, pids: Sequence[int]):
+        self.model_name = model_name
+        self.pids = tuple(pids)
+        self.reason = engine_process.describe_still_running(self.pids)
+        super().__init__("llama.cpp model {0}: {1}".format(
+            model_name, self.reason))
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -418,6 +454,10 @@ class LlamaCppRuntimeManager:
         self._worker: Optional[threading.Thread] = None
         #: The model whose load the worker is running.
         self._loading: Optional[_Model] = None
+        #: The engines the manager could not stop: for a model name, the
+        #: processes of that name that were still running when it let go
+        #: of them. One that has exited is dropped when the table is read.
+        self._unstopped: Dict[str, List[Any]] = {}
         self._closed = False
         #: The thread of the reload, and what ends its waits.
         self._reload_thread: Optional[threading.Thread] = None
@@ -427,21 +467,30 @@ class LlamaCppRuntimeManager:
 
     def state(self, model_name: str) -> ModelStatus:
         """The model's status: the tracked one, or ``STAGED``, ``UNLOADED``
-        or ``UNKNOWN`` from disk for a name the manager does not track."""
+        or ``UNKNOWN`` from disk for a name the manager does not track.
+        Such a name with an engine process that could not be stopped
+        reports ``UNLOADED`` with the process in the reason for as long as
+        the process runs, staged or not."""
         if not _is_model_name(model_name):
             return UNKNOWN_STATUS
         with self._lock:
             entry = self._models.get(model_name)
             if entry is not None:
                 return entry.status
-        return self._disk_status(model_name)
+            left_running = self._left_running(model_name)
+        return left_running or self._disk_status(model_name)
 
     def list_models(self) -> Dict[str, ModelStatus]:
-        """Every tracked model and every staged repository, with its
+        """Every tracked model, every name with an engine process that
+        could not be stopped and every staged repository, with its
         status: the feed of the device's model status surfaces."""
         with self._lock:
             statuses = {name: entry.status
                         for name, entry in self._models.items()}
+            for name in list(self._unstopped):
+                left_running = self._left_running(name)
+                if left_running is not None and name not in statuses:
+                    statuses[name] = left_running
         try:
             staged = sorted(os.listdir(self.model_dir))
         except OSError:
@@ -500,6 +549,63 @@ class LlamaCppRuntimeManager:
             return ModelStatus(ModelState.UNLOADED)
         return ModelStatus(ModelState.STAGED)
 
+    def _unstopped_pids(self, model_name: str) -> List[int]:
+        """The process ids of the engines of this name that the manager
+        could not stop and that are still running. This is a read of the
+        table: a process that has exited is dropped from it. Call with
+        the lock held."""
+        running = [process for process in self._unstopped.get(model_name, ())
+                   if process.is_running]
+        if running:
+            self._unstopped[model_name] = running
+        else:
+            self._unstopped.pop(model_name, None)
+        return [process.pid for process in running]
+
+    def _left_running(self, model_name: str) -> Optional[ModelStatus]:
+        """What a name without an entry reports while an engine process of
+        it that could not be stopped is running: ``UNLOADED``, with the
+        sentence that names each such process. ``None`` when there is
+        none. Call with the lock held."""
+        pids = self._unstopped_pids(model_name)
+        if not pids:
+            return None
+        return ModelStatus(
+            ModelState.UNLOADED, engine_process.describe_still_running(pids))
+
+    def _untracked_status(self, model_name: str) -> ModelStatus:
+        """What a name without an entry reports (:meth:`state`). Call with
+        the lock held."""
+        return self._left_running(model_name) or self._disk_status(model_name)
+
+    def _add_unstopped(self, model_name: str, process: Any) -> bool:
+        """Put an engine process that is still running into the table of
+        the engines the manager could not stop. Returns whether the table
+        did not hold it yet. Call with the lock held."""
+        kept = self._unstopped.setdefault(model_name, [])
+        if any(known is process for known in kept):
+            return False
+        kept.append(process)
+        return True
+
+    def _keep_if_running(self, model_name: str, process: Any) -> bool:
+        """Before the manager lets go of an engine process: one that is
+        still running goes into the table of the engines it could not
+        stop, with one ERROR line. Returns whether it is still running."""
+        with self._lock:
+            running = process is not None and process.is_running
+            added = running and self._add_unstopped(model_name, process)
+        if added:
+            self._log_kept(model_name, process)
+        return running
+
+    @staticmethod
+    def _log_kept(model_name: str, process: Any) -> None:
+        logger.error(
+            "llama.cpp model %s: %s; the manager keeps the process as one "
+            "that it could not stop", model_name,
+            engine_process.describe_still_running([process.pid]))
+
     @staticmethod
     def _log_transition(model_name: str, old: ModelStatus,
                         new: ModelStatus) -> None:
@@ -525,6 +631,11 @@ class LlamaCppRuntimeManager:
         ``repository-invalid:`` and queues nothing. Otherwise the unload
         marker is removed, the load is queued and the answer is
         ``LOADING``.
+
+        A name with an engine process that could not be stopped is not
+        refused. The preflight measures each GPU's free memory, so it
+        counts what the old process still holds, and the old process
+        stays in the table while the name reports its new entry.
         """
         if not _is_model_name(model_name):
             return UNKNOWN_STATUS
@@ -570,7 +681,7 @@ class LlamaCppRuntimeManager:
                 # Another request got there first.
                 return entry.status
             previous = (entry.status if entry is not None
-                        else self._disk_status(model_name))
+                        else self._untracked_status(model_name))
             if self._closed:
                 return previous
             if failure is not None:
@@ -605,11 +716,23 @@ class LlamaCppRuntimeManager:
         The engine gets the stop grace period after ``SIGTERM`` and is
         killed then. The unload succeeds when the marker cannot be
         written.
+
+        Raises :class:`EngineStopFailed` when an engine process of the
+        name is still running at the end: the model's engine, after
+        ``SIGKILL`` and the wait that follows it, or a process that an
+        earlier stop left running, after it was sent ``SIGKILL`` again.
+        The order is fixed, so that an unload never leaves a loaded model
+        behind: by then the model is no longer tracked, the marker is
+        written and the model's own engine has been stopped or is kept as
+        one that could not be. Every later unload of the name raises
+        again for as long as such a process runs.
         """
         if not _is_model_name(model_name):
             return False
         with self._lock:
             entry = self._models.pop(model_name, None)
+            # The engines of this name that earlier stops left running.
+            older = list(self._unstopped.get(model_name, ()))
             process = None
             loading = False
             if entry is not None:
@@ -618,14 +741,15 @@ class LlamaCppRuntimeManager:
                 loading = self._loading is entry
                 previous = entry.status
             else:
-                previous = self._disk_status(model_name)
+                previous = self._untracked_status(model_name)
             # Recorded with the removal of the entry, under the one lock:
             # from here on the name reports UNLOADED, and never STAGED
             # while its engine stops.
             self._write_unload_marker(model_name)
-            status = self._disk_status(model_name)
+            status = self._untracked_status(model_name)
         if status.state is not previous.state:
             self._log_transition(model_name, previous, status)
+        # First the model's own engine.
         if process is not None:
             process.signal_stop()
         if loading:
@@ -635,11 +759,35 @@ class LlamaCppRuntimeManager:
                 self._stop_grace_s + engine_process.KILL_WAIT_S + 1.0)
         if process is not None:
             process.wait_stopped()
-            if process.is_running:
-                logger.error(
-                    "llama.cpp model %s: the engine is still running after "
-                    "the unload", model_name)
+            with self._lock:
+                if process.is_running:
+                    self._add_unstopped(model_name, process)
+        # Then the engines that the table held before this unload.
+        self._kill_again(older)
+        # Only now the answer: every engine of the name that is still
+        # running.
+        with self._lock:
+            pids = self._unstopped_pids(model_name)
+        if pids:
+            failure = EngineStopFailed(model_name, pids)
+            logger.error(
+                "llama.cpp model %s: the unload is answered with an error: "
+                "%s", model_name, failure.reason)
+            raise failure
         return entry is not None
+
+    def _kill_again(self, processes: Sequence[Any]) -> None:
+        """Send ``SIGKILL`` again to each of these engine processes that
+        is still running, and then wait ``KILL_WAIT_S`` once for all of
+        them, against one deadline."""
+        running = [process for process in processes if process.is_running]
+        if not running:
+            return
+        for process in running:
+            process.kill_again()
+        deadline = self._clock() + engine_process.KILL_WAIT_S
+        for process in running:
+            process.wait_exited(deadline)
 
     def shutdown(self) -> None:
         """Stop every engine process when the backend shuts down: set
@@ -650,6 +798,11 @@ class LlamaCppRuntimeManager:
         No unload is recorded, so the models are loaded again after a
         backend start. Afterwards no load is accepted. The reload ends as
         well: its wait at once, and its thread before its next request.
+
+        The engine processes that earlier stops left running are sent
+        ``SIGKILL`` again with the signals and waited for against the
+        same deadline. The shutdown has no caller to answer, so one ERROR
+        line names each process that is still running at its end.
         """
         with self._lock:
             self._closed = True
@@ -660,6 +813,10 @@ class LlamaCppRuntimeManager:
             loading = self._loading
             worker = self._worker
             reload_thread = self._reload_thread
+            # The engines that earlier stops left running.
+            older = [(name, process)
+                     for name, kept in self._unstopped.items()
+                     for process in kept]
         self._reload_stop.set()
         self._queue.put(None)
         processes = [entry.process for entry in entries
@@ -667,16 +824,29 @@ class LlamaCppRuntimeManager:
         deadline = self._clock() + self._stop_grace_s
         for process in processes:
             process.signal_stop()
+        for _, process in older:
+            process.kill_again()
         if loading is not None:
             # The worker ends the load it was running, and stops an engine
             # that it was starting at this moment.
             loading.done.wait(max(0.0, deadline - self._clock()))
         for process in processes:
             process.wait_stopped(deadline)
+        for _, process in older:
+            process.wait_exited(deadline)
         if worker is not None:
             worker.join(max(0.0, deadline - self._clock()))
         if reload_thread is not None:
             reload_thread.join(max(0.0, deadline - self._clock()))
+        for entry in entries:
+            self._keep_if_running(entry.name, entry.process)
+        for name, process in older:
+            if process.is_running:
+                logger.error(
+                    "llama.cpp model %s: %s; the process, which an earlier "
+                    "stop left running, is still there at the shutdown",
+                    name,
+                    engine_process.describe_still_running([process.pid]))
         if entries:
             logger.info(
                 "llama.cpp runtime: shut down; stopped the engines of %s",
@@ -924,6 +1094,7 @@ class LlamaCppRuntimeManager:
         with the step's category; a cancelled load changes nothing."""
         self._read_reasoning_setting()
         category = ENGINE_START_FAILED
+        process = None
         try:
             self._begin_step(entry, PROGRESS_REPAIR)
             self._repair_directory(entry, model_files_only=False)
@@ -952,6 +1123,9 @@ class LlamaCppRuntimeManager:
         except (_LoadCancelled, EngineStartCancelled):
             logger.info("llama.cpp model %s: the load was cancelled",
                         entry.name)
+            # A cancelled start has stopped its engine, unless the engine
+            # is still running after SIGKILL.
+            self._keep_if_running(entry.name, process)
             return
         except (_LoadFailure, EngineStartError) as failure:
             self._fail(entry, failure.reason)
@@ -972,6 +1146,7 @@ class LlamaCppRuntimeManager:
         if not current:
             # Unloaded between the engine's last health poll and here.
             process.stop()
+            self._keep_if_running(entry.name, process)
             return
         self._log_transition(entry.name, previous, ready)
         if not process.is_running:
@@ -1013,13 +1188,28 @@ class LlamaCppRuntimeManager:
         logger.info("llama.cpp model %s: %s", entry.name, phrase)
 
     def _fail(self, entry: _Model, reason: str) -> None:
-        """Set this model, and no other, ``FAILED``."""
-        failed = ModelStatus(ModelState.FAILED, reason)
+        """Set this model, and no other, ``FAILED``. The model's engine
+        process is let go of here. One that is still running, which a
+        start leaves that failed or timed out and whose child ``SIGKILL``
+        did not end, goes into the table of the engines the manager could
+        not stop, and the reason then ends with the sentence that names
+        the process."""
         with self._lock:
             if self._models.get(entry.name) is not entry:
                 return  # unloaded meanwhile
+            process, entry.process = entry.process, None
+            running = process is not None and process.is_running
+            added = running and self._add_unstopped(entry.name, process)
+            if running:
+                ending = engine_process.describe_still_running([process.pid])
+                # The start's own reason ends with it when the start
+                # itself found the child still running.
+                if not reason.endswith(ending):
+                    reason = "{0}; {1}".format(reason, ending)
+            failed = ModelStatus(ModelState.FAILED, reason)
             previous, entry.status = entry.status, failed
-            entry.process = None
+        if added:
+            self._log_kept(entry.name, process)
         self._log_transition(entry.name, previous, failed)
 
     def _engine_exited(self, process: Any) -> None:

@@ -15,7 +15,7 @@
 
 **Feature: llamacpp-engine-support, Property 4: State machine and failure isolation**
 
-**Validates: Requirements 3.3, 3.4, 3.5, 3.6, 19.2**
+**Validates: Requirements 3.3, 3.4, 3.5, 3.6, 3.11, 19.2**
 
 The state-machine half of the property: for any sequence of load requests,
 unload requests, step outcomes, child exits and changes of ``model.json``
@@ -23,7 +23,19 @@ over several models, each model's state follows the transition table, a
 load request for a ``LOADING`` or ``READY`` model leaves its state and its
 child as they are whatever ``model.json`` holds, a failure changes only its
 own model's state, and a ``FAILED`` reason starts with exactly one category
-token. The reload half of the property comes with the reload.
+token.
+
+And its unload half, for the same sequences when some children are still
+running after ``SIGKILL`` and the wait: an unload raises
+``EngineStopFailed`` exactly when a child of the model is still running
+when the unload's wait for it ends, the child that this unload stops or
+one that an earlier unload, a start that timed out or a cancelled load
+left running, and answers as before otherwise. After either answer the
+manager no longer tracks the model. While such a child runs and the name
+has no entry, the name reports ``UNLOADED`` with a reason that names the
+process, staged or not, and once the child has exited it reports what the
+disk gives it. The reload half of the property is
+``test_property_reload.py``.
 
 The test runs the real manager with its real load worker over three models.
 Each engine is a fake child (``llamacpp_fakes.FakePopen``) with an injected
@@ -31,6 +43,11 @@ health probe, so no engine runs and nothing listens. ``Reference`` below is
 the transition table, with the one worker that runs the loads in the order
 of their requests. After every event the manager must settle in the states
 the reference gives, for all three models at once.
+
+A child that no signal ends is a fake child that ignores ``SIGTERM`` and
+stays alive after ``SIGKILL`` until the sequence lets it exit. The wait
+after ``SIGKILL``, five seconds on a device, is short here
+(``engine_process.KILL_WAIT_S``).
 
 The manager's repair of the runtime's directory is one that changes
 nothing (``llamacpp_fakes.no_repair``), the test makes the state directory
@@ -63,6 +80,7 @@ import shutil
 import tempfile
 import threading
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -84,6 +102,7 @@ from llamacpp_fakes import (
     weights_source,
     write_weights,
 )
+from llamacpp_runtime import engine_process
 from llamacpp_runtime.constants import ENGINE_GID, ENGINE_UID
 from llamacpp_runtime.engine_process import (
     ENGINE_EXITED,
@@ -99,6 +118,7 @@ from llamacpp_runtime.manager import (
     PROGRESS_QUEUED,
     REPOSITORY_INVALID,
     WEIGHTS_UNAVAILABLE,
+    EngineStopFailed,
     LlamaCppRuntimeManager,
 )
 from vllm_runtime import memory_budget as host_memory
@@ -127,6 +147,23 @@ VALID = ("valid", "sized")
 #: How the engine of a load behaves: healthy at once, healthy when the
 #: sequence releases it, gone before it is healthy, or never healthy.
 PLANS = ("ready", "hold", "exit", "timeout")
+#: The same plans with a child that no signal ends: it is still running
+#: after ``SIGKILL`` and the wait, until the sequence lets it exit. A
+#: child that exits before it is healthy needs no signal.
+STUCK = "-stuck"
+STUCK_PLANS = ("ready-stuck", "hold-stuck", "timeout-stuck")
+#: The wait after ``SIGKILL`` in this test, and the wait for the last
+#: output of a child. A device waits 5 s and 2 s.
+KILL_WAIT = 0.05
+#: What stands for the detail of a name, or ends the detail of a
+#: ``FAILED`` model, whose reason names the processes that are still
+#: running.
+LEFT_RUNNING = " + the processes left running"
+#: What a reason says of them.
+STILL_RUNNING = re.compile(
+    r"the engine was still running after SIGKILL \(process ids? "
+    r"([0-9]+(?:, [0-9]+)*)\), and the memory of its GPU may still be in "
+    r"use")
 #: What the preflight finds when a load reaches it. The last three matter
 #: to a model with sizing values only: a GPU and a host with too little
 #: free memory for it, and a host whose memory cannot be read.
@@ -270,6 +307,12 @@ class Reference:
     runs the queued loads in order. It stops at a load whose engine is not
     healthy yet (``held``), and goes on when that engine becomes healthy,
     exits or is unloaded.
+
+    ``left`` counts, for a name, the children that the manager could not
+    stop and that are still running: the engine of an unload, of a
+    cancelled load or of a start that timed out, when no signal ends it.
+    While a name without an entry has one, it reports ``UNLOADED`` with
+    those processes, staged or not, and every unload of it raises.
     """
 
     def __init__(self, staged):
@@ -282,6 +325,9 @@ class Reference:
         self.queue = []
         self.held = None
         self.plans = {}
+        #: Whether no signal ends the child of a model's load.
+        self.stuck = {}
+        self.left = {name: 0 for name in NAMES}
         #: Whether the repository a load was requested for carries sizing
         #: values: a load keeps the ``model.json`` of its request.
         self.sized = {}
@@ -289,6 +335,8 @@ class Reference:
     def expected(self, name):
         if name in self.tracked:
             return self.tracked[name]
+        if self.left[name]:
+            return ("UNLOADED", LEFT_RUNNING)
         if self.staged[name] is None:
             return ("UNKNOWN", None)
         return ("UNLOADED", None) if self.marker[name] else ("STAGED", None)
@@ -296,10 +344,18 @@ class Reference:
     def state(self, name):
         return self.expected(name)[0]
 
-    def running(self):
-        """The models whose engine process is alive."""
+    def serving(self):
+        """The models with an engine process of their entry that is
+        alive."""
         return sorted(name for name, (state, _) in self.tracked.items()
                       if state == "READY" or name == self.held)
+
+    def running(self):
+        """The models with a child that is alive, one entry per child:
+        the engines of the entries, and the children that the manager
+        could not stop."""
+        return sorted(self.serving() + [
+            name for name in NAMES for _ in range(self.left[name])])
 
     def load(self, name, plan):
         """A load request; returns the state it answers with."""
@@ -313,7 +369,8 @@ class Reference:
             return "FAILED"
         self.marker[name] = False
         self.tracked[name] = ("LOADING", PROGRESS_QUEUED)
-        self.plans[name] = plan
+        self.plans[name] = plan.replace(STUCK, "")
+        self.stuck[name] = plan.endswith(STUCK)
         self.sized[name] = self.staged[name] == "sized"
         self.queue.append(name)
         self._work()
@@ -351,6 +408,11 @@ class Reference:
                 self.tracked[name] = ("LOADING", PROGRESS_ENGINE)
             elif plan == "exit":
                 self.tracked[name] = ("FAILED", ENGINE_START_FAILED)
+            elif self.stuck[name]:
+                # The kill of the start did not end the child.
+                self.left[name] += 1
+                self.tracked[name] = (
+                    "FAILED", ENGINE_START_TIMEOUT + LEFT_RUNNING)
             else:
                 self.tracked[name] = ("FAILED", ENGINE_START_TIMEOUT)
 
@@ -377,16 +439,27 @@ class Reference:
         return False
 
     def unload(self, name):
-        """An unload request; returns whether the model was tracked."""
+        """An unload request; returns whether the model was tracked, and
+        whether the unload raises: a child of the name is still running
+        at its end."""
+        serving = name in self.serving()
         tracked = self.tracked.pop(name, None) is not None
         if name in self.queue:
             self.queue.remove(name)
         if self.held == name:
             self.held = None
+        if serving and self.stuck[name]:
+            # Neither the signal nor the kill ended the entry's engine.
+            self.left[name] += 1
         if self.staged[name] is not None:
             self.marker[name] = True
         self._work()
-        return tracked
+        return tracked, self.left[name] > 0
+
+    def gone(self, name):
+        """The children of the name that the manager could not stop have
+        exited at last."""
+        self.left[name] = 0
 
     def stage(self, name, kind):
         self.staged[name] = kind
@@ -423,8 +496,12 @@ class Device:
         #: The source without a file, which records what it is asked for.
         self.weights_source = weights_source()
         self.plans = {}
+        self.stuck = {}
         self.releases = {}
-        self.popens = []
+        #: One for all children, so that each has a process id of its own.
+        self.popen = FakePopen()
+        #: Every engine process the manager created.
+        self.processes = []
         for name in NAMES:
             write_weights(self.weights_dir, document_of(name, "valid"))
             if staged[name] is not None:
@@ -493,12 +570,19 @@ class Device:
     def _engine(self, spec, weights_dir, gpu_uuid, on_exit):
         name = spec.model_name
         plan = self.plans[name]
+        stuck = self.stuck[name]
         released = self.releases[name]
-        script, options = ChildScript(engine=False), {}
+        script, options = ChildScript(
+            engine=False, ignore_sigterm=stuck, survive_sigkill=stuck), {}
         if plan == "exit":
             script = ChildScript(
                 engine=False, exit_code=3,
                 output=["main: error: unable to load model"])
+        elif plan == "timeout" and stuck:
+            # The start limit has passed at the first poll. This process
+            # is waited for again later, against a deadline of the
+            # manager's clock, so it has that clock.
+            options = dict(start_timeout_s=0.0)
         elif plan == "timeout":
             # The clock gains five minutes at each reading: the start limit
             # of 900 s passes after a few polls.
@@ -507,10 +591,11 @@ class Device:
         def healthy(port):
             return plan == "ready" or (plan == "hold" and released.is_set())
 
-        popen = FakePopen(default=script)
-        self.popens.append(popen)
-        return EngineProcess(
-            spec, weights_dir, gpu_uuid, on_exit, popen=popen,
+        # Loads run one at a time, and each starts its child right after
+        # this.
+        self.popen.by_model[name] = script
+        process = EngineProcess(
+            spec, weights_dir, gpu_uuid, on_exit, popen=self.popen,
             health_probe=healthy,
             props_reader=lambda port, key: DEFAULT_PROPS,
             fchown=lambda descriptor, uid, gid: self.fchown_calls.append(
@@ -518,8 +603,11 @@ class Device:
             lstat=root_owned_directory, environ={"PATH": "/usr/bin"},
             server_bin=SERVER_BIN, state_dir=self.state_dir,
             cuda_cache_dir=os.path.join(self.root, "cuda_cache"),
-            port_range=PORT_RANGE, poll_interval_s=0.001, stop_grace_s=2.0,
-            **options)
+            port_range=PORT_RANGE, poll_interval_s=0.001,
+            # No signal ends a stuck child, so it gets no grace period.
+            stop_grace_s=0.0 if stuck else 2.0, **options)
+        self.processes.append(process)
+        return process
 
     # ------------------------------------------------------------- events
 
@@ -564,25 +652,62 @@ class Device:
         if queues:
             # The plan of the load this request queues. A request that
             # queues none must not change the plan of a load under way.
-            self.plans[name] = plan
+            self.plans[name] = plan.replace(STUCK, "")
+            self.stuck[name] = plan.endswith(STUCK)
             self.releases[name] = threading.Event()
         return self.manager.request_load(name).state.value
 
     def children(self):
         """Every child that was started, in order."""
-        return [child for popen in self.popens for child in popen.children]
+        return list(self.popen.children)
 
     def child(self, name):
         """The child that was started last for the model."""
         return [child for child in self.children()
                 if model_of(child) == name][-1]
 
+    def left(self, name, serving=False):
+        """The children of the model that are alive although the manager
+        has let go of their engine process, in the order of their starts:
+        all that are alive, but the engine of the model's entry when it
+        is ``serving``."""
+        alive = [child for child in self.children()
+                 if model_of(child) == name and child.returncode is None]
+        return alive[:-1] if serving else alive
+
+    def let_go(self, name, serving):
+        """The children of the model that the manager could not stop exit
+        at last."""
+        for child in self.left(name, serving):
+            child.exit(-9)
+
+    def settled(self):
+        """Whether every engine process has seen the exit of its child.
+        A thread of the process reports it a moment after the exit."""
+        children = {child.pid: child for child in self.children()}
+        return all(
+            not process.is_running for process in self.processes
+            if process.pid in children
+            and children[process.pid].returncode is not None)
+
     # ------------------------------------------------------- observations
 
     def observed(self):
         """Each model's state with its detail: the category token of a
         ``FAILED`` reason when it starts with exactly one, the progress
-        phrase of a ``LOADING`` model."""
+        phrase of a ``LOADING`` model.
+
+        A reason can name processes that are still running. For an
+        ``UNLOADED`` name the detail is then ``LEFT_RUNNING`` when the
+        reason is that sentence and names the children of the name that
+        are alive, each once and in the order of their starts. For a
+        ``FAILED`` model ``LEFT_RUNNING`` follows the token when the
+        reason ends with the sentence for one child of the name that no
+        signal ends. A child that exits at the kill can count as running
+        for a moment under the short wait of this test, so the ending is
+        not held against a start whose child obeys: the fixed cases of
+        ``test_manager_lifecycle.py``, with the wait of a device, hold
+        that such a reason has no ending."""
         result = {}
         for name in NAMES:
             status = self.manager.state(name)
@@ -591,9 +716,20 @@ class Device:
                 tokens = [token for token in FAILURE_CATEGORIES
                           if detail.startswith(token + " ")]
                 rest = detail[len(tokens[0]) + 1:] if tokens else detail
+                ending = re.search("; " + STILL_RUNNING.pattern + "$", detail)
                 if len(tokens) == 1 and not rest.startswith(
                         FAILURE_CATEGORIES):
                     detail = tokens[0]
+                    if ending is not None and ending.group(1) in [
+                            str(child.pid) for child in self.children()
+                            if model_of(child) == name
+                            and child.script.survive_sigkill]:
+                        detail += LEFT_RUNNING
+            elif status.state is ModelState.UNLOADED and detail is not None:
+                named = STILL_RUNNING.fullmatch(detail)
+                if named is not None and named.group(1) == ", ".join(
+                        str(child.pid) for child in self.left(name)):
+                    detail = LEFT_RUNNING
             result[name] = (status.state.value, detail)
         return result
 
@@ -604,9 +740,14 @@ class Device:
 
     def close(self):
         try:
+            # From here on a signal ends every child, so that the shutdown
+            # waits for none: it stops the engines of the entries, and
+            # kills the children again that the manager could not stop.
+            for child in self.children():
+                child.script.ignore_sigterm = False
+                child.script.survive_sigkill = False
             self.manager.shutdown()
-            for popen in self.popens:
-                popen.close()
+            self.popen.close()
         finally:
             host_memory._default_proc_meminfo_reader = self._meminfo_reader
 
@@ -615,7 +756,7 @@ class Device:
 # The property
 # ---------------------------------------------------------------------------
 
-plans = st.sampled_from(("ready", "hold") + PLANS)
+plans = st.sampled_from(("ready", "hold") + PLANS + STUCK_PLANS)
 documents = st.sampled_from(VALID + DOCUMENTS)
 initially_staged = st.fixed_dictionaries({
     name: st.sampled_from(("valid", "valid", "sized", "not-json", None))
@@ -624,9 +765,11 @@ initially_staged = st.fixed_dictionaries({
 
 def events_after(reference):
     """The events that can follow the sequence so far: a load request, an
-    unload request or a change for any model, and the release and the exit
-    of the engines that run. The events that meet a model with a load
-    under way or an engine come more often than chance brings them."""
+    unload request or a change for any model, the release and the exit of
+    the engines that run, and the late exit of the children that the
+    manager could not stop. The events that meet a model with a load under
+    way, an engine or such a child come more often than chance brings
+    them."""
     names = st.sampled_from(NAMES)
     choices = [
         st.tuples(st.just("load"), names, plans),
@@ -644,7 +787,7 @@ def events_after(reference):
     ]
     if reference.held is not None:
         choices += [st.just(("release", reference.held))] * 3
-    busy = reference.running() + reference.queue
+    busy = reference.serving() + reference.queue
     if busy:
         models = st.sampled_from(busy)
         choices += [
@@ -653,16 +796,32 @@ def events_after(reference):
             st.tuples(st.just("stage"), models, documents),
             st.tuples(st.just("unload"), models),
         ]
-    if reference.running():
+    if reference.serving():
         choices += [st.tuples(st.just("exit"), st.sampled_from(
-            reference.running()))] * 2
+            reference.serving()))] * 2
+    left = [name for name in NAMES if reference.left[name]]
+    if left:
+        # A name with a child that the manager could not stop: that child
+        # exits at last, or the name is loaded, unloaded or unstaged.
+        models = st.sampled_from(left)
+        choices += [
+            st.tuples(st.just("gone"), models),
+            st.tuples(st.just("gone"), models),
+            st.tuples(st.just("load"), models, plans),
+            st.tuples(st.just("unload"), models),
+            st.tuples(st.just("unload"), models),
+            st.tuples(st.just("unstage"), models),
+        ]
     return st.one_of(choices)
 
 
 def apply(event, device, reference):
     """Let ``event`` happen to the manager and to the reference. A load
     request must answer as the table says, and must leave a ``LOADING`` or
-    ``READY`` model and every child as they are."""
+    ``READY`` model and every child as they are. An unload must raise
+    exactly when the reference says that a child of the name is still
+    running at its end, with the process id of each such child, and must
+    answer as the table says otherwise."""
     kind, name = event[0], event[1]
     manager = device.manager
     if kind == "load":
@@ -675,7 +834,28 @@ def apply(event, device, reference):
             assert manager.state(name) == status
             assert device.children() == children
     elif kind == "unload":
-        assert manager.unload(name) == reference.unload(name), event
+        tracked, fails = reference.unload(name)
+        try:
+            answer, failure = manager.unload(name), None
+        except EngineStopFailed as error:
+            answer, failure = None, error
+        if fails:
+            # Every child of the name that is alive now is one that the
+            # unload could not stop, or found still running.
+            pids = [child.pid for child in device.left(name)]
+            assert failure is not None and pids, event
+            assert failure.model_name == name
+            assert list(failure.pids) == pids, event
+            assert STILL_RUNNING.fullmatch(failure.reason).group(1) == (
+                ", ".join(str(pid) for pid in pids)), event
+        else:
+            assert failure is None, (event, failure)
+            assert answer == tracked, event
+        # After either answer the manager no longer tracks the model.
+        assert manager.engine_args(name) == {}
+    elif kind == "gone":
+        device.let_go(name, name in reference.serving())
+        reference.gone(name)
     elif kind == "release":
         if reference.release(name):
             device.releases[name].set()
@@ -703,7 +883,7 @@ def apply(event, device, reference):
 def test_every_model_follows_the_transition_table(staged, data):
     """**Feature: llamacpp-engine-support, Property 4: State machine and failure isolation**
 
-    **Validates: Requirements 3.3, 3.4, 3.5, 3.6, 19.2**
+    **Validates: Requirements 3.3, 3.4, 3.5, 3.6, 3.11, 19.2**
 
     For any sequence of load requests, unload requests, step outcomes,
     child exits and changes of ``model.json`` over three models, with the
@@ -720,10 +900,30 @@ def test_every_model_follows_the_transition_table(staged, data):
     unload is recorded, and every name reports from disk again. Every
     child was started as the engine's own user, with no supplementary
     group.
+
+    For any such sequence in which no signal ends some of the children:
+    an unload raises ``EngineStopFailed`` exactly when a child of the
+    model is still running when the unload's wait for it ends, the engine
+    it stops or one that an earlier unload, a start that timed out or a
+    cancelled load left running, and the error names each such child;
+    otherwise it answers whether the model was tracked. After either
+    answer the manager no longer tracks the model, and the engine of its
+    entry has exited or is among the children the error names. While
+    such a child is alive and the name has no entry, the name reports
+    ``UNLOADED`` with a reason that names each of them, staged or not,
+    and the model list reports the same; a model with an entry reports
+    its entry; the reason of a start that timed out ends with its child.
+    Once those children have exited, the name reports what the disk
+    gives it.
     """
     reference = Reference(staged)
     with tempfile.TemporaryDirectory() as root, \
-            logged_transitions() as transitions:
+            logged_transitions() as transitions, \
+            pytest.MonkeyPatch.context() as patched:
+        # No example waits the five seconds of a device for a kill, or
+        # two for the last output of a child that does not exit.
+        patched.setattr(engine_process, "KILL_WAIT_S", KILL_WAIT)
+        patched.setattr(engine_process, "_LOG_READER_JOIN_S", KILL_WAIT)
         device = Device(root, staged)
         manager = device.manager
         try:
@@ -733,19 +933,21 @@ def test_every_model_follows_the_transition_table(staged, data):
 
                 expected = {name: reference.expected(name) for name in NAMES}
                 wait_until(lambda: device.observed() == expected
-                           and device.running() == reference.running())
+                           and device.running() == reference.running()
+                           and device.settled())
                 assert device.observed() == expected, event
                 assert device.running() == reference.running(), event
                 assert manager.list_models() == {
                     name: manager.state(name) for name in NAMES
                     if expected[name][0] != "UNKNOWN"}
-                for name in reference.running():
+                for name in reference.serving():
                     assert device.child(name).signals == []
         finally:
             device.close()
 
         assert all(child.returncode is not None
                    for child in device.children())
+        assert wait_until(device.settled)
         # Every engine ran as the engine's own user, which got the key
         # file of that start.
         for child in device.children():
@@ -756,8 +958,10 @@ def test_every_model_follows_the_transition_table(staged, data):
         assert set(device.fchown_calls) <= {(ENGINE_UID, ENGINE_GID)}
         for name in NAMES:
             reference.tracked.pop(name, None)
+            reference.gone(name)
             assert (manager.state(name).state.value
                     == reference.expected(name)[0])
+            assert manager.state(name).reason is None
 
     for name, old, new, reason in transitions:
         assert name in NAMES and (old, new) in TABLE, (name, old, new)

@@ -30,6 +30,10 @@ repair makes on a device: a start makes no directory.
   port, the wait for ``/health``, and the start limit.
 * A child that prints ``invalid device: CUDA0`` and exits with status 1.
 * The stop in two steps, and the report of an exit nobody asked for.
+* A child that is still running after ``SIGKILL``: the kill that is sent
+  again, and the wait for its exit.
+* A reader or waiter thread that cannot be started: the child is killed
+  and waited for on the calling thread, and the start fails.
 * The key file, the engine's own user and the owner of the key file.
 * The ``/props`` read, its failures and the line that logs what was kept.
 * The working directories that are refused, and those that cannot be read.
@@ -37,8 +41,8 @@ repair makes on a device: a start makes no directory.
 
 Runs under ``--noconftest`` and needs pytest and Requests.
 
-**Validates: Requirements 3.7, 4.15, 5.1, 5.5, 5.7, 7.6, 17.1, 17.2, 17.5,
-17.7, 17.9, 19.1**
+**Validates: Requirements 3.4, 3.6, 3.7, 3.11, 4.15, 5.1, 5.5, 5.7, 7.6,
+17.1, 17.2, 17.5, 17.7, 17.9, 19.1**
 
 Run (finite, non-watch):
     PYTHONPATH=src/backend:test/backend-test python3 -m pytest \
@@ -66,6 +70,7 @@ from llamacpp_fakes import (
     DEFAULT_PROPS,
     ChildScript,
     Close,
+    FakeChild,
     FakePopen,
     Json,
     Raw,
@@ -86,6 +91,7 @@ from llamacpp_runtime.engine_process import (
     default_props_reader,
     describe_exit,
     describe_log_tail,
+    describe_still_running,
 )
 from llamacpp_runtime.repository import parse_document
 
@@ -577,6 +583,229 @@ def test_stopping_a_process_that_never_started_does_nothing(harness):
     assert process.wait_stopped() is None
     assert process.stop() is None
     assert harness.popen.calls == []
+
+
+# ---------------------------------------------------------------------------
+# A child that is still running after SIGKILL
+# ---------------------------------------------------------------------------
+
+#: A child that no signal ends. It exits when the test lets it.
+STUCK = dict(ignore_sigterm=True, survive_sigkill=True)
+#: The wait after ``SIGKILL`` in these tests. A device waits 5 s.
+KILL_WAIT = 0.2
+
+
+@pytest.fixture
+def short_kill_wait(monkeypatch):
+    """No test waits the five seconds of a device for a kill."""
+    monkeypatch.setattr(engine_process, "KILL_WAIT_S", KILL_WAIT)
+
+
+def signals_of(child):
+    return [number for number, _ in child.signals]
+
+
+def test_a_stop_that_does_not_end_the_child_returns_no_exit_code(
+        harness, short_kill_wait, caplog):
+    harness.script(**STUCK)
+    process = harness.process(stop_grace_s=0.05)
+    process.start()
+    child = harness.child
+
+    started = time.monotonic()
+    assert process.stop() is None
+    elapsed = time.monotonic() - started
+
+    assert signals_of(child) == [signal.SIGTERM, signal.SIGKILL]
+    assert 0.05 + KILL_WAIT <= elapsed < 5.0
+    # It still counts as running, and can be named.
+    assert process.is_running and process.exit_code is None
+    assert process.pid == child.pid
+    assert messages(caplog, logging.ERROR) == [
+        "llama.cpp model model-a: the engine did not exit within 0.2 s of "
+        "SIGKILL"]
+    assert harness.exits == []
+
+
+def test_a_child_that_is_still_running_is_killed_again_and_waited_for(
+        harness, short_kill_wait, monkeypatch):
+    harness.script(**STUCK)
+    process = harness.process(stop_grace_s=0.05)
+    process.start()
+    child = harness.child
+    assert process.stop() is None
+
+    # The kill is SIGKILL, with no SIGTERM, and waits for nothing: not
+    # for the time that a stop waits after its kill.
+    monkeypatch.setattr(engine_process, "KILL_WAIT_S", 30.0)
+    started = time.monotonic()
+    process.kill_again()
+    assert time.monotonic() - started < 10.0
+    assert signals_of(child) == [
+        signal.SIGTERM, signal.SIGKILL, signal.SIGKILL]
+
+    # The wait ends at its deadline, a value of the clock, and sends
+    # nothing.
+    deadline = time.monotonic() + 0.1
+    assert process.wait_exited(deadline) is False
+    assert time.monotonic() >= deadline
+    assert process.wait_exited(deadline - 60.0) is False
+    assert len(child.signals) == 3 and process.is_running
+
+    # It ends when the child exits, long before a later deadline.
+    threading.Timer(0.05, child.exit, args=(-signal.SIGKILL,)).start()
+    started = time.monotonic()
+    assert process.wait_exited(time.monotonic() + 30.0) is True
+    assert time.monotonic() - started < 10.0
+    assert wait_for(lambda: not process.is_running)
+    assert process.exit_code == -signal.SIGKILL
+
+    # A child that has exited gets no signal.
+    monkeypatch.setattr(child, "kill", lambda: pytest.fail(
+        "a child that has exited was sent SIGKILL"))
+    process.kill_again()
+    assert len(child.signals) == 3
+    assert process.wait_exited(time.monotonic() - 1.0) is True
+    assert harness.exits == []
+
+
+def test_a_process_that_never_started_has_no_pid_and_nothing_to_kill(harness):
+    process = harness.process()
+
+    assert process.pid is None
+    process.kill_again()
+
+    assert process.wait_exited(time.monotonic() + 30.0) is True
+    assert harness.popen.calls == []
+
+
+def test_the_sentence_of_a_child_that_sigkill_did_not_end():
+    assert describe_still_running([7]) == (
+        "the engine was still running after SIGKILL (process id 7), and "
+        "the memory of its GPU may still be in use")
+    assert describe_still_running((7, 8)) == (
+        "the engine was still running after SIGKILL (process ids 7, 8), "
+        "and the memory of its GPU may still be in use")
+
+
+# ---------------------------------------------------------------------------
+# A thread that cannot be started
+# ---------------------------------------------------------------------------
+
+#: The two threads of an engine process: the end of each one's name, and
+#: what a failure reason calls it.
+THREADS = [
+    ("-log", "the thread that reads the engine's output"),
+    ("-wait", "the thread that waits for the engine's exit"),
+]
+
+
+def failing_thread_start(monkeypatch, suffix):
+    """Let ``threading.Thread.start`` raise for the thread whose name
+    ends with ``suffix``, as it does when the system has no thread
+    left."""
+    start = threading.Thread.start
+
+    def failing(thread):
+        if thread.name.endswith(suffix):
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", failing)
+
+
+def recorded_waits(monkeypatch):
+    """Every ``wait`` on a fake child from here on: the thread that
+    called it and its time limit."""
+    waits, wait = [], FakeChild.wait
+
+    def recording(child, timeout=None):
+        waits.append((threading.current_thread(), timeout))
+        return wait(child, timeout)
+
+    monkeypatch.setattr(FakeChild, "wait", recording)
+    return waits
+
+
+@pytest.mark.parametrize("suffix, thread", THREADS, ids=["reader", "waiter"])
+def test_a_thread_that_cannot_be_started_fails_the_start_with_no_child_left(
+        harness, monkeypatch, short_kill_wait, suffix, thread):
+    """Nothing waits on the child of such a start, so the start kills it
+    and waits for it itself, and records its exit."""
+    failing_thread_start(monkeypatch, suffix)
+    waits = recorded_waits(monkeypatch)
+    process = harness.process()
+
+    with pytest.raises(EngineStartError) as raised:
+        process.start()
+
+    error = raised.value
+    assert error.category == ENGINE_START_FAILED
+    assert error.reason == (
+        "engine-start-failed: {0} could not be started: can't start new "
+        "thread".format(thread))
+    assert isinstance(error.__cause__, RuntimeError)
+    child = harness.child
+    assert signals_of(child) == [signal.SIGKILL]
+    assert child.poll() == -signal.SIGKILL
+    # The one wait was on the calling thread, KILL_WAIT_S at most.
+    assert waits == [(threading.current_thread(), KILL_WAIT)]
+    assert not process.is_running
+    assert process.exit_code == -signal.SIGKILL
+    assert process.pid == child.pid
+    # The exit can be described, with or without a reader of the output.
+    assert process.describe_exit() == (
+        "the engine exited with exit code -9 (SIGKILL); its log is empty")
+    assert harness.exits == []
+
+
+@pytest.mark.parametrize("suffix, thread", THREADS, ids=["reader", "waiter"])
+def test_a_child_that_survives_the_kill_of_such_a_start_is_named(
+        harness, monkeypatch, short_kill_wait, suffix, thread):
+    harness.script(**STUCK)
+    failing_thread_start(monkeypatch, suffix)
+    process = harness.process()
+
+    started = time.monotonic()
+    with pytest.raises(EngineStartError) as raised:
+        process.start()
+    elapsed = time.monotonic() - started
+
+    child = harness.child
+    assert raised.value.reason == (
+        "engine-start-failed: {0} could not be started: can't start new "
+        "thread; the engine was still running after SIGKILL (process id "
+        "{1}), and the memory of its GPU may still be in use".format(
+            thread, child.pid))
+    assert signals_of(child) == [signal.SIGKILL]
+    assert KILL_WAIT <= elapsed < 5.0
+    assert process.is_running and process.exit_code is None
+
+    # No thread waits on this child. Whoever asks for its exit sees it.
+    process.kill_again()
+    assert signals_of(child) == [signal.SIGKILL, signal.SIGKILL]
+    assert process.wait_exited(time.monotonic() + 0.05) is False
+    threading.Timer(0.05, child.exit, args=(-signal.SIGKILL,)).start()
+    assert process.wait_exited(time.monotonic() + 30.0) is True
+    assert not process.is_running
+    assert process.exit_code == -signal.SIGKILL
+    assert harness.exits == []
+
+
+def test_the_exit_of_a_child_that_nothing_waits_on_is_seen_when_asked(
+        harness, monkeypatch, short_kill_wait):
+    harness.script(**STUCK)
+    failing_thread_start(monkeypatch, "-wait")
+    process = harness.process()
+    with pytest.raises(EngineStartError):
+        process.start()
+    assert process.is_running
+
+    harness.child.exit(-signal.SIGKILL)
+
+    # At once, with no wait and no thread to report it.
+    assert not process.is_running
+    assert process.exit_code == -signal.SIGKILL
 
 
 # ---------------------------------------------------------------------------

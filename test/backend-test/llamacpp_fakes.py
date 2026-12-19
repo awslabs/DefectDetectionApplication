@@ -23,7 +23,8 @@ the container suites import this one module.
 the ``popen`` of an engine process. Each call records its arguments and
 returns a :class:`FakeChild`, which behaves as its :class:`ChildScript`
 says: it prints lines, exits at once or stays alive, obeys or ignores
-``SIGTERM``, and by default serves a :class:`FakeEngine` on the ``--port``
+``SIGTERM``, exits at ``SIGKILL`` or stays alive after it until the test
+lets it exit, and by default serves a :class:`FakeEngine` on the ``--port``
 of its command line, with the key of its ``--api-key-file``. A test ends a
 child with ``child.exit(code)``, as a crash would::
 
@@ -543,6 +544,10 @@ class ChildScript:
       as it has printed its output, and serves no engine.
     * ``ignore_sigterm``: it stays alive after ``SIGTERM``; only ``kill()``
       ends it.
+    * ``survive_sigkill``: it stays alive after ``SIGKILL`` as well, as a
+      process does that the kernel cannot end at that moment. It exits
+      later, when the test calls ``exit(code)``. Together with
+      ``ignore_sigterm`` no signal ends it.
     * ``exit_delay``: seconds between ``SIGTERM`` and its exit.
     * ``engine``: whether it serves a :class:`FakeEngine` on its
       ``--port``, with ``health`` and ``props`` as that engine's script.
@@ -551,10 +556,11 @@ class ChildScript:
 
     def __init__(self, output=(), exit_code=None, ignore_sigterm=False,
                  exit_delay=0.0, engine=True, health=200, props=None,
-                 raises=None):
+                 raises=None, survive_sigkill=False):
         self.output = list(output)
         self.exit_code = exit_code
         self.ignore_sigterm = ignore_sigterm
+        self.survive_sigkill = survive_sigkill
         self.exit_delay = exit_delay
         self.engine = engine
         self.health = health
@@ -636,7 +642,8 @@ class FakeChild:
                 return
             self.signals.append((signum, time.monotonic()))
         if signum == signal.SIGKILL:
-            self.exit(-signum)
+            if not self.script.survive_sigkill:
+                self.exit(-signum)
         elif signum == signal.SIGTERM and not self.script.ignore_sigterm:
             if self.script.exit_delay:
                 timer = threading.Timer(

@@ -37,7 +37,9 @@ Pure parts:
 the reasoning capabilities of the model's chat template, keeps the child's
 output, reports its exit, and stops it in two steps, the signal and the
 wait, so that a caller can signal several children before it waits for
-any.
+any. A start never leaves a child behind that nothing waits on: when a
+thread of the process cannot be started, the child is killed and waited
+for before the start fails.
 
 The child runs as a user of the engine's own, ``ENGINE_UID`` and
 ``ENGINE_GID`` of the constants, with no supplementary group. That user
@@ -288,6 +290,16 @@ def describe_log_tail(log_tail: Iterable[str]) -> str:
     return "last lines of its log: " + text
 
 
+def describe_still_running(pids: Sequence[int]) -> str:
+    """The sentence for engine processes that ``SIGKILL`` did not end,
+    with the process id of each: what an unload is answered with, and
+    what a failure reason ends with."""
+    return ("the engine was still running after SIGKILL (process id{0} "
+            "{1}), and the memory of its GPU may still be in use".format(
+                "" if len(pids) == 1 else "s",
+                ", ".join(str(pid) for pid in pids)))
+
+
 def find_free_port(first: int, last: int) -> Optional[int]:
     """The first port from ``first`` to ``last`` that a test bind on
     ``127.0.0.1`` finds free, or ``None``."""
@@ -397,8 +409,13 @@ class EngineProcess:
 
     After :meth:`start`: ``port``, ``api_key`` (never logged),
     ``capabilities`` (a :class:`TemplateCapabilities`, or ``None`` when
-    unknown) and ``base_url``. At any time: ``exit_code``, ``is_running``
-    and :meth:`log_tail`.
+    unknown) and ``base_url``. At any time: ``pid``, ``exit_code``,
+    ``is_running`` and :meth:`log_tail`.
+
+    A child can still be running ``KILL_WAIT_S`` after ``SIGKILL``.
+    Nothing ends such a child, and ``is_running`` stays true for it.
+    :meth:`kill_again` and :meth:`wait_exited` let a caller try again
+    later, for several children against one deadline.
 
     ``engine_user`` is the ``(uid, gid)`` the child runs as, with no
     supplementary group: ``ENGINE_UID`` and ``ENGINE_GID`` of the
@@ -487,6 +504,9 @@ class EngineProcess:
         self._exited = threading.Event()
         self._child: Any = None
         self._exit_code: Optional[int] = None
+        #: Whether no thread waits on the child, because one could not be
+        #: started. Its exit is then recorded by whoever asks for it.
+        self._unwatched = False
         self._started = False
         self._ready = False
         self._stopping = False
@@ -511,7 +531,15 @@ class EngineProcess:
         return self._exit_code
 
     @property
+    def pid(self) -> Optional[int]:
+        """The child's process id; ``None`` when no child was started."""
+        child = self._child
+        return child.pid if child is not None else None
+
+    @property
     def is_running(self) -> bool:
+        if self._unwatched:
+            self._wait_unwatched(0.0)
         return self._child is not None and not self._exited.is_set()
 
     def log_tail(self) -> List[str]:
@@ -635,14 +663,57 @@ class EngineProcess:
                 "the engine could not be started: {0}".format(
                     _error_text(error))) from error
         self._child = child
-        self._reader = threading.Thread(
-            target=self._read_output, args=(child.stdout,),
-            name="llamacpp-{0}-log".format(self.model_name), daemon=True)
-        self._reader.start()
-        threading.Thread(
-            target=self._wait_for_exit, args=(child,),
-            name="llamacpp-{0}-wait".format(self.model_name),
-            daemon=True).start()
+        thread = "the thread that reads the engine's output"
+        try:
+            reader = threading.Thread(
+                target=self._read_output, args=(child.stdout,),
+                name="llamacpp-{0}-log".format(self.model_name), daemon=True)
+            reader.start()
+            self._reader = reader
+            thread = "the thread that waits for the engine's exit"
+            threading.Thread(
+                target=self._wait_for_exit, args=(child,),
+                name="llamacpp-{0}-wait".format(self.model_name),
+                daemon=True).start()
+        except Exception as error:  # noqa: BLE001 - no thread, whatever the cause
+            raise self._unwatched_start_error(
+                child, thread, error) from error
+
+    def _unwatched_start_error(self, child: Any, thread: str,
+                               error: BaseException) -> EngineStartError:
+        """A thread of this process could not be started, so no thread
+        waits on the child. The child is killed and waited for here, on
+        the calling thread, for ``KILL_WAIT_S`` at most, and the exit that
+        this wait saw is recorded, so that the process does not count as
+        running. Returns the error of the start, which names a child that
+        is still running after the wait."""
+        self._unwatched = True
+        try:
+            child.kill()
+        except OSError:
+            pass  # it has just exited
+        detail = "{0} could not be started: {1}".format(
+            thread, _error_text(error))
+        if not self._wait_unwatched(KILL_WAIT_S):
+            detail = "{0}; {1}".format(
+                detail, describe_still_running([child.pid]))
+        return EngineStartError(ENGINE_START_FAILED, detail)
+
+    def _wait_unwatched(self, seconds: float) -> bool:
+        """For a child that no thread waits on: wait for its exit,
+        ``seconds`` at most, and record it. True once it has exited."""
+        if self._exited.is_set():
+            return True
+        try:
+            code = self._child.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return False
+        with self._lock:
+            self._exit_code = code
+            self._exited.set()
+        logger.info("llama.cpp model %s: the engine exited with exit code %s",
+                    self.model_name, code)
+        return True
 
     def _wait_until_healthy(self, cancel: threading.Event) -> None:
         deadline = self._clock() + self._start_timeout_s
@@ -849,3 +920,26 @@ class EngineProcess:
             except OSError:
                 pass  # it has just exited
         return self._exited.wait(KILL_WAIT_S)
+
+    def kill_again(self) -> None:
+        """Send ``SIGKILL`` to a child that an earlier stop left running,
+        and return at once. With :meth:`wait_exited` a caller signals
+        several such children before it waits for any."""
+        child = self._child
+        if child is None or not self.is_running:
+            return
+        try:
+            child.kill()
+        except OSError:
+            pass  # it has just exited
+
+    def wait_exited(self, deadline: float) -> bool:
+        """Wait for the child's exit until ``deadline``, a value of the
+        clock, and send no signal. True once the child has exited, or
+        when none was started."""
+        if self._child is None:
+            return True
+        remaining = max(0.0, deadline - self._clock())
+        if self._unwatched:
+            return self._wait_unwatched(remaining)
+        return self._exited.wait(remaining)
