@@ -105,11 +105,11 @@ default `ONNXRUNTIME_GPU=1` source build.
 4. CUDA 11.4 staging check passes (`libcudart.so.11` resolves via ldconfig).
 5. Stub-set verification prints `stub deps OK` (python3.11 imports numpy,
    cv2, sklearn, dlr, PIL, dill).
-6. The vLLM layer installs `vllm==0.10.2+cu126` (plus its torch cu126
+6. The vLLM layer installs `vllm==0.9.3+cu126` (plus its torch cu126
    companion) from `https://pypi.jetson-ai-lab.io/jp6/cu126` with the
    `numpy>=1.26,<2` co-constraint.
 7. The post-install verification prints
-   `vllm 0.10.2 classic API OK`, then `app deps OK`, and `pip check`
+   `vllm 0.9.3 classic API OK`, then `app deps OK`, and `pip check`
    reports no broken requirements.
 8. In-image backend tests and the six security audit gates run under the
    image's DDA interpreter (python3.10) and pass.
@@ -120,7 +120,7 @@ default `ONNXRUNTIME_GPU=1` source build.
 
 | Symptom | Triage |
 |---|---|
-| vLLM pip resolution fails (`No matching distribution … vllm==0.10.2+cu126`) | The build is loud by design (Requirement 1.7). Check network reachability of `pypi.jetson-ai-lab.io` from the build instance; confirm the build really targets python 3.10 (`Backend python: 3.10` line — the jp6/cu126 wheels are cp310-only). |
+| vLLM pip resolution fails (`No matching distribution … vllm==0.9.3+cu126`) | The build is loud by design (Requirement 1.7). Check network reachability of `pypi.jetson-ai-lab.io` from the build instance; confirm the build really targets python 3.10 (`Backend python: 3.10` line — the jp6/cu126 wheels are cp310-only). |
 | `classic API OK` verification fails | Wrong wheel resolved (V1-only build or hijacked pin). Confirm the installed `vllm.__version__` and that the index was used as `--extra-index-url`. |
 | `app deps OK` or `pip check` fails | The vllm/torch transitive installs clobbered an app dependency (most likely numpy). Inspect the pip log for what was upgraded; the `numpy>=1.26,<2` co-constraint must have held. |
 | `libcudart.so.11` check fails | The `cuda114` multi-stage COPY regressed against the new base; verify the `l4t-cuda:11.4.19-runtime` stage digest still pulls. |
@@ -181,7 +181,7 @@ LocalServer, then add the component back
 ```bash
 # container up and backend on 3.10
 docker exec <localserver-container> python3 --version   # Python 3.10.x
-docker exec <localserver-container> python3 -c "import vllm; print(vllm.__version__)"  # 0.10.2...
+docker exec <localserver-container> python3 -c "import vllm; print(vllm.__version__)"  # 0.9.3...
 docker exec <localserver-container> python3.11 -c "import numpy, cv2, sklearn, dlr; print('stub ok')"
 # startup log
 docker logs <localserver-container> 2>&1 | grep -i "vllm"
@@ -367,8 +367,8 @@ curl -s http://<device>:5000/feature-configurations | python3 -m json.tool
 | Symptom | Triage |
 |---|---|
 | State `FAILED` with a CUDA OOM reason | Lower the memory/context settings: re-register (or re-deploy) with a smaller `gpu_memory_utilization` and/or `max_model_len` (e.g. Qwen at 0.5 / 4096). Failure is isolated per model — vision Triton and other vLLM models are untouched. |
-| State `FAILED` with an import/engine construction error | Import errors → check the wheel stack inside the container: `docker exec <c> python3 -c "import vllm, torch; print(vllm.__version__, torch.__version__, torch.version.cuda)"` (expect 0.10.2 / cu126) and confirm `VLLM_USE_V1=0` is set in the container env (`docker exec <c> printenv VLLM_USE_V1`) — the manager targets the classic V0 `AsyncLLMEngine`. |
-| State `FAILED` with a `preflight-refused:` reason, for a model that was READY, right after its model component or LocalServer was restarted or updated | The load came right after an unload in the same backend process, and on JetPack 6 that process still holds the unloaded engine's memory. This follows a restart or update of the vLLM model component alone on every build, and a LocalServer restart or update on a build without the reconciler's 30-second wait. An explicit load request or another component restart is refused again. Recovery: restart the backend container (find it with `docker ps`, then `docker restart <c>`). The new backend's reconciler loads the staged model by itself. The restart also unloads the vision models, so check that every model returns to READY. See [README LLMs and LocalServer restarts](../../README.md#llms-and-localserver-restarts). |
+| State `FAILED` with an import/engine construction error | Import errors → check the wheel stack inside the container: `docker exec <c> python3 -c "import vllm, torch; print(vllm.__version__, torch.__version__, torch.version.cuda)"` (expect 0.9.3 / cu126) and confirm `VLLM_USE_V1=0` is set in the container env (`docker exec <c> printenv VLLM_USE_V1`) — the manager targets the classic V0 `AsyncLLMEngine`. |
+| State `FAILED` with a `preflight-refused:` reason, for a model that was READY, right after its model component or LocalServer was restarted or updated | The load came right after an unload in the same backend process, and on JetPack 6 that process still holds the unloaded engine's memory. This follows a restart or update of the vLLM model component alone on every build, and a LocalServer restart or update on a build without the reconciler's 30-second wait. Do not restart the vLLM model component to recover: with the model loaded, that is this same case. An explicit load request or another restart of that component while the model is `FAILED` is not verified, because the check of that wait tried neither. Recovery: restart the backend container (find it with `docker ps`, then `docker restart <c>`). The new backend's reconciler loads the staged model by itself. The restart also unloads the vision models, and the new backend does not load them at its start: each reports `UNKNOWN`, which means not loaded, until a workflow run that uses it or a call to `GET /feature-configurations/models/<model-name>/start` requests the load. Neither is verified on a JetPack 6 device with a vLLM model loaded. What was seen, and on which devices, is in [README LLMs and LocalServer restarts](../../README.md#llms-and-localserver-restarts). |
 | Stuck `LOADING`, runtime log silent | The load request may have raced the runtime start: `vllm_model_prep.py` load requests are best-effort; the model stays staged, and the backend's vLLM reconciler (`vllm-reconciler` thread, spec `vllm-model-reload-after-backend-restart`) re-drives every staged, not-explicitly-unloaded model on the next backend start with bounded retries (30/120/480 s backoff; exhaustion → `FAILED` with the retained reason, never LOADING forever). To resolve immediately instead of waiting for a restart, re-trigger the load: `curl -X POST http://localhost:<runtime_port>/v2/repository/models/<model>/load` from inside the device. |
 | READY on-device but not visible portal-side | READY stall → status-merge logs: `docker logs <c> 2>&1 | grep -i "Failed to list vLLM models"` (the merge isolates vLLM failures from the vision feed); then check the shadow-sync path and portal device-status refresh. |
 | `unknown` state for the model name | Name mismatch: the text-generation model name is the **sanitized** model name (the repository directory) — list `GET /text-generation/models` and use exactly the reported name in every later stage. |
