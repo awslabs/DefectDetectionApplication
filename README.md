@@ -1538,12 +1538,63 @@ or is updated to one.
   ```
 
   The LLM then loads by itself. On a build with the wait, that load starts
-  30 seconds after the backend starts. Restarting the LLM's component or
-  requesting the load again does not help, because both are refused until the
-  backend process is replaced. The container restart interrupts running
-  workflows and also unloads the vision models. Check on the **Deployed
-  models** page that every model returns to READY, and restart the model
-  component of one that does not, or reboot the device.
+  30 seconds after the backend starts. Do not restart the LLM's component to
+  recover: with the LLM loaded, that restart is the case above that is not
+  fixed.
+
+  The container restart interrupts running workflows and unloads the vision
+  models. The new backend does not load them when it starts. Each one reads
+  `UNKNOWN`, which means not loaded, in `GET /feature-configurations` and on
+  the **Deployed models** page until its load is requested:
+
+  - **A workflow run that uses the model requests it,** and waits for the
+    model to be READY before its pipeline starts. A continuous workflow that
+    is running requests the load of its model itself, two minutes after the
+    backend starts at the earliest. The exception is a workflow defined in
+    the device's web UI with a digital input as its trigger: its run
+    requests the load and does not wait for it. By the code that run fails,
+    so for such a workflow, request the load with the start route and wait
+    for READY before the next trigger.
+  - **A call to the device API's start route requests it,** one model per
+    call. The **Deployed models** page has no action for this. On a device
+    with local login or token authentication the call needs a bearer token
+    (`-H "Authorization: Bearer <token>"`), and answers 401 without one.
+    The model name is the ID that page shows:
+
+    ```bash
+    curl -s http://<device>:5000/feature-configurations/models/<model-name>/start
+    ```
+
+  What devices were seen to do, and what is not verified:
+
+  - The wait was checked on a JetPack 6 device with three vision models and
+    a 7B LLM. After a container restart there, the vision models read
+    `UNKNOWN` for as long as they were watched, about 26 minutes at the
+    longest, on builds with and without the wait. In that time no workflow
+    run was started and the start route was not called, and the device's
+    continuous workflow was paused. The vision models were READY again after
+    the next LocalServer restart, which restarts every model component. Both
+    times that restart was a deployment that changed LocalServer's version.
+  - A run's load request was seen on a JetPack 7 device, and the start route
+    on a JetPack 6 device with no LLM deployed.
+  - A continuous workflow's own request was seen after a backend restart on
+    a JetPack 5 device on 2026-09-30, with the backend patched in place. On
+    a JetPack 7 device and an amd64 device on 2026-10-02, continuous
+    workflows waited for their model after a backend restart and resumed
+    about 130 s after it. No JetPack 6 device is on record with either.
+  - The digital-input run that does not wait, and its failure, are known
+    from the code only.
+  - **Not verified:** a run's load request, a continuous workflow's own
+    request and the start route on a JetPack 6 device with an LLM loaded,
+    which is the state this recovery leaves.
+  - **Not verified,** because the check of the wait tried neither:
+    requesting the LLM's load again, and restarting the LLM's component,
+    while the LLM is `FAILED`.
+
+  On a build without the wait, a LocalServer restart ends with the LLM
+  `FAILED` again, so do not use one there to reload the vision models. The
+  code paths and each observation are in
+  [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
 
 ## Remote Device Access (SSH)
 

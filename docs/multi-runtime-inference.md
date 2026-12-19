@@ -892,17 +892,110 @@ model component itself is restarted or updated while LocalServer keeps
 running, its Shutdown unloads the engine and its Startup asks for a load
 in the same backend process. On JetPack 6 that load is refused as
 described above, on a device that cannot hold the model twice, and the
-model stays `FAILED`. On such a device another restart of the component
-or an explicit load request is refused too: the backend process keeps
-part of the unloaded engine's memory until it exits. The same end state
-follows when the LocalServer build that starts has no wait, at a restart
-of such a build or at an update to one.
+model stays `FAILED`. The backend process keeps part of the unloaded
+engine's memory until it exits. Another restart of the component and an
+explicit load request after such a refusal are not verified, because
+the check of the wait on a JetPack 6 device tried neither. In the five
+minutes after the refusal it saw, at a LocalServer restart on a build
+without the wait, 10.59 to 11.05 GiB were available, close to the
+10.87 GiB that load needs. The same end state follows when the
+LocalServer build that starts has no wait, at a restart of such a build
+or at an update to one.
 
 - **Recovery:** restart the backend container. The new process holds
   none of the old engine's memory, and its reconciler loads the staged
-  model (after its wait, on a build that has it). The restart interrupts
-  running workflows and also unloads the vision models, so check
-  afterwards that every model is READY again.
+  model (after its wait, on a build that has it). A restart of the vLLM
+  model component is not a recovery: with the model loaded, it is the
+  case above.
+- **The vision models after that container restart:** the restart
+  interrupts running workflows and unloads the vision models. Triton's
+  load state lives in the backend process, and a backend loads no vision
+  model at its start. Each one reports `UNKNOWN`, which means not
+  loaded, in `GET /feature-configurations` and on the device's
+  **Deployed models** page until its load is requested. That page prints
+  the state and has no action that starts a model. The load is requested
+  by:
+  - **A workflow run that uses the model.** A readiness gate
+    (`src/backend/dda_triton/model_readiness.py`) runs before the
+    pipeline is built, on both run paths: `POST /workflows/{id}/run` and
+    the workflow engine's executions. For an `UNKNOWN` model it requests
+    the load and waits up to 600 s for READY. A workflow defined in the
+    device's web UI with a digital input as its trigger passes no gate
+    (`src/backend/utils/digital_input_thread_manager.py`): its pipeline
+    requests the load and does not wait for it. By the code that run
+    fails: the pipeline's Triton element queues the load and checks on
+    its next line that the model is READY
+    (`src/edgemlsdk/src/src/gst/plugins/emltriton.cpp`), and the
+    digital-input thread logs `Inference failed` and sets its health to
+    ERROR. To avoid that failed run, request the load with the start
+    route below and wait for READY before the next trigger.
+  - **A continuous workflow that is running.** Its own gate
+    (`src/backend/workflow_engine/model_gate.py`) requests the load once
+    120 s have passed since the workflow engine started in the new
+    backend, when the model's repository entry is older than that start,
+    as it is after a container restart alone. A paused workflow requests
+    nothing, and neither does one whose camera stream is not streaming:
+    the runner returns for both before it reaches the gate
+    (`src/backend/workflow_engine/continuous_runner.py`).
+  - **The start route,**
+    `GET /feature-configurations/models/{modelName}/start`, for a model
+    that is `UNKNOWN` or `UNAVAILABLE`. A vision model component's
+    Startup calls it, so a restart of that component loads the model,
+    and a LocalServer restart restarts every model component.
+- **What is on record for the vision models:**
+  - **The check of the wait,** on a JetPack 6 device with three vision
+    models and a 7B vLLM model. The three reported `UNKNOWN` in every
+    sample after each of three container restarts: for 10 minutes on a
+    build without the wait, and for 3 and 26 minutes on a build with it.
+    Their components stayed RUNNING in Greengrass. In that time no
+    workflow run was started and the start route was not called, and the
+    device's continuous workflow was paused. Both builds have the gates
+    and the route. The three were READY again about three minutes after
+    the next LocalServer restart began. Both times that restart was a
+    deployment that changed LocalServer's version. The first, an update
+    from the build without the wait to the build with it, ended with all
+    four models READY. The second, with no vLLM model component
+    deployed, ended with the three vision models READY. A LocalServer
+    restart with `greengrass-cli component restart`, run with all four
+    models READY, ended with all four READY on the build with the wait,
+    and with the vLLM model `FAILED` on the build without it, as
+    described above. No vision model component was restarted by itself.
+  - **A run's load request,** on a JetPack 7 device on 2026-09-23. Four
+    runs, each the first use of its model after a `docker restart` of
+    the backend, logged `is UNKNOWN; requesting a load before waiting`
+    and `reached READY after 3.0s of waiting`, and completed: three
+    executions of the workflow engine and one `POST /workflows/{id}/run`
+    (`.kiro/specs/cold-model-first-run-failure/verification-notes.md`).
+  - **The start route,** on a JetPack 6 device with three vision models
+    and no vLLM model on 2026-10-17. After a backend restart all three
+    were `UNKNOWN`. Two were READY 42 s after their start requests. The
+    third, started the same way, was the subject of a cleanup test that
+    unloaded it and removed its repository entries, and a restart of its
+    component brought it back to READY within 10 s
+    (`.kiro/specs/triton-model-cleanup-wedge/verification-notes.md`).
+  - **A continuous workflow's own request,** after a backend restart
+    (`.kiro/specs/rtsp-rtmp-stream-cameras/tasks.md`, task 28.5). On a
+    JetPack 5 device on 2026-09-30, with the backend patched in place on
+    the device, two workflows reported `waiting_for_model` (`UNKNOWN`),
+    the gate requested one load 120 s after the workflow engine started,
+    and the workflows resumed 22 s later. On a JetPack 7 device on
+    2026-10-02, on a deployed build, the backend restarted by itself:
+    the workflows waited through the 120 s (`UNKNOWN`, then `LOADING`)
+    and ran again 130 s after that restart, with no failed run. On an
+    amd64 device on the same day, on a deployed build, a workflow's
+    page showed its model as "Not loaded" (the gate's `UNKNOWN`) after
+    a backend restart, and the workflows resumed 128 s after it. No
+    JetPack 6 device is on record with this request: on JetPack 6 that
+    task records a deployment, in which the model repository was
+    rewritten, and no backend restart alone.
+  - **Known from the code only:** the digital-input run that passes no
+    gate, and its failure.
+  - **Not verified:** a run's load request, a continuous workflow's own
+    request, the start route and a restart of a vision model component
+    by itself, on a JetPack 6 device with a vLLM model loaded, which is
+    the state this recovery leaves. The nearest observations are the two
+    LocalServer restarts above that ended with all four models READY: in
+    both, the vLLM model was READY before the vision models.
 - **Workaround for a LocalServer build without the wait:** remove the
   vLLM model component from the deployment, restart or update
   LocalServer, then add the component back. The model is then loaded
