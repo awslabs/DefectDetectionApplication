@@ -47,7 +47,7 @@ name: Build gate suites
 
 on:
   push:
-    branches: [main]
+    branches: [main, fix/llamacpp-lifecycle-third-test]
   pull_request:
 
 permissions:
