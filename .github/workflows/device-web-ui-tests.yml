@@ -1,0 +1,128 @@
+# Run the Jest tests of the device web UI (src/frontend).
+#
+# The job installs the web UI's packages from its lock file and runs
+# .github/scripts/run_device_web_ui_tests.py. The script asks Jest for its
+# test files and runs each of them in a Jest process of its own, as many at a
+# time as the runner has cores, less one. A new test file runs without a
+# change here. It has to pass in a process of its own. The summary of a run
+# names the tests that were left out and each test file that was run twice.
+#
+# A green run of this job does not show that `npm test` passes. The job works
+# around three things that it does not correct. A path below that does not
+# begin with src/ is relative to src/frontend/src/components/deployed-workflow.
+#
+#   1. Two tests do not run: the two fast-check properties of
+#      details/DeployedWorkflowDetails.exploration.test.tsx, "renders any
+#      non-empty name as the primary identity (property, 2.3)" and 'renders a
+#      "Name" field for any non-empty name (property, 2.4)'. They fail by
+#      chance, however they are run. Each draws names and expects
+#      toHaveTextContent(name), which collapses white space in the element's
+#      text and not in the name, so a name that begins or ends with white
+#      space, or has two white-space characters in a row, fails it. The
+#      script leaves them out by name (LEFT_OUT, through Jest's
+#      --testNamePattern), and its output lists them as skipped. They run
+#      again when LEFT_OUT no longer names them, which needs a change to the
+#      two properties first.
+#
+#   2. Test files do not share a Jest process. `npm test` lets a process run
+#      file after file, and a file can then miss its mock of the module
+#      api/WorkflowRegistrationAPI. deployedWorkflowSurface.exploration.test.tsx
+#      mocks that module with the option { virtual: true }. Jest registers
+#      such a mock under the module's name and not under its path, and its
+#      resolver keeps the ids of modules for the whole process. A page under
+#      test then loads the real module and asks the real API, and its test
+#      waits for data that does not come. This fails
+#        - that file's test "surfaces an invalid registration's status and
+#          invalidReason in the UI", when the file runs after a file that
+#          loaded the module, such as
+#          src/frontend/src/legacySurfacePreservation.test.tsx;
+#        - tests of files that mock the module without the option, when they
+#          run after that file: seen in log/RunLog.test.tsx,
+#          details/DeployedWorkflowDetails.triggers.test.tsx,
+#          results/RunResults.instances.test.tsx and the file of point 1.
+#      Shown on a development machine: two such files in one process fail
+#      with the option and pass without it, in either order, and `npm test`
+#      with three worker processes failed in every whole run, by these tests
+#      or by those of point 1. A log of Jest's resolver was kept for six
+#      whole runs and accounts for each of these failures in them. With a
+#      process for each file no two files share a resolver, so the fault
+#      does not show here. It is still in that test file.
+#
+#   3. A test file may be run twice. The first test of
+#      deployedWorkflowSurface.exploration.test.tsx, "renders a registrations
+#      page at /deployed-workflows instead of falling through", loads the
+#      whole application inside the test, whose limit is 15 s. With an empty
+#      Jest cache, which every run of this job has, Jest transforms the
+#      application's files during that load. On a development machine with
+#      four cores the test took 7 s to 8 s while the machine was quiet, in
+#      12 runs. While other work loaded the machine it ran past its limit in
+#      2 of 11 runs of this job's command, and in 2 of 3 runs on two cores.
+#      With the cache filled it took 1 s to 2.3 s. How long it takes on
+#      GitHub's runner was not known when this job was written. So when
+#      every test that failed in a file ran past its own time limit, and
+#      nothing else failed in the file, the script runs the file once more,
+#      alone, after all the other files have finished, and the file passes
+#      if that second run passes. A run in which a file was run twice says
+#      so in its summary and in a warning, with the file, its tests and
+#      their times at both runs. Every other failure fails the job at the
+#      file's first run.
+#
+# When the tests of the three points are corrected, a plain `npm test` can be
+# tried in the script's place.
+#
+# Not run: the Cypress component tests (*.cy.ts and *.cy.tsx under
+# src/frontend/src). They need the Cypress binary, which the install below
+# leaves out.
+#
+# To run the tests the same way on a development machine, with Node 20, from
+# the repository root:
+#   (cd src/frontend && npm ci --ignore-scripts --no-audit)
+#   python3 .github/scripts/run_device_web_ui_tests.py
+name: Device web UI tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Run the device web UI Jest tests
+    # The image label of the job "Run the suites that need no image"
+    # (build-gate-suites.yml), which says why it is not ubuntu-latest.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      # The whole tree: two test files read a file outside src/frontend.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Node 20 is the line that src/frontend/Dockerfile builds the web UI
+      # with. Nothing is cached: every run installs from the registry.
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          package-manager-cache: false
+
+      # npm ci installs what package-lock.json names and nothing else, each
+      # package at the version and with the integrity hash that the file
+      # holds, and fails when the file and package.json do not fit together.
+      # With --ignore-scripts no package's install script runs. That of
+      # cypress would download the Cypress binary, which the image build
+      # skips too (CYPRESS_INSTALL_BINARY=0 in src/frontend/Dockerfile). The
+      # `prepare` script of package.json, which installs git hooks, does not
+      # run either. With --no-audit npm does not ask the registry for
+      # advisories after the install. The answer would not fail the step,
+      # and waiting for it took a minute on a development machine.
+      - name: Install the web UI's packages
+        working-directory: src/frontend
+        run: npm ci --ignore-scripts --no-audit
+
+      - name: Run the Jest tests, each file in a process of its own
+        run: python3 .github/scripts/run_device_web_ui_tests.py
