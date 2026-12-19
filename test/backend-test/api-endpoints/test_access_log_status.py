@@ -32,8 +32,11 @@ and in its ``http.status_code`` field, with the status the client receives.
 * A handler that fails on its exception leaves the answer to the handler
   for unhandled errors, and the client receives 500. ``CASES`` has such an
   exception for each handler of the application's own exception types: one
-  with a message that cannot be written as UTF-8. For the handler of a
-  failed validation it has a body nested too deeply for the handler to walk.
+  with a message that cannot be written as UTF-8.
+* The handler of a failed validation answers a body however deeply it is
+  nested: it cuts what it logs and echoes at a fixed depth. ``CASES`` has a
+  body nested more deeply than that, and a test holds the answer on both
+  sides of the cut.
 * A request that succeeds, an ``HTTPException`` and an error nobody handles
   have the status in their line that they had before the line took the
   status of other exceptions.
@@ -80,6 +83,7 @@ from exceptions.api.gst_pipeline_exception import (
 )
 from exceptions.api.triton_exceptions import FileSaveException, GreengrassOperationException
 from exceptions.api.unexpected_type_exception import UnexpectedTypeException
+from exceptions.handlers import exception_handlers
 
 APP_PATH = Path(access_log_router.__file__).resolve().parents[2] / "app.py"
 
@@ -196,10 +200,10 @@ CASES = {
         Case("RequestValidationError raised by the route", 400, lambda: RequestValidationError(
             [{"type": "json_invalid", "loc": ("body", 0), "msg": "JSON decode error",
               "input": {}}])),
-        # request_validation_exception_handler walks the body level by level and fails on
-        # this one. Under Python 3.10 and 3.11, with two calls for a level, it fails from
-        # about 490 levels on. From about 960 on, FastAPI cannot read the body (400).
-        Case("a body nested too deeply for the handler to walk", 500, method="POST",
+        # request_validation_exception_handler copies 500 levels of a body for its log line
+        # and its answer. 700 is between that and the depth from which FastAPI cannot read
+        # a body and answers 400 itself, about 960 under Python 3.10 and 3.11.
+        Case("a body nested more deeply than the handler copies it", 400, method="POST",
              path="/items", content=b'{"limit": ' + b"[" * 700 + b"]" * 700 + b"}",
              headers={"content-type": "application/json"}),
     ],
@@ -400,6 +404,24 @@ def test_a_body_the_framework_cannot_read_has_its_status_in_the_line(access_log)
 
     assert response.status_code == 400
     assert access_log.statuses() == [(400, 400)]
+
+
+def test_the_validation_handler_cuts_what_it_echoes_at_its_bound(access_log):
+    """The answer of a failed validation echoes the value that failed. A list
+    nested 500 levels deep is echoed whole. One level more, and a notice
+    stands for what the handler cut. A lower bound would change answers
+    that clients receive, so the two depths are written out here."""
+    for depth, cut in ((500, False), (501, True)):
+        response = send(Case("a nested list", 400, method="POST", path="/items",
+                             content=b'{"limit": ' + b"[" * depth + b"]" * depth + b"}",
+                             headers={"content-type": "application/json"}))
+        message = response.json()["message"]
+
+        assert response.status_code == 400
+        assert (exception_handlers._NESTED_TOO_DEEPLY in message) is cut
+        assert ("[" * depth in message) is not cut
+
+    assert access_log.statuses() == [(400, 400)] * 2
 
 
 def test_a_request_without_an_application_has_the_status_of_an_unhandled_error():
