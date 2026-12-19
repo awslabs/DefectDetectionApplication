@@ -939,9 +939,11 @@ or at an update to one.
     (`src/backend/workflow_engine/continuous_runner.py`).
   - **The start route,**
     `GET /feature-configurations/models/{modelName}/start`, for a model
-    that is `UNKNOWN` or `UNAVAILABLE`. A vision model component's
-    Startup calls it, so a restart of that component loads the model,
-    and a LocalServer restart restarts every model component.
+    that is `UNKNOWN` or `UNAVAILABLE`. On a device with neither local
+    login nor token authentication, like the device in the check of the
+    wait, a vision model component's Startup calls it, so a restart of
+    that component loads the model, and a LocalServer restart restarts
+    every model component.
 - **What is on record for the vision models:**
   - **The check of the wait,** on a JetPack 6 device with three vision
     models and a 7B vLLM model. The three reported `UNKNOWN` in every

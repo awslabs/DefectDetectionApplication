@@ -1557,9 +1557,13 @@ or is updated to one.
     for READY before the next trigger.
   - **A call to the device API's start route requests it,** one model per
     call. The **Deployed models** page has no action for this. On a device
-    with local login or token authentication the call needs a bearer token
-    (`-H "Authorization: Bearer <token>"`), and answers 401 without one.
-    The model name is the ID that page shows:
+    with local login and no token authentication the call needs a bearer
+    token (`-H "Authorization: Bearer <token>"`), and answers 401 without
+    one. The API is plaintext there, but a call made on the device, against
+    `http://localhost:5000`, keeps the token off the network. On a device
+    with token authentication the device API listens on port 5443 with TLS
+    and not on port 5000, so the call goes to `https://<device>:5443` and
+    needs the token there. The model name is the ID that page shows:
 
     ```bash
     curl -s http://<device>:5000/feature-configurations/models/<model-name>/start
