@@ -1,0 +1,70 @@
+# Dependabot version updates for the Python packages of the job "Run the
+# suites that need no image" (.github/workflows/build-gate-suites.yml). The
+# job installs them from the two lists in .github/build-gate-suites.
+#
+# This file configures that directory and nothing else. Dependabot's alerts
+# and security updates for the rest of the repository are switched on in the
+# repository's settings and need no entry here.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /.github/build-gate-suites
+    schedule:
+      interval: weekly
+    # One pull request for all packages that have a newer version, in place
+    # of one for each package. Its run of the job shows whether the suites
+    # pass with the new versions.
+    groups:
+      build-gate-suites:
+        patterns:
+          - "*"
+    # No pull request for the lines that follow src/backend/requirements.txt
+    # or src/backend/dda_triton/model_conversion_requirements.txt, for a newer
+    # version or for a security update. The two lists say which lines they
+    # are. An entry holds for security updates only when it has `versions`.
+    # An alert for one of these lines stays open until the line changes.
+    ignore:
+      # Versions of src/backend/requirements.txt. They change there first.
+      - dependency-name: asgi-correlation-id
+        versions: [">= 0"]
+      - dependency-name: awsiotsdk
+        versions: [">= 0"]
+      - dependency-name: fastapi
+        versions: [">= 0"]
+      - dependency-name: httpx
+        versions: [">= 0"]
+      - dependency-name: jsonschema
+        versions: [">= 0"]
+      - dependency-name: marshmallow
+        versions: [">= 0"]
+      - dependency-name: pillow
+        versions: [">= 0"]
+      - dependency-name: pydantic
+        versions: [">= 0"]
+      - dependency-name: pyyaml
+        versions: [">= 0"]
+      - dependency-name: requests
+        versions: [">= 0"]
+      - dependency-name: structlog
+        versions: [">= 0"]
+      - dependency-name: urllib3
+        versions: [">= 0"]
+      - dependency-name: uvicorn
+        versions: [">= 0"]
+      # The version of
+      # src/backend/dda_triton/model_conversion_requirements.txt. It changes
+      # there first.
+      - dependency-name: protobuf
+        versions: [">= 0"]
+      # Dependencies whose version awsiotsdk, fastapi, pydantic and httpx
+      # decide. No newer version of one of them passes the job's `pip check`.
+      - dependency-name: awscrt
+        versions: [">= 0"]
+      - dependency-name: h11
+        versions: [">= 0"]
+      - dependency-name: httpcore
+        versions: [">= 0"]
+      - dependency-name: pydantic-core
+        versions: [">= 0"]
+      - dependency-name: starlette
+        versions: [">= 0"]
