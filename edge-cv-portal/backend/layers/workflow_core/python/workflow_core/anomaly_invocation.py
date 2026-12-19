@@ -240,19 +240,22 @@ BEDROCK_DEFAULT_REGION = "us-east-1"
 #: both node types' documented default.
 DEFAULT_MAX_TOKENS = 256
 
-#: The smallest ``maxTokens`` a Bedrock request to a model that always
-#: thinks is sent with. Such a model's thinking counts toward ``maxTokens``
-#: and cannot be turned off (Claude Opus 5.5 refuses ``thinking`` type
-#: ``disabled``), so a budget sized for the JSON answer alone, such as the
+#: The smallest ``maxTokens`` a Bedrock request to a model that thinks by
+#: default is sent with. Such a model's thinking counts toward
+#: ``maxTokens``, so a budget sized for the JSON answer alone, such as the
 #: node default 256, ends the response in the middle of the thinking or of
 #: the answer: the answer arrives empty or as cut-off JSON and the run
-#: fails. A configured value above the floor is sent as it is. The floor is
-#: the node parameter's largest value, and more than the model writes
-#: within :data:`BEDROCK_READ_TIMEOUT_SEC`; Bedrock bills the tokens used,
-#: not the limit. Keys are model ids; an inference profile id (``us.``,
-#: ``global.`` ...) or ARN resolves through the model it fronts
-#: (:func:`request_max_tokens`).
+#: fails. Claude Opus 5.5 refuses ``thinking`` type ``disabled``. Claude
+#: Opus 5 accepts it, and a request that carries it is sent with the floor
+#: as well: ``maxTokens`` is a limit, and the model ends its turn when its
+#: answer is complete. A configured value above the floor is sent as it
+#: is. The floor is the node parameter's largest value, and more than the
+#: model writes within :data:`BEDROCK_READ_TIMEOUT_SEC`; Bedrock bills the
+#: tokens used, not the limit. Keys are model ids, matched whole; an
+#: inference profile id (``us.``, ``global.`` ...) or ARN resolves through
+#: the model it fronts (:func:`request_max_tokens`).
 THINKING_MODEL_MIN_MAX_TOKENS: Dict[str, int] = {
+    "anthropic.claude-opus-5": 4096,
     "anthropic.claude-opus-5-5": 4096,
 }
 
@@ -654,7 +657,7 @@ def resolve_additional_model_request_fields(raw: Any) -> Optional[str]:
 def request_max_tokens(model: Any, configured: int) -> int:
     """The ``maxTokens`` a Bedrock request to ``model`` is sent with:
     ``configured``, raised to :data:`THINKING_MODEL_MIN_MAX_TOKENS` for a
-    model that always thinks.
+    model that thinks by default.
 
     ``model`` is a model id, an inference profile id (its first
     ``.``-segment is the geography: ``us.``, ``eu.``, ``global.`` ...) or an
@@ -696,7 +699,7 @@ def build_bedrock_invocation(
       non-empty one is passed VERBATIM (never stripped, never rendered).
     - ``model``/``region`` fall back to the catalog defaults on any falsy
       value; ``max_tokens`` is ``int(value or 256)``, raised to the model's
-      floor for a model that always thinks (:func:`request_max_tokens`;
+      floor for a model that thinks by default (:func:`request_max_tokens`;
       every other model's request is unchanged).
     - the input image is always the first attachment, labelled
       "Input image"; the reference image, when present, follows labelled
