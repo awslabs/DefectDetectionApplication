@@ -351,7 +351,7 @@ Every `cdk deploy` goes through the CDK roles. The table lists the calls each st
 |------|---------|------------------------------------|
 | [1.1](#11-configure-cloudwatch-logs-for-api-gateway) API Gateway logging role | Portal | `iam:CreateRole` and `iam:GetRole` on `APIGatewayCloudWatchLogsRole`, `iam:AttachRolePolicy` (only `AmazonAPIGatewayPushToCloudWatchLogs`), `iam:PassRole` to API Gateway; `apigateway:GET` and `apigateway:PATCH` on the account settings |
 | [1.2](#12-deploy-the-portal-with-one-command) preflight checks | Portal | `ssm:GetParameter` on `/cdk-bootstrap/hnb659fds/version`, `/dda-portal/trusted-usecase-account-ids` and `/dda-portal/detector-export-image`; `ssm:PutParameter` on the trusted list; `cloudformation:DescribeStacks` and `cloudformation:GetTemplate` on the `EdgeCVPortal*` stacks and `CDKToolkit`; `s3:ListBucket` and `s3:CreateBucket` on `dda-component-<region>-<account>`; `ecr:DescribeRepositories` and `dynamodb:DescribeTable` on the three retained resources; on a first deploy in the region, `iam:GetRole` on `DDAStationProvisioningRole` and `dda-build-role`, `iam:GetInstanceProfile` on `dda-build-role` and `s3:ListBucket` on `dda-portal-frontend-<account>` (whether another region of the account already uses these names, see [A second region in the same account](#a-second-region-in-the-same-account)) |
-| 1.2 `account-role` step | Portal | `iam:GetRole` on `DDASageMakerExecutionRole` and `iam:GetPolicy` on its boundary; `iam:CreateRole` and `iam:PutRolePolicy` on `DDASageMakerExecutionRole` only while it carries the `dda-sagemaker-execution-boundary` permissions boundary (after a region change, an administrator updates its trust policy); `iam:CreatePolicy` and `iam:GetPolicy` on `DDAPortalComponentAccessPolicy`; for `Greengrass_ServiceRole`: `iam:CreateRole`, `iam:GetRole`, `iam:AttachRolePolicy` (only `AWSGreengrassResourceAccessRolePolicy`) and `iam:PassRole` to Greengrass; `greengrass:GetServiceRoleForAccount` and `greengrass:AssociateServiceRoleToAccount` |
+| 1.2 `account-role` step | Portal | `iam:GetRole` on `DDASageMakerExecutionRole`, and `iam:GetPolicy` and `iam:GetPolicyVersion` on its boundary (the step reports a boundary older than this release, which an administrator updates with `iam/setup-account.sh portal`); `iam:CreateRole` and `iam:PutRolePolicy` on `DDASageMakerExecutionRole` only while it carries the `dda-sagemaker-execution-boundary` permissions boundary (after a region change, an administrator updates its trust policy); `iam:CreatePolicy` and `iam:GetPolicy` on `DDAPortalComponentAccessPolicy`; for `Greengrass_ServiceRole`: `iam:CreateRole`, `iam:GetRole`, `iam:AttachRolePolicy` (only `AWSGreengrassResourceAccessRolePolicy`) and `iam:PassRole` to Greengrass; `greengrass:GetServiceRoleForAccount` and `greengrass:AssociateServiceRoleToAccount` |
 | 1.2 `auth`, `infrastructure` and `frontend` steps, [Step 2](#step-2-redeploy-the-frontend-optional) | Portal | `sts:AssumeRole` on the CDK deploy and publishing roles; `cloudformation:DescribeStackResources` on the `EdgeCVPortal*` stacks (the CDK CLI reads the failed resources when a deploy fails); `lambda:ListFunctions` (reads the deployed `PORTAL_REGISTRY_ENFORCED` value); `cloudformation:DescribeStacks` on `EdgeCVPortalBuildFleetStack` (reads whether the Build Fleet NAT gateway is on); `apigateway:GET` on the API's authorizers; `s3:ListBucket`, `s3:PutObject` and `s3:DeleteObject` on `dda-portal-frontend-<account>` (`dda-portal-frontend-<account><suffix>` in a second region); `cloudfront:CreateInvalidation` |
 | [3.2](#32-create-portal-admin-user) first PortalAdmin | Portal | `cognito-idp:AdminCreateUser`, `cognito-idp:AdminSetUserPassword` and `cognito-idp:AdminGetUser` on the user pool; `dynamodb:PutItem` and `dynamodb:GetItem` on `dda-portal-user-roles`. `backfill_portal_registry.py` also uses `cognito-idp:ListUsers` |
 | [4.1](#41-one-time-setup) build alerts (optional) | Portal | `sns:Subscribe` on `dda-portal-build-alerts` |
@@ -1538,12 +1538,67 @@ or is updated to one.
   ```
 
   The LLM then loads by itself. On a build with the wait, that load starts
-  30 seconds after the backend starts. Restarting the LLM's component or
-  requesting the load again does not help, because both are refused until the
-  backend process is replaced. The container restart interrupts running
-  workflows and also unloads the vision models. Check on the **Deployed
-  models** page that every model returns to READY, and restart the model
-  component of one that does not, or reboot the device.
+  30 seconds after the backend starts. Do not restart the LLM's component to
+  recover: with the LLM loaded, that restart is the case above that is not
+  fixed.
+
+  The container restart interrupts running workflows and unloads the vision
+  models. The new backend does not load them when it starts. Each one reads
+  `UNKNOWN`, which means not loaded, in `GET /feature-configurations` and on
+  the **Deployed models** page until its load is requested:
+
+  - **A workflow run that uses the model requests it,** and waits for the
+    model to be READY before its pipeline starts. A continuous workflow that
+    is running requests the load of its model itself, two minutes after the
+    backend starts at the earliest. The exception is a workflow defined in
+    the device's web UI with a digital input as its trigger: its run
+    requests the load and does not wait for it. By the code that run fails,
+    so for such a workflow, request the load with the start route and wait
+    for READY before the next trigger.
+  - **A call to the device API's start route requests it,** one model per
+    call. The **Deployed models** page has no action for this. On a device
+    with local login and no token authentication the call needs a bearer
+    token (`-H "Authorization: Bearer <token>"`), and answers 401 without
+    one. The API is plaintext there, but a call made on the device, against
+    `http://localhost:5000`, keeps the token off the network. On a device
+    with token authentication the device API listens on port 5443 with TLS
+    and not on port 5000, so the call goes to `https://<device>:5443` and
+    needs the token there. The model name is the ID that page shows:
+
+    ```bash
+    curl -s http://<device>:5000/feature-configurations/models/<model-name>/start
+    ```
+
+  What devices were seen to do, and what is not verified:
+
+  - The wait was checked on a JetPack 6 device with three vision models and
+    a 7B LLM. After a container restart there, the vision models read
+    `UNKNOWN` for as long as they were watched, about 26 minutes at the
+    longest, on builds with and without the wait. In that time no workflow
+    run was started and the start route was not called, and the device's
+    continuous workflow was paused. The vision models were READY again after
+    the next LocalServer restart, which restarts every model component. Both
+    times that restart was a deployment that changed LocalServer's version.
+  - A run's load request was seen on a JetPack 7 device, and the start route
+    on a JetPack 6 device with no LLM deployed.
+  - A continuous workflow's own request was seen after a backend restart on
+    a JetPack 5 device on 2026-09-30, with the backend patched in place. On
+    a JetPack 7 device and an amd64 device on 2026-10-02, continuous
+    workflows waited for their model after a backend restart and resumed
+    about 130 s after it. No JetPack 6 device is on record with either.
+  - The digital-input run that does not wait, and its failure, are known
+    from the code only.
+  - **Not verified:** a run's load request, a continuous workflow's own
+    request and the start route on a JetPack 6 device with an LLM loaded,
+    which is the state this recovery leaves.
+  - **Not verified,** because the check of the wait tried neither:
+    requesting the LLM's load again, and restarting the LLM's component,
+    while the LLM is `FAILED`.
+
+  On a build without the wait, a LocalServer restart ends with the LLM
+  `FAILED` again, so do not use one there to reload the vision models. The
+  code paths and each observation are in
+  [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
 
 ## Remote Device Access (SSH)
 
