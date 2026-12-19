@@ -17,16 +17,19 @@ The document is kept COMPACT (no `Sid`s, statements merged by resource) because
 `sts.assume_role` enforces a 2048-character *packed* limit on the inline session
 policy; verbose per-action statements overflow it for long device names.
 
-The station's policy carries no IAM write action and no `iam:PassRole`. The
-Lambda prepares the Greengrass token exchange role, its IoT role alias and its
-policies itself before it returns the station's credentials
-(token_exchange_role.py), in a separate session narrowed by
+The station's policy carries no IAM write action, no `iam:PassRole` and no IoT
+policy write. The Lambda prepares the Greengrass token exchange role, its IoT
+role alias and its policies (token_exchange_role.py), and the two shared IoT
+policies every device certificate carries (iot_policies.py), itself before it
+returns the station's credentials, in a separate session narrowed by
 `build_tes_preparation_policy`. That session's credentials never leave the
-Lambda. The station keeps the read-only `iam:GetRole` and `iam:GetPolicy` that
-the Greengrass installer calls before it would create those resources, and
-`iot:DescribeRoleAlias`, which tells the installer that the alias exists.
+Lambda. The station keeps the read-only `iam:GetRole`, `iam:GetPolicy` and
+`iot:GetPolicy` that the Greengrass installer calls before it would create
+those resources, and `iot:DescribeRoleAlias`, which tells the installer that
+the alias exists.
 """
 
+from iot_policies import tes_certificate_policy_arn, thing_policy_arn
 from token_exchange_role import (
     tes_access_policy_arn,
     tes_role_alias_arn,
@@ -36,16 +39,14 @@ from token_exchange_role import (
 # Fixed IoT provisioning actions whose target resources cannot be known in
 # advance (certificate ids are generated during provisioning, DescribeEndpoint /
 # role-alias operations are account-scoped). These use `Resource: "*"` but never
-# a wildcard *action*.
+# a wildcard *action*. No IoT policy write: the Lambda prepares the two shared
+# IoT policies (iot_policies.py), and the installer only reads them
+# (`iot:GetPolicy`) before it attaches them to its certificate.
 _IOT_CERT_POLICY_ENDPOINT_ACTIONS = [
     "iot:CreateKeysAndCertificate",
     "iot:AttachThingPrincipal",
     "iot:AttachPolicy",
-    "iot:CreatePolicy",
     "iot:GetPolicy",
-    "iot:ListPolicyVersions",
-    "iot:CreatePolicyVersion",
-    "iot:DeletePolicyVersion",
     "iot:DescribeEndpoint",
     "iot:DescribeRoleAlias",
 ]
@@ -135,17 +136,20 @@ def build_session_policy(device_name, device_group, region, account_id):
 
 
 def build_tes_preparation_policy(region, account_id):
-    """Session policy for the Lambda's own token exchange role preparation.
+    """Session policy for the Lambda's own token exchange role and IoT policy
+    preparation.
 
-    Used only server-side (token_exchange_role.prepare); these credentials are
-    never returned to the station. Every resource is one fixed name:
-    the role, its access policy and its IoT role alias. `iam:AttachRolePolicy`
-    may attach only that access policy. `iam:PassRole` is what
+    Used only server-side (token_exchange_role.prepare, iot_policies.prepare);
+    these credentials are never returned to the station. Every resource is
+    one fixed name: the role, its access policy, its IoT role alias, the
+    Thing_Policy and the TES_Certificate_Policy. `iam:AttachRolePolicy` may
+    attach only that access policy. `iam:PassRole` is what
     `iot:CreateRoleAlias` requires on the role it points at.
 
     The assumed role's own policy still applies: DDAStationProvisioningRole
     allows all of these, and a cross-account DDAPortalAccessRole allows only
-    `iam:PutRolePolicy` (and `iam:GetRolePolicy`) on the role.
+    `iam:PutRolePolicy` (and `iam:GetRolePolicy`) on the role, so a
+    cross-account exchange prepares no IoT policy.
     """
     role_arn = tes_role_arn(account_id)
     access_policy_arn = tes_access_policy_arn(account_id)
@@ -178,6 +182,27 @@ def build_tes_preparation_policy(region, account_id):
                 "Effect": "Allow",
                 "Action": ["iot:DescribeRoleAlias", "iot:CreateRoleAlias"],
                 "Resource": tes_role_alias_arn(region, account_id),
+            },
+            {
+                # The Thing_Policy: create it, or add the Shadow_Statement as
+                # a new default version (at five versions the oldest
+                # non-default one goes first).
+                "Effect": "Allow",
+                "Action": [
+                    "iot:GetPolicy",
+                    "iot:GetPolicyVersion",
+                    "iot:CreatePolicy",
+                    "iot:ListPolicyVersions",
+                    "iot:CreatePolicyVersion",
+                    "iot:DeletePolicyVersion",
+                ],
+                "Resource": thing_policy_arn(region, account_id),
+            },
+            {
+                # The TES_Certificate_Policy: create it when missing.
+                "Effect": "Allow",
+                "Action": ["iot:GetPolicy", "iot:CreatePolicy"],
+                "Resource": tes_certificate_policy_arn(region, account_id),
             },
         ],
     }

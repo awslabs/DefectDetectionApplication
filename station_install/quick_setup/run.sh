@@ -296,6 +296,12 @@ CRED_REGION=$(json_string "$CRED_FILE" "aws_region")
 # setup_station.sh skips its own role policy updates.
 TES_ROLE_PREPARED=0
 json_true "$CRED_FILE" "tes_role_prepared" && TES_ROLE_PREPARED=1
+# Likewise the shared IoT policies (the thing policy with its shadow
+# statement, and the token exchange certificate policy): the credentials carry
+# no IoT policy write, and setup_station.sh skips its thing policy check and
+# repair when the portal reports them prepared.
+IOT_POLICIES_PREPARED=0
+json_true "$CRED_FILE" "iot_policies_prepared" && IOT_POLICIES_PREPARED=1
 # Shred the response file immediately; credentials live only in shell variables.
 rm -f "$CRED_FILE" 2>/dev/null || true
 
@@ -342,6 +348,7 @@ fi
 DDA_THING_GROUP="$THING_GROUP" \
 DDA_PLATFORM_VARIANT="$DETECTED_ARCH" \
 DDA_TES_ROLE_PREPARED="$TES_ROLE_PREPARED" \
+DDA_IOT_POLICIES_PREPARED="$IOT_POLICIES_PREPARED" \
 AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" \
 AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY" \
 AWS_SESSION_TOKEN="$AWS_SESSION_TOKEN" \

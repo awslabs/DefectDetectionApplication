@@ -6,27 +6,27 @@ Phase 1 (tasks 1-6) moves the shared IoT policy writes to the portal. Phase 2 (t
 
 ## Tasks
 
-- [ ] 1. Add `edge-cv-portal/backend/functions/iot_policies.py`
+- [x] 1. Add `edge-cv-portal/backend/functions/iot_policies.py`
   - Thing_Policy name and the installer's default document, `SHADOW_STATEMENT`, the TES_Certificate_Policy document.
   - `prepare(iot, region, account_id)`: create or augment the Thing_Policy (keep every statement; at five versions delete the oldest non-default one; one retry on a version conflict); create the TES_Certificate_Policy when missing.
   - _Requirements: 1.1-1.4_
 
-- [ ] 2. Use it from `quick_setup.exchange_credentials`
+- [x] 2. Use it from `quick_setup.exchange_credentials`
   - Rename `_prepare_token_exchange_role` to `_prepare_station_resources`; one Preparation_Session for both preparations.
   - `build_tes_preparation_policy`: the six IoT policy actions on the two exact policy ARNs.
   - Response field `iot_policies_prepared`; failures return 503 with the token kept.
   - _Requirements: 1.5, 1.6_
 
-- [ ] 3. Narrow the station's session policy
+- [x] 3. Narrow the station's session policy
   - Remove `iot:CreatePolicy`, `iot:CreatePolicyVersion`, `iot:DeletePolicyVersion`, `iot:ListPolicyVersions` from `build_session_policy`; keep `iot:GetPolicy` and `iot:AttachPolicy`.
   - Update `test_property_session_policy_scoping.py`'s fixed action set.
   - _Requirements: 2.1, 2.2_
 
-- [ ] 4. Infrastructure
+- [x] 4. Infrastructure
   - `DDAStationProvisioningRole`: `iot:GetPolicyVersion` on the Thing_Policy; IAM synth gate record and approval.
   - _Requirements: 5.3_
 
-- [ ] 5. Station
+- [x] 5. Station
   - `run.sh`: `DDA_IOT_POLICIES_PREPARED` from the response.
   - `setup_station.sh`: skip the Thing_Policy check and repair when it is 1, keeping the line count; rebaseline `setup_station_unfixed_prefix.txt` and `dependency_baseline_setup_station.txt`.
   - _Requirements: 2.3, 2.4, 5.1_

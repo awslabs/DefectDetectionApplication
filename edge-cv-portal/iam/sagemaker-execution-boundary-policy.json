@@ -20,6 +20,28 @@
       ]
     },
     {
+      "Sid": "PortalManagedBuckets",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:ListBucket",
+        "s3:GetBucketLocation",
+        "s3:GetBucketCors",
+        "s3:PutBucketCors"
+      ],
+      "Resource": [
+        "arn:aws:s3:::*",
+        "arn:aws:s3:::*/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/dda-portal:managed": "true"
+        }
+      }
+    },
+    {
       "Sid": "LogsAndMetrics",
       "Effect": "Allow",
       "Action": [

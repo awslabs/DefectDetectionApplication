@@ -310,6 +310,22 @@ def _json_resource_overbroad(resource_value):
     return False
 
 
+def _json_tag_conditioned_s3_wildcard(stmt):
+    """True if a JSON statement's over-broad resources are all S3 bucket
+    wildcards (``arn:aws:s3:::*`` forms, never a bare ``*``) and its
+    ``Condition`` requires ``StringEquals`` ``aws:ResourceTag/dda-portal:managed``
+    = ``true``: the JSON counterpart of :func:`_block_has_managed_tag_condition`,
+    as in ``PortalManagedBucketAccess`` on DDASageMakerExecutionRole
+    (deploy-account-role.sh). Dropping the Condition flags the statement
+    again."""
+    resources = _resource_list(stmt.get("Resource"))
+    if any(r == "*" for r in resources):
+        return False
+    condition = stmt.get("Condition")
+    equals = condition.get("StringEquals") if isinstance(condition, dict) else None
+    return isinstance(equals, dict) and equals.get(_MANAGED_TAG) == "true"
+
+
 def _action_list(action_value):
     if isinstance(action_value, str):
         return [action_value]
@@ -560,8 +576,12 @@ def _json_disallowed(rel_path, text):
                     hits.append(Hit("service_wildcard_action", abs_path, line,
                                     f"JSON statement '{sid}' Action includes '{a}'"))
 
-            # json_resource_wildcard.
-            if not documented and _json_resource_overbroad(resource):
+            # json_resource_wildcard. An arn:aws:s3:::* bucket wildcard gated
+            # by the dda-portal:managed tag Condition is the JSON form of the
+            # I3/I4 exemption the CDK check applies
+            # (_block_has_managed_tag_condition); a bare "*" never is.
+            if (not documented and _json_resource_overbroad(resource)
+                    and not _json_tag_conditioned_s3_wildcard(stmt)):
                 triggers = [a for a in actions if _json_action_is_scopable_trigger(a)]
                 if triggers:
                     hits.append(Hit(
