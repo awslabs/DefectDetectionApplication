@@ -601,6 +601,43 @@ check_prerequisites() {
 }
 
 # ---------------------------------------------------------------------------
+# Node.js version prerequisite (frontend step)
+# ---------------------------------------------------------------------------
+# The frontend step builds the React app with vite, which declares the Node.js
+# versions it runs on (engines.node, in frontend/package-lock.json). An older
+# Node.js gets through the account-role, auth and infrastructure steps and
+# then fails that build, the last thing the deploy does, with an error that
+# does not name Node.js:
+#   Error [ERR_REQUIRE_ESM]: require() of ES Module .../std-env/dist/index.mjs
+# Checking here turns that into a failure before anything is changed.
+#
+# The range is vite's. tests/host_preflight.bats compares it with the lock
+# file, so a vite upgrade that moves the range fails that test until this
+# value and check_node_version follow it.
+PORTAL_NODE_ENGINES="^20.19.0 || >=22.12.0"
+
+# check_node_version -> stop when `node --version` is outside
+# PORTAL_NODE_ENGINES. A version it cannot read does not stop the deploy: the
+# build decides then, as it did before this check.
+check_node_version() {
+    local version major minor
+    local pattern='^v?([0-9]+)\.([0-9]+)\.'
+    version="$(node --version 2>/dev/null || true)"
+    if [[ ! "$version" =~ $pattern ]]; then
+        return 0
+    fi
+    major=$((10#${BASH_REMATCH[1]}))
+    minor=$((10#${BASH_REMATCH[2]}))
+    if { [ "$major" -eq 20 ] && [ "$minor" -ge 19 ]; } \
+        || { [ "$major" -eq 22 ] && [ "$minor" -ge 12 ]; } \
+        || [ "$major" -gt 22 ]; then
+        return 0
+    fi
+    echo "deploy-portal.sh: Node.js $version cannot build the portal frontend. Its build tool (vite) needs Node.js 20.19 or a later 20.x, or 22.12 or later ($PORTAL_NODE_ENGINES). Install one of those and re-run; nothing was changed." >&2
+    return 2
+}
+
+# ---------------------------------------------------------------------------
 # Trusted UseCase account list (single-account topology)
 # ---------------------------------------------------------------------------
 # resolve_trusted_accounts -> resolve the trusted UseCase account list ONCE,
@@ -1079,6 +1116,11 @@ _docker_install() {
 # CDK runs the command named by CDK_DOCKER instead of `docker` when that is set
 # (finch, podman, ...), so that command is the one checked; it is never
 # installed for the operator.
+#
+# On success CONTAINER_RUNTIME_ARCH holds the architecture the daemon reports
+# in the same `info` output (" Architecture: aarch64"), for
+# check_amd64_image_build; empty when the runtime prints no such line.
+CONTAINER_RUNTIME_ARCH=""
 check_container_runtime() {
     local runtime="${CDK_DOCKER:-docker}"
 
@@ -1101,6 +1143,10 @@ check_container_runtime() {
     local info_err info_rc=0
     info_err="$("$runtime" info 2>&1)" || info_rc=$?
     if [ "$info_rc" -eq 0 ]; then
+        # awk reads the whole output (no early exit), so the pipeline cannot
+        # fail on a closed pipe under pipefail.
+        CONTAINER_RUNTIME_ARCH="$(printf '%s\n' "$info_err" \
+            | awk '!found && /^[[:space:]]*Architecture:/ { print $2; found = 1 }')"
         return 0
     fi
 
@@ -1144,6 +1190,134 @@ deploy-portal.sh: Docker is installed but its daemon is not reachable.
 EOF
     printf '%s\n' "$info_err" | sed 's/^/    /' >&2
     return 2
+}
+
+# ---------------------------------------------------------------------------
+# linux/amd64 image builds on a daemon of another architecture
+# ---------------------------------------------------------------------------
+# EdgeCVPortalComputeStack's container-image Lambdas (the Grounded-SAM worker,
+# on by default, and the SAM worker, when enabled) are pinned to linux/amd64
+# (compute-stack.ts), like every other Lambda of the portal. An x86_64 daemon
+# builds them natively. Any other daemon (arm64: AWS Graviton, Windows on Arm
+# under WSL2, Apple silicon) runs the image's build steps through an emulator
+# registered with the kernel (binfmt_misc / QEMU). Without one the image's
+# first RUN step fails with
+#   exec /bin/sh: exec format error
+# inside `cdk deploy --all`, after the account-role and auth steps have run.
+# One throwaway linux/amd64 build step here turns that into a failure before
+# anything is changed.
+#
+# Only for a daemon that reports an architecture other than x86_64, and only
+# when the CDK app builds such an image. A probe that fails for any other
+# reason (no route to the registry, a runtime that cannot build from stdin)
+# does not stop the deploy: the image build reports that itself, if it runs at
+# all (CDK skips the build of an image that is already in ECR).
+
+# The probe's base image: about 2 MB, from the registry the portal's own base
+# images come from.
+AMD64_PROBE_IMAGE="public.ecr.aws/docker/library/busybox:stable"
+# The tag the probe image is built under and removed by. A tag, not an image
+# id file: a confined Docker client (the snap) cannot write one where this
+# script could read it.
+AMD64_PROBE_TAG="dda-portal-deploy-amd64-probe"
+
+# Prints "no" when neither linux/amd64 image is built, "yes" otherwise, from
+# the CDK context files in the CLI's order of precedence. argv: the
+# infrastructure/ directory. A file that is absent or is not valid JSON
+# defines nothing.
+_AMD64_IMAGE_CONTEXT_PY='
+import json, os, sys
+infra = sys.argv[1]
+def context(path, nested):
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except Exception:
+        return {}
+    if nested:
+        data = data.get("context") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+merged = {}
+# Lowest precedence first: a later file overrides an earlier one.
+for path, nested in (
+    (os.path.join(os.path.expanduser("~"), ".cdk.json"), True),
+    (os.path.join(infra, "cdk.context.json"), False),
+    (os.path.join(infra, "cdk.json"), True),
+):
+    merged.update(context(path, nested))
+def is_false(value):
+    return value is False or (isinstance(value, str) and value.strip().lower() == "false")
+grounded_sam = not is_false(merged.get("deployGroundedSamWorker"))
+sam = merged.get("deploySamWorker") is True or merged.get("deploySamWorker") == "true"
+print("yes" if grounded_sam or sam else "no")
+'
+
+# _amd64_image_expected -> success when the CDK app builds a linux/amd64
+# container image: the Grounded-SAM worker unless deployGroundedSamWorker is
+# false (context-helpers.ts groundedSamWorkerEnabled), or the SAM worker when
+# deploySamWorker is true. Read from infrastructure/cdk.json "context",
+# infrastructure/cdk.context.json and ~/.cdk.json "context"; the first of
+# these files that defines a key decides it. Without python3 the answer is
+# the default: the Grounded-SAM worker is built.
+_amd64_image_expected() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    local answer
+    answer="$(python3 -c "$_AMD64_IMAGE_CONTEXT_PY" "$PORTAL_DIR/infrastructure" 2>/dev/null || true)"
+    [ "$answer" != "no" ]
+}
+
+# check_amd64_image_build -> on a daemon that is not x86_64, stop when it has
+# no emulator for linux/amd64 build steps and the CDK app builds such an
+# image. Runs after check_container_runtime, which sets CONTAINER_RUNTIME_ARCH.
+check_amd64_image_build() {
+    local runtime="${CDK_DOCKER:-docker}"
+
+    case "${CONTAINER_RUNTIME_ARCH:-}" in
+        ""|x86_64|amd64) return 0 ;;
+    esac
+    _amd64_image_expected || return 0
+
+    # --no-cache: a step answered from the build cache would pass without
+    # running anything, also after the emulator's registration is gone (a
+    # reboot removes one that `tonistiigi/binfmt --install` made).
+    local out rc=0
+    out="$(printf 'FROM %s\nRUN true\n' "$AMD64_PROBE_IMAGE" \
+        | "$runtime" build --platform linux/amd64 --no-cache --tag "$AMD64_PROBE_TAG" - 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        "$runtime" image rm "$AMD64_PROBE_TAG" >/dev/null 2>&1 || true
+        return 0
+    fi
+
+    # A here-string, not a pipe: under pipefail a grep -q that exits at its
+    # first match can fail the pipeline through the writer's SIGPIPE.
+    if grep -qi 'exec format error' <<< "$out"; then
+        cat >&2 <<EOF
+deploy-portal.sh: this container runtime ($CONTAINER_RUNTIME_ARCH) cannot run linux/amd64 build steps (exec format error).
+
+  The portal builds linux/amd64 container images for its SAM worker Lambdas
+  (the Grounded-SAM worker, which is on by default), and this daemon has no
+  emulator for them. Either:
+
+  * Register QEMU's amd64 emulator with the kernel, then re-run:
+
+      $runtime run --privileged --rm tonistiigi/binfmt --install amd64
+
+    The registration lasts until the next reboot (under WSL2, until WSL
+    restarts). Docker Desktop has the emulator built in.
+
+  * Or deploy without those images: set "deployGroundedSamWorker": false in
+    infrastructure/cdk.json and leave deploySamWorker unset. Grounded-SAM
+    pre-labeling and the prompt-tuning preview then report failures, and a
+    worker that is already deployed is deleted.
+
+  Nothing was changed.
+EOF
+        return 2
+    fi
+
+    echo "deploy-portal.sh: warning: could not check whether this container runtime ($CONTAINER_RUNTIME_ARCH) can build linux/amd64 images; the deploy continues. The check's build failed with:" >&2
+    printf '%s\n' "$out" | tail -n 5 | sed 's/^/    /' >&2
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -1960,6 +2134,7 @@ main() {
     local step
     local needs_bootstrap=0
     local needs_compute_stack=0
+    local needs_frontend_build=0
     for step in $steps; do
         case "$step" in
             auth|infrastructure|frontend) needs_bootstrap=1 ;;
@@ -1967,10 +2142,20 @@ main() {
         case "$step" in
             infrastructure) needs_compute_stack=1 ;;
         esac
+        case "$step" in
+            frontend) needs_frontend_build=1 ;;
+        esac
     done
 
     # The read-only checks run before anything below changes the account.
     #
+    # Node.js version gate: the frontend step's build needs a newer Node.js
+    # than the steps before it, so an old one is refused here and not after
+    # every stack is deployed.
+    if [ "$needs_frontend_build" -eq 1 ]; then
+        check_node_version || exit $?
+    fi
+
     # Container runtime gate: each portal CDK step synthesizes the WHOLE app,
     # and that synthesis stages assets through Docker, so a usable container
     # runtime is required before the first of them runs. Deliberately not
@@ -1978,6 +2163,12 @@ main() {
     # (Req 3.1).
     if [ "$needs_bootstrap" -eq 1 ]; then
         check_container_runtime || exit $?
+    fi
+
+    # A daemon that is not x86_64 needs an emulator to build the compute
+    # stack's linux/amd64 container images.
+    if [ "$needs_compute_stack" -eq 1 ]; then
+        check_amd64_image_build || exit $?
     fi
 
     # A RETAIN-policy resource a previous failed attempt left behind would

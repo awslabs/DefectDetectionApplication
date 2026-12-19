@@ -2787,6 +2787,13 @@ export class ComputeStack extends cdk.Stack {
     // SyntheticImagingLayer byte-for-byte so both stacks stage one
     // identical asset (equal Content.S3Key). build.sh remains valid for
     // manual/standalone layer builds.
+    //
+    // The Docker fallback names the same wheels as the local step. The
+    // bundling image is pulled in the build host's architecture, so
+    // without the target flags pip installed the container's wheels: on
+    // an arm64 host with no usable pip, aarch64 Pillow went into this
+    // layer of x86_64 functions, the synth succeeded, and the functions
+    // failed at import.
     const imagingLayerSourceDir = path.join(__dirname, '../../backend/layers/imaging');
     const imagingLayer = new lambda.LayerVersion(this, 'ImagingLayer', {
       code: lambda.Code.fromAsset(imagingLayerSourceDir, {
@@ -2795,7 +2802,9 @@ export class ComputeStack extends cdk.Stack {
           command: [
             'bash',
             '-c',
-            'pip install -r requirements.txt -t /asset-output/python',
+            'pip install -r requirements.txt -t /asset-output/python ' +
+              '--platform manylinux_2_28_x86_64 --implementation cp ' +
+              '--python-version 3.12 --only-binary=:all:',
           ],
           local: {
             tryBundle(outputDir: string): boolean {
@@ -2817,7 +2826,9 @@ export class ComputeStack extends cdk.Stack {
                     '--python-version 3.12',
                     '--only-binary=:all:',
                   ].join(' '),
-                  { stdio: ['ignore', 'pipe', 'pipe'] }
+                  // env passed explicitly: the current process.env, also
+                  // under jest.
+                  { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }
                 );
                 return true;
               } catch {
@@ -2849,7 +2860,8 @@ export class ComputeStack extends cdk.Stack {
     // Bundled at synth time like the ImagingLayer: the local step
     // (build.sh) installs the x86_64 manylinux wheels from a per-requirements
     // cache and hardlinks them into the asset; the Docker bundling image is
-    // the fallback.
+    // the fallback, with build.sh's wheel targeting (see the ImagingLayer:
+    // without it an arm64 build host bundled aarch64 OpenCV and numpy).
     const videoLayerSourceDir = path.join(__dirname, '../../backend/layers/video');
     const videoLayer = new lambda.LayerVersion(this, 'VideoLayer', {
       code: lambda.Code.fromAsset(videoLayerSourceDir, {
@@ -2859,13 +2871,17 @@ export class ComputeStack extends cdk.Stack {
             'bash',
             '-c',
             'pip install -r requirements.txt -t /asset-output/python ' +
-              '--only-binary=:all: --no-compile && ' +
+              '--platform manylinux2014_x86_64 --implementation cp ' +
+              '--python-version 3.12 --only-binary=:all: --no-compile && ' +
               'rm -rf /asset-output/python/cv2/data',
           ],
           local: {
             tryBundle(outputDir: string): boolean {
               try {
                 execFileSync('bash', [path.join(videoLayerSourceDir, 'build.sh'), outputDir], {
+                  // env passed explicitly: the current process.env, also
+                  // under jest.
+                  env: process.env,
                   stdio: ['ignore', 'pipe', 'pipe'],
                 });
                 return true;
