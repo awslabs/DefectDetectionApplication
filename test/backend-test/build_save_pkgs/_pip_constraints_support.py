@@ -63,6 +63,18 @@ from _save_support import REPO_ROOT, logical_lines, split_segments, tokenize
 BACKEND = os.path.join(REPO_ROOT, "src", "backend")
 DOCKERFILE_REL = os.path.join("src", "backend", "Dockerfile.jp6")
 LISTS_REL = os.path.join("src", "backend", "pip_constraints", "jp6")
+#: The record of the lists: the sha256 of each, one line for each, as
+#: ``sha256sum`` writes it. It stands with the suite's other records and not
+#: beside the lists, whose directory holds the lists and nothing else. It is
+#: named after the directory and not after a list: a record named after
+#: ``requirements-py310.txt`` would have ``requirements`` in its name and end
+#: in ``.txt``, and GitHub's dependency graph reads the files of this
+#: repository that are named so as pip manifests. A record's lines are not
+#: packages.
+LISTS_RECORD_REL = os.path.join(
+    "test", "backend-test", "build_save_pkgs", "baselines",
+    "src_backend_pip_constraints_jp6.sha256.txt",
+)
 CHECK_SCRIPT = "check_pip_constraints.py"
 
 VARIABLE = "PIP_CONSTRAINT"
@@ -103,6 +115,8 @@ _SCRIPT_INSTALLS = re.compile(
     r"|-m\s+pip\s+(?:\S+\s+)*?install(?:\s|$)"
     r"|get-pip\.py"
 )
+_NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+_HEADER_NAMES = re.compile(r"#\s{2,}(%s(?:,\s*%s)*),?" % (_NAME, _NAME))
 
 
 def read_dockerfile():
@@ -381,3 +395,21 @@ def list_lines(name):
         return [
             line for line in handle.read().splitlines() if line.strip() and not line.startswith("#")
         ]
+
+
+def header_names(name):
+    """The package names that the header of the list ``name`` gives on comment
+    lines of their own, indented and separated by commas (``#   one, two,``),
+    in the header's order. The header is the comment lines before the first
+    line that is not a comment. ``py310-before-vllm.constraints`` names this
+    way the packages that it holds at another version than
+    ``requirements-py310.txt``."""
+    names = []
+    with open(os.path.join(REPO_ROOT, LISTS_REL, name), encoding="utf-8") as handle:
+        for line in handle.read().splitlines():
+            if not line.startswith("#"):
+                break
+            match = _HEADER_NAMES.fullmatch(line)
+            if match:
+                names.extend(part.strip() for part in match.group(1).split(","))
+    return names

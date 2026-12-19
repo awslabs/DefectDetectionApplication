@@ -47,18 +47,28 @@ What is pinned:
   as well, and ten of its versions are replaced before the image is finished,
   so its alerts would be doubles or would name versions that the image does
   not ship;
+* the two Python 3.10 lists hold a package at one version. The exceptions are
+  the packages that the header of ``py310-before-vllm.constraints`` names,
+  and each of those is held at two;
+* each list has the sha256 that its record holds,
+  ``baselines/src_backend_pip_constraints_jp6.sha256.txt``. A list changes
+  together with a build of the image, in a commit that also writes the
+  record. A pull request that changes one line of a list and nothing else,
+  as Dependabot's do, fails here, so that its checks do not pass and nobody
+  merges it unseen;
 * the lists are copied before the first pip step, and after the last one a
   ``RUN`` runs ``check_pip_constraints.py`` for each interpreter with its
   list, which stops the image build when the image holds anything else.
 
 No version of any package is pinned here: a refresh changes the lists and
-nothing in this file. Text-only, no docker and no pip. Runs under
-``--noconftest``.
+their record, and nothing in this file. Text-only, no docker and no pip.
+Runs under ``--noconftest``.
 
 Run (finite, non-watch):
     python3 -m pytest test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py \
         -p no:cacheprovider --noconftest -v
 """
+import hashlib
 import os
 import re
 import shutil
@@ -73,12 +83,14 @@ from _pip_constraints_support import (
     LIST_PY310,
     LIST_PY310_BEFORE_VLLM,
     LIST_PY311,
+    LISTS_RECORD_REL,
     LISTS_REL,
     MCP_VENV,
     PY310,
     PY311,
     VARIABLE,
     check_commands,
+    header_names,
     instructions,
     list_lines,
     pip_steps,
@@ -94,6 +106,12 @@ BEFORE_VLLM = "%s=%s/%s" % (VARIABLE, IMAGE_LISTS, LIST_PY310_BEFORE_VLLM)
 FINAL_310 = "%s=%s/%s" % (VARIABLE, IMAGE_LISTS, LIST_PY310)
 FINAL_311 = "%s=%s/%s" % (VARIABLE, IMAGE_LISTS, LIST_PY311)
 ENTRY = re.compile(r"([a-z0-9]+(?:-[a-z0-9]+)*)==([A-Za-z0-9][A-Za-z0-9.!+_-]*)")
+# The paths of the record are written with a slash, as `sha256sum` prints them
+# when it is run from the repository root.
+LISTS_DIR = LISTS_REL.replace(os.sep, "/")
+RECORD = LISTS_RECORD_REL.replace(os.sep, "/")
+RECORD_LINE = re.compile(r"([0-9a-f]{64})  (\S+)")
+RECORD_COMMAND = "sha256sum %s/* > %s" % (LISTS_DIR, RECORD)
 
 
 def changed(old, new):
@@ -370,6 +388,79 @@ class TestTheLists:
             "%s names %s, which %s does not: a package that a step before the vLLM layer "
             "installs is in the finished image, so the check at the end of the build would "
             "report it" % (LIST_PY310_BEFORE_VLLM, sorted(before - final), LIST_PY310))
+
+    def test_the_two_python_310_lists_differ_only_in_the_packages_that_the_header_names(self):
+        """A package that the steps before the vLLM layer install stays in
+        the image at that version, unless the vLLM layer or a later step
+        replaces it. The header of the list for those steps names the
+        packages that are replaced. Every other package has one version in
+        both lists, and each named one has two."""
+        before = dict(line.partition("==")[::2] for line in list_lines(LIST_PY310_BEFORE_VLLM))
+        final = dict(line.partition("==")[::2] for line in list_lines(LIST_PY310))
+        named = header_names(LIST_PY310_BEFORE_VLLM)
+        assert named and len(named) == len(set(named)) and set(named) <= set(before), (
+            "the header of %s names, on indented comment lines, the packages that it holds at "
+            "another version than %s. Read there: %s. Each has to be a package of the list, "
+            "named once" % (LIST_PY310_BEFORE_VLLM, LIST_PY310, named))
+        unnamed = [
+            "%s (%s and %s)" % (name, version, final[name])
+            for name, version in sorted(before.items())
+            if name in final and final[name] != version and name not in named
+        ]
+        assert not unnamed, (
+            "%s and %s hold a package at two versions: %s. The steps before the vLLM layer "
+            "install the first, and the check at the end of the build compares the image with "
+            "the second. Change the line in both lists (README.md, section 4.8). Only a package "
+            "that the vLLM layer or a later step replaces has two versions, and the header of "
+            "%s names it" % (LIST_PY310_BEFORE_VLLM, LIST_PY310, ", ".join(unnamed),
+                             LIST_PY310_BEFORE_VLLM))
+        equal = sorted(name for name in named if final.get(name) == before[name])
+        assert not equal, (
+            "the header of %s names %s among the packages that it holds at another version "
+            "than %s, but both lists hold the same version. Take the name out of the header "
+            "and out of README.md, section 4.8" % (
+                LIST_PY310_BEFORE_VLLM, ", ".join(equal), LIST_PY310))
+
+    def test_no_list_differs_from_its_record(self):
+        """The record holds the sha256 of each list. A change of a list that
+        leaves the record as it is, or of the record alone, fails here. A
+        missing record fails too: this test never writes it."""
+        how = (
+            "\nThe lists say what the JetPack 6 image holds. A list changes together with a "
+            "build of the image and a check on a device, and the commit that changes it writes "
+            "the record anew, from the repository root:\n  %s\n"
+            "A pull request that changes a list and not the record, as Dependabot's do, is a "
+            "notice and not a change to merge (README.md, section 4.8; "
+            ".kiro/steering/builds.md)." % RECORD_COMMAND)
+        path = os.path.join(REPO_ROOT, LISTS_RECORD_REL)
+        assert os.path.isfile(path), "%s, the record of the lists, is missing.%s" % (RECORD, how)
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+        recorded = {}
+        for number, line in enumerate(lines, start=1):
+            match = RECORD_LINE.fullmatch(line)
+            assert match and match.group(2) not in recorded, (
+                "%s, line %d: %r is not a line as `sha256sum` writes it (64 hexadecimal digits, "
+                "two spaces, a path), or names a path a second time.%s" % (
+                    RECORD, number, line, how))
+            recorded[match.group(2)] = match.group(1)
+        current = {}
+        directory = os.path.join(REPO_ROOT, LISTS_REL)
+        for name in sorted(os.listdir(directory)):
+            if os.path.isfile(os.path.join(directory, name)):
+                with open(os.path.join(directory, name), "rb") as handle:
+                    current["%s/%s" % (LISTS_DIR, name)] = hashlib.sha256(handle.read()).hexdigest()
+        differences = []
+        for listed in sorted(set(recorded) | set(current)):
+            if listed not in recorded:
+                differences.append("%s has no line in the record" % listed)
+            elif listed not in current:
+                differences.append("the record names %s, which is not there" % listed)
+            elif recorded[listed] != current[listed]:
+                differences.append("%s has the sha256 %s, and the record holds %s" % (
+                    listed, current[listed], recorded[listed]))
+        assert not differences, "%s does not agree with the lists:\n  %s%s" % (
+            RECORD, "\n  ".join(differences), how)
 
     @pytest.mark.parametrize("name", [LIST_PY310, LIST_PY311])
     def test_the_lists_of_the_finished_image_have_a_name_that_dependabot_reads(self, name):
