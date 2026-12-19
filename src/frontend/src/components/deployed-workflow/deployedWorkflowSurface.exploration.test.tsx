@@ -20,10 +20,18 @@
  * property is scoped to the four concrete cases from the design's
  * "Exploratory Bug Condition Checking" section rather than broad generation.
  *
- * NOTE: `api/WorkflowRegistrationAPI` does not exist yet on unfixed code.
- * It is mocked with `{ virtual: true }` so its absence surfaces as TEST
- * FAILURES (via jest.requireActual inside the test) instead of a
- * suite-level module-resolution crash that would hide the other cases.
+ * NOTE: `api/WorkflowRegistrationAPI` did not exist on unfixed code, and this
+ * file used to mock it with `{ virtual: true }` so that its absence surfaced
+ * as TEST FAILURES (via jest.requireActual inside the test) instead of a
+ * suite-level module-resolution crash that would hide the other cases. The
+ * module exists now, and it is mocked as an ordinary module mock. Do not
+ * bring the option back: Jest 27 registers a virtual mock under the module's
+ * name instead of the resolved file path, and its resolver caches the id of
+ * each import for the whole Jest process. With the option, the page's
+ * modules missed this mock whenever an earlier test file of the same process
+ * had already loaded them (test 4 then waited for the real API), and a test
+ * file that ran after this one in the same process could miss its own
+ * `jest.mock("api/WorkflowRegistrationAPI")` in the same way.
  */
 
 import { render, screen } from "@testing-library/react";
@@ -44,9 +52,9 @@ const INVALID_REGISTRATION = {
   invalidReason: "Missing required artifact file: manifest.json",
 };
 
-// Virtual mock: lets this file load even while the module is missing on
-// unfixed code. Once the fix lands, this becomes a normal module mock at the
-// API boundary (per design: jest.mock("api/WorkflowRegistrationAPI")).
+// A normal module mock at the API boundary (per design:
+// jest.mock("api/WorkflowRegistrationAPI")), and not a virtual one: see the
+// NOTE at the top of this file.
 jest.mock(
   "api/WorkflowRegistrationAPI",
   () => ({
@@ -58,8 +66,7 @@ jest.mock(
       .mockResolvedValue({ ...INVALID_REGISTRATION, executions: [] }),
     triggerWorkflowRegistration: jest.fn(),
     getWorkflowExecution: jest.fn(),
-  }),
-  { virtual: true }
+  })
 );
 
 // Keep the app shell renderable in jsdom: auth disabled, no real network.
@@ -181,8 +188,9 @@ describe("deployed-workflows UI surface (bug condition exploration)", () => {
    * ${Connection.ENDPOINT}/workflows/executions (2.1, 2.2, 2.3).
    * Expected counterexample on unfixed code: the module does not exist —
    * jest.requireActual throws "Cannot find module".
-   * (jest.requireActual bypasses the virtual mock above and loads the real
-   * file, so a missing file registers as a test failure, not a suite crash.)
+   * (jest.requireActual bypasses the mock above and loads the real file.
+   * Now that the mock is an ordinary one, a missing file stops this whole
+   * test file at module resolution instead of failing inside this test.)
    */
   it("exposes api/WorkflowRegistrationAPI targeting the registrations/executions endpoints", async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
