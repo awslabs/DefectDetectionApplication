@@ -918,11 +918,18 @@ def test_an_engine_that_exits_before_the_model_is_ready_is_not_served(
     runtime.engine_class = ExitsAfterItsStart
     runtime.stage(MODEL)
 
-    status = runtime.load(MODEL)
+    runtime.manager.request_load(MODEL)
 
+    # The worker records the model as READY, then finds that the engine
+    # has exited and records that. It logs each of the two after it has
+    # set the state, so both the state and its line are waited for.
+    assert runtime.wait_for_state(MODEL, "FAILED")
+    status = runtime.manager.state(MODEL)
     assert status.state is ModelState.FAILED
     assert status.reason.startswith(
         "engine-exited: the engine exited with exit code 7")
+    assert wait_until(lambda: any(
+        "READY -> FAILED" in message for message in messages(caplog)))
     transitions = [message for message in messages(caplog)
                    if " -> " in message]
     assert transitions[:2] == [
@@ -1233,12 +1240,25 @@ def test_every_state_transition_is_logged_with_the_model_name(
     caplog.set_level(logging.INFO, logger=LOGGER)
     runtime.stage(MODEL)
 
+    def logged(count):
+        """Wait until the log holds ``count`` transitions; True when it
+        did in time. The manager logs a transition after it has set the
+        state, on the thread that set it: a state is visible before its
+        line is in the log, and a step that followed at once could log
+        its own line ahead of that one."""
+        return wait_until(lambda: sum(
+            " -> " in message for message in messages(caplog)) >= count)
+
     assert runtime.load(MODEL) == ModelStatus(ModelState.READY)
+    assert logged(2)
     runtime.child(MODEL).exit(1)
     assert runtime.wait_for_state(MODEL, "FAILED")
+    assert logged(3)
     assert runtime.load(MODEL) == ModelStatus(ModelState.READY)
+    assert logged(5)
     runtime.manager.unload(MODEL)
     assert runtime.load(MODEL) == ModelStatus(ModelState.READY)
+    assert logged(8)
 
     transitions = [message for message in messages(caplog)
                    if " -> " in message]
