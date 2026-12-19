@@ -565,7 +565,8 @@ export class ComputeStack extends cdk.Stack {
       }));
 
       // S3 CORS on the portal artifacts bucket. A use case bucket's CORS is
-      // granted only to the two roles that sign browser upload URLs
+      // granted only to the two roles that sign browser upload URLs and to
+      // the UseCases role for the buckets it creates
       // (grantUploadBucketCors below); a Data Account bucket's, to the
       // assumed Data Account role.
       role.addToPolicy(new iam.PolicyStatement({
@@ -1147,9 +1148,19 @@ export class ComputeStack extends cdk.Stack {
         iotArn('policy/GreengrassTESCertificatePolicy*'),
       ],
     }));
+    // The thing policy's shadow statement is added by the quick_setup Lambda
+    // in its preparation session (iot_policies.py, narrowed by
+    // session_policy.build_tes_preparation_policy), which reads the default
+    // version first: iot:GetPolicyVersion. The station's own session holds no
+    // policy-version action (session_policy.build_session_policy).
     stationProvisioningRole.addToPolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
-      actions: ['iot:ListPolicyVersions', 'iot:CreatePolicyVersion', 'iot:DeletePolicyVersion'],
+      actions: [
+        'iot:GetPolicyVersion',
+        'iot:ListPolicyVersions',
+        'iot:CreatePolicyVersion',
+        'iot:DeletePolicyVersion',
+      ],
       resources: [iotArn('policy/GreengrassV2IoTThingPolicy')],
     }));
     stationProvisioningRole.addToPolicy(new iam.PolicyStatement({
@@ -1790,6 +1801,11 @@ export class ComputeStack extends cdk.Stack {
     const uploadCorsEnvironment = {
       ...(props.cloudFrontDomain && { CLOUDFRONT_DOMAIN: props.cloudFrontDomain }),
     };
+    // POST /s3-buckets (usecases.create_s3_bucket) gives the bucket it has
+    // just created and tagged the same rule, so the labeling tool can load its
+    // images and Data Management can upload to it before any upload URL has
+    // been signed. The UseCases function already carries CLOUDFRONT_DOMAIN.
+    grantUploadBucketCors(usecasesRole);
 
     // Data Management Lambda Handler for S3 bucket/folder management. Held in
     // a local so the ABAC and CORS grants below land on this role only.

@@ -165,6 +165,7 @@ EOF
     echo "AWS_SESSION_TOKEN=\${AWS_SESSION_TOKEN:-}"
     echo "DDA_THING_GROUP=\${DDA_THING_GROUP:-}"
     echo "DDA_TES_ROLE_PREPARED=\${DDA_TES_ROLE_PREPARED-<unset>}"
+    echo "DDA_IOT_POLICIES_PREPARED=\${DDA_IOT_POLICIES_PREPARED-<unset>}"
     echo "ARGS=\$*"
 } > "${SS_ENV_FILE}"
 echo "provisioning with key \${AWS_ACCESS_KEY_ID} secret \${AWS_SECRET_ACCESS_KEY} token \${AWS_SESSION_TOKEN}"
@@ -374,6 +375,39 @@ _cred_body_with() {
     run bash "$RUN"
     [ "$status" -eq 0 ]
     grep -qx "DDA_TES_ROLE_PREPARED=0" "$SS_ENV_FILE"
+}
+
+# ============================================================================
+# Shared IoT policies prepared by the portal (iot_policies_prepared)
+# ============================================================================
+
+@test "iot policies: iot_policies_prepared true reaches setup_station.sh as DDA_IOT_POLICIES_PREPARED=1" {
+    _cred_body_with '"tes_role_prepared": true, "iot_policies_prepared": true'
+    run bash "$RUN"
+    [ "$status" -eq 0 ]
+    grep -qx "DDA_IOT_POLICIES_PREPARED=1" "$SS_ENV_FILE"
+    grep -qx "DDA_TES_ROLE_PREPARED=1" "$SS_ENV_FILE"
+}
+
+@test "iot policies: iot_policies_prepared false is passed as DDA_IOT_POLICIES_PREPARED=0" {
+    _cred_body_with '"tes_role_prepared": true, "iot_policies_prepared":false'
+    run bash "$RUN"
+    [ "$status" -eq 0 ]
+    grep -qx "DDA_IOT_POLICIES_PREPARED=0" "$SS_ENV_FILE"
+}
+
+@test "iot policies: a response without the field (an older portal) is passed as 0" {
+    _cred_body_with '"tes_role_prepared": true'
+    run bash "$RUN"
+    [ "$status" -eq 0 ]
+    grep -qx "DDA_IOT_POLICIES_PREPARED=0" "$SS_ENV_FILE"
+}
+
+@test "iot policies: a string \"true\" is not the boolean and is passed as 0" {
+    _cred_body_with '"iot_policies_prepared": "true"'
+    run bash "$RUN"
+    [ "$status" -eq 0 ]
+    grep -qx "DDA_IOT_POLICIES_PREPARED=0" "$SS_ENV_FILE"
 }
 
 # ============================================================================

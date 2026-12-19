@@ -197,8 +197,68 @@ EOF
     SAGEMAKER_BOUNDARY_NAME="dda-sagemaker-execution-boundary"
     SAGEMAKER_BOUNDARY_ARN="arn:aws:iam::${CURRENT_ACCOUNT}:policy/${SAGEMAKER_BOUNDARY_NAME}"
     SAGEMAKER_BOUNDARY_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/iam/sagemaker-execution-boundary-policy.json"
+    # json_documents_match <current-json> <desired-json>: true when the two
+    # JSON documents are equal.
+    json_documents_match() {
+        python3 - "$1" "$2" <<'PY' 2>/dev/null
+import json, sys
+try:
+    sys.exit(0 if json.loads(sys.argv[1]) == json.loads(sys.argv[2]) else 1)
+except ValueError:
+    sys.exit(1)
+PY
+    }
     if aws iam get-policy --policy-arn "$SAGEMAKER_BOUNDARY_ARN" >/dev/null 2>&1; then
         echo -e "${GREEN}✓${NC} Permissions boundary ${SAGEMAKER_BOUNDARY_NAME} exists"
+        # A boundary created by an earlier install may lack statements the
+        # file has since gained (the PortalManagedBuckets statement that lets
+        # SageMaker jobs reach buckets the portal created or attached). Make
+        # the file its new default version when the documents differ. An
+        # administrator can; the installer policy cannot, and then
+        # iam/setup-account.sh brings the boundary up to date.
+        BOUNDARY_DOC=$(mktemp)
+        BOUNDARY_VERSION=$(aws iam get-policy --policy-arn "$SAGEMAKER_BOUNDARY_ARN" \
+            --query 'Policy.DefaultVersionId' --output text 2>/dev/null || echo "")
+        CURRENT_BOUNDARY_DOC=""
+        if [ -n "$BOUNDARY_VERSION" ] && [ "$BOUNDARY_VERSION" != "None" ]; then
+            CURRENT_BOUNDARY_DOC=$(aws iam get-policy-version --policy-arn "$SAGEMAKER_BOUNDARY_ARN" \
+                --version-id "$BOUNDARY_VERSION" --query 'PolicyVersion.Document' --output json 2>/dev/null || echo "")
+        fi
+        if [ ! -f "$SAGEMAKER_BOUNDARY_FILE" ] \
+            || ! sed -e "s/ACCOUNT_ID/${CURRENT_ACCOUNT}/g" "$SAGEMAKER_BOUNDARY_FILE" > "$BOUNDARY_DOC"; then
+            echo -e "${YELLOW}⚠${NC} Could not read ${SAGEMAKER_BOUNDARY_FILE}; the boundary was not checked"
+        elif [ -z "$CURRENT_BOUNDARY_DOC" ]; then
+            # An installer policy from before this check lacks
+            # iam:GetPolicyVersion on the boundary; the boundary is then as
+            # old, because iam/setup-account.sh updates both together.
+            echo -e "${YELLOW}⚠${NC} This identity cannot read the document of ${SAGEMAKER_BOUNDARY_NAME}, so it was not checked."
+            echo "   Until an administrator has run edge-cv-portal/iam/setup-account.sh portal --installer-principal <principal-arn>"
+            echo "   from this release, SageMaker jobs may reach only dda-* and sagemaker-* buckets."
+        elif json_documents_match "$CURRENT_BOUNDARY_DOC" "$(cat "$BOUNDARY_DOC")"; then
+            echo -e "${GREEN}✓${NC} Permissions boundary ${SAGEMAKER_BOUNDARY_NAME} is up to date"
+        else
+            # IAM keeps at most five versions: the oldest non-default goes first.
+            BOUNDARY_VERSIONS=$(aws iam list-policy-versions --policy-arn "$SAGEMAKER_BOUNDARY_ARN" \
+                --query 'length(Versions)' --output text 2>/dev/null || echo "0")
+            if [ "${BOUNDARY_VERSIONS:-0}" -ge 5 ] 2>/dev/null; then
+                OLDEST_BOUNDARY_VERSION=$(aws iam list-policy-versions --policy-arn "$SAGEMAKER_BOUNDARY_ARN" \
+                    --query 'sort_by(Versions[?IsDefaultVersion==`false`], &CreateDate)[0].VersionId' \
+                    --output text 2>/dev/null || echo "")
+                if [ -n "$OLDEST_BOUNDARY_VERSION" ] && [ "$OLDEST_BOUNDARY_VERSION" != "None" ]; then
+                    aws iam delete-policy-version --policy-arn "$SAGEMAKER_BOUNDARY_ARN" \
+                        --version-id "$OLDEST_BOUNDARY_VERSION" >/dev/null 2>&1 || true
+                fi
+            fi
+            if aws iam create-policy-version --policy-arn "$SAGEMAKER_BOUNDARY_ARN" \
+                --policy-document "file://$BOUNDARY_DOC" --set-as-default >/dev/null 2>&1; then
+                echo -e "${GREEN}✓${NC} Updated permissions boundary ${SAGEMAKER_BOUNDARY_NAME}"
+            else
+                echo -e "${YELLOW}⚠${NC} ${SAGEMAKER_BOUNDARY_NAME} is older than ${SAGEMAKER_BOUNDARY_FILE}, and this identity cannot update it."
+                echo "   Until it is updated, SageMaker jobs reach only dda-* and sagemaker-* buckets. An administrator runs:"
+                echo "   edge-cv-portal/iam/setup-account.sh portal --installer-principal <principal-arn>"
+            fi
+        fi
+        rm -f "$BOUNDARY_DOC"
     else
         BOUNDARY_DOC=$(mktemp)
         if [ -f "$SAGEMAKER_BOUNDARY_FILE" ] \
@@ -219,13 +279,7 @@ EOF
     # trust_policies_match <current-json> <desired-json>: true when the two
     # trust policies are the same document.
     trust_policies_match() {
-        python3 - "$1" "$2" <<'PY' 2>/dev/null
-import json, sys
-try:
-    sys.exit(0 if json.loads(sys.argv[1]) == json.loads(sys.argv[2]) else 1)
-except ValueError:
-    sys.exit(1)
-PY
+        json_documents_match "$1" "$2"
     }
 
     # Create role
@@ -336,6 +390,48 @@ EOF
         --role-name DDASageMakerExecutionRole \
         --policy-name S3Access \
         --policy-document "$S3_POLICY" 2>/dev/null && echo -e "${GREEN}✓${NC} S3 policy attached" || echo -e "${YELLOW}⚠${NC} Could not attach S3 policy"
+    # Portal-managed buckets. The portal creates buckets with any name the
+    # user picks (Data Management, use case onboarding) and attaches existing
+    # ones, tagging each dda-portal:managed=true and enabling ABAC on it, so a
+    # training, compilation or labeling job's inputs and outputs can sit in a
+    # bucket outside dda-*. The tag condition grants this role those buckets
+    # and no other, as DDASageMakerExecutionRole in usecase-account-stack.ts
+    # does for a multi-account install. S3 evaluates the condition only on a
+    # bucket whose ABAC is enabled.
+    MANAGED_BUCKET_POLICY=$(cat <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PortalManagedBuckets",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:ListBucket",
+        "s3:GetBucketLocation",
+        "s3:GetBucketCors",
+        "s3:PutBucketCors"
+      ],
+      "Resource": [
+        "arn:aws:s3:::*",
+        "arn:aws:s3:::*/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/dda-portal:managed": "true"
+        }
+      }
+    }
+  ]
+}
+EOF
+)
+    aws iam put-role-policy \
+        --role-name DDASageMakerExecutionRole \
+        --policy-name PortalManagedBucketAccess \
+        --policy-document "$MANAGED_BUCKET_POLICY" 2>/dev/null && echo -e "${GREEN}✓${NC} Portal-managed bucket policy attached" || echo -e "${YELLOW}⚠${NC} Could not attach the portal-managed bucket policy"
     
     # CloudWatch Logs Policy
     LOGS_POLICY=$(cat <<EOF

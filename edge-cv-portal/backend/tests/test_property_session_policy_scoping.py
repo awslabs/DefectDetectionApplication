@@ -38,15 +38,14 @@ FIXED_PROVISIONING_ACTIONS = frozenset({
     "iot:CreateThingGroup",
     "iot:DescribeThingGroup",
     "iot:ListThingGroupsForThing",
-    # IoT certificate / policy / endpoint / role-alias provisioning
+    # IoT certificate / policy / endpoint / role-alias provisioning. No IoT
+    # policy write: the portal prepares the shared IoT policies
+    # (quick-setup-iot-thing-policy Requirement 2.1); the installer only
+    # reads them (iot:GetPolicy) and attaches them to its certificate.
     "iot:CreateKeysAndCertificate",
     "iot:AttachThingPrincipal",
     "iot:AttachPolicy",
-    "iot:CreatePolicy",
     "iot:GetPolicy",
-    "iot:ListPolicyVersions",
-    "iot:CreatePolicyVersion",
-    "iot:DeletePolicyVersion",
     "iot:DescribeEndpoint",
     "iot:DescribeRoleAlias",
     # Read-only installer checks on the Greengrass token exchange role and

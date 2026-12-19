@@ -257,6 +257,25 @@ export class UseCaseAccountStack extends cdk.Stack {
       })
     );
 
+    // Bedrock for the workflow engine's bedrock_inference nodes, which call
+    // Bedrock from the device under the token exchange role: the statement
+    // the single-account policy (deploy-account-role.sh) and the Quick Setup
+    // inline policy BedrockInferenceAccess (token_exchange_role.py) carry.
+    // Foundation-model ARNs carry no account; a cross-Region inference
+    // profile id (us., global.) resolves to an inference profile in this
+    // account and to the foundation model in every Region it routes to.
+    this.greengrassDevicePolicy.addStatements(
+      new iam.PolicyStatement({
+        sid: 'AllowBedrockInference',
+        effect: iam.Effect.ALLOW,
+        actions: ['bedrock:InvokeModel'],
+        resources: [
+          'arn:aws:bedrock:*::foundation-model/*',
+          `arn:aws:bedrock:*:${cdk.Aws.ACCOUNT_ID}:inference-profile/*`,
+        ],
+      })
+    );
+
     // Create SageMaker Execution Role
     // This role is used by SageMaker for training, compilation, and Ground Truth labeling jobs
     this.groundTruthRole = new iam.Role(this, 'DDASageMakerExecutionRole', {

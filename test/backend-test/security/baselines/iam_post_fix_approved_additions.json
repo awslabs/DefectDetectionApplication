@@ -102,6 +102,13 @@
         "statements": 2,
         "status": "Recorded with the fix on branch fix/bucket-cors-grant; the repository owner reviews it with the PR.",
         "reviewed": "Purely additive: 2 added, 0 removed. EdgeCVPortalComputeStack: Sid UploadBucketCors, s3:GetBucketCors and s3:PutBucketCors on arn:aws:s3:::* conditioned on StringEquals aws:ResourceTag/dda-portal:managed = true, for DataManagementRole and ModelConverterRole, the two handlers that sign browser PUT URLs into a use case bucket (data_management upload URLs, model_converter POST /models/upload-url). Before signing, s3_cors.ensure_bucket_cors reads the bucket's CORS rules and adds one for the portal origin; a single-account use case reaches its buckets with these roles, whose factory grants both actions on the portal artifacts bucket only, so the read was denied and the bucket kept no CORS rule. The resources and condition are the roles' bucket-level data-plane scope (dataPlaneGrant). No object action, no other bucket configuration action, no new iam:PassRole or sts:AssumeRole."
+      },
+      {
+        "spec": "quick-setup-iot-thing-policy phase 1, sagemaker-role-usecase-bucket-access and fix/fresh-account-install (a fresh single-account install: no CORS rule on a portal-created bucket, no shadow statement on a Quick Setup device's thing policy, no Bedrock on a device's token exchange role)",
+        "added_on": "2026-12-17",
+        "statements": 3,
+        "status": "Recorded with the fix on branch fix/fresh-account-install; the repository owner reviews it with the PR.",
+        "reviewed": "Purely additive: 3 added, 0 removed. EdgeCVPortalComputeStack: (1) Sid UploadBucketCors, s3:GetBucketCors and s3:PutBucketCors on arn:aws:s3:::* conditioned on StringEquals aws:ResourceTag/dda-portal:managed = true, now also for UseCasesRole: POST /s3-buckets (usecases.create_s3_bucket) gives the bucket it has just created, tagged and ABAC-enabled the portal-origin CORS rule the upload handlers add, so the labeling tool and Data Management uploads work on it from the start; the same resources and condition as the two upload roles. (2) iot:GetPolicyVersion on policy/GreengrassV2IoTThingPolicy for StationProvisioningRole: the quick_setup Lambda's preparation session (iot_policies.py, narrowed by session_policy.build_tes_preparation_policy to the Thing_Policy and the TES_Certificate_Policy of the use case region) reads the default version before it adds the ShadowManagerHttpsDataPlaneSync statement; the role already held the version write actions on that one policy, and the station's own session policy drops iot:CreatePolicy, iot:CreatePolicyVersion, iot:DeletePolicyVersion and iot:ListPolicyVersions. DDAPortalUseCaseAccountStack: (3) Sid AllowBedrockInference, bedrock:InvokeModel on arn:aws:bedrock:*::foundation-model/* and this account's inference-profile/*, on the managed DDAPortalComponentAccessPolicy that setup_station.sh attaches to GreengrassV2TokenExchangeRole: the statement the single-account policy (deploy-account-role.sh) already carries, for the device's bedrock_inference nodes. No wildcard administrative action, no new iam:PassRole or sts:AssumeRole."
       }
     ]
   },
@@ -187,7 +194,9 @@
         "{\"Action\": \"iot:DescribeJobExecution\", \"Effect\": \"Allow\", \"Resource\": [\"arn:aws:iot:*:*:job/*\", \"arn:aws:iot:*:*:thing/*\"]}",
         "{\"Action\": \"iot:DescribeJobExecution\", \"Effect\": \"Allow\", \"Resource\": [\"arn:aws:iot:*:*:job/*\", \"arn:aws:iot:*:*:thing/*\"]}",
         "{\"Action\": [\"s3:GetBucketCors\", \"s3:PutBucketCors\"], \"Condition\": {\"StringEquals\": {\"aws:ResourceTag/dda-portal:managed\": \"true\"}}, \"Effect\": \"Allow\", \"Resource\": \"arn:aws:s3:::*\", \"Sid\": \"UploadBucketCors\"}",
-        "{\"Action\": [\"s3:GetBucketCors\", \"s3:PutBucketCors\"], \"Condition\": {\"StringEquals\": {\"aws:ResourceTag/dda-portal:managed\": \"true\"}}, \"Effect\": \"Allow\", \"Resource\": \"arn:aws:s3:::*\", \"Sid\": \"UploadBucketCors\"}"
+        "{\"Action\": [\"s3:GetBucketCors\", \"s3:PutBucketCors\"], \"Condition\": {\"StringEquals\": {\"aws:ResourceTag/dda-portal:managed\": \"true\"}}, \"Effect\": \"Allow\", \"Resource\": \"arn:aws:s3:::*\", \"Sid\": \"UploadBucketCors\"}",
+        "{\"Action\": [\"s3:GetBucketCors\", \"s3:PutBucketCors\"], \"Condition\": {\"StringEquals\": {\"aws:ResourceTag/dda-portal:managed\": \"true\"}}, \"Effect\": \"Allow\", \"Resource\": \"arn:aws:s3:::*\", \"Sid\": \"UploadBucketCors\"}",
+        "{\"Action\": \"iot:GetPolicyVersion\", \"Effect\": \"Allow\", \"Resource\": {\"Fn::Join\": [\"\", [\"arn:aws:iot:*:\", {\"Ref\": \"AWS::AccountId\"}, \":policy/GreengrassV2IoTThingPolicy\"]]}}"
       ]
     },
     "DDAPortalUseCaseAccountStack": {
@@ -202,7 +211,8 @@
         "{\"Action\": [\"logs:CreateLogStream\", \"logs:DescribeLogStreams\", \"logs:PutLogEvents\"], \"Effect\": \"Allow\", \"Resource\": \"arn:aws:logs:us-east-1:111111111111:log-group:/dda/workflow-debug/rule-errors:*\", \"Sid\": \"WriteDebugRuleErrors\"}",
         "{\"Action\": \"s3:DeleteObject\", \"Effect\": \"Allow\", \"Resource\": \"arn:aws:s3:::dda-inference-results-111111111111/dda-telemetry/live/*\", \"Sid\": \"TelemetryLiveFrameExpiry\"}",
         "{\"Action\": [\"logs:CreateLogStream\", \"logs:DescribeLogStreams\", \"logs:PutLogEvents\"], \"Effect\": \"Allow\", \"Resource\": \"arn:aws:logs:us-east-1:111111111111:log-group:/dda/telemetry/rule-errors:*\", \"Sid\": \"WriteTelemetryRuleErrors\"}",
-        "{\"Action\": \"iot:DescribeJobExecution\", \"Effect\": \"Allow\", \"Resource\": [\"arn:aws:iot:*:111111111111:job/*\", \"arn:aws:iot:*:111111111111:thing/*\", \"arn:aws:iot:*:111111111111:thinggroup/*\"]}"
+        "{\"Action\": \"iot:DescribeJobExecution\", \"Effect\": \"Allow\", \"Resource\": [\"arn:aws:iot:*:111111111111:job/*\", \"arn:aws:iot:*:111111111111:thing/*\", \"arn:aws:iot:*:111111111111:thinggroup/*\"]}",
+        "{\"Action\": \"bedrock:InvokeModel\", \"Effect\": \"Allow\", \"Resource\": [\"arn:aws:bedrock:*::foundation-model/*\", {\"Fn::Join\": [\"\", [\"arn:aws:bedrock:*:\", {\"Ref\": \"AWS::AccountId\"}, \":inference-profile/*\"]]}], \"Sid\": \"AllowBedrockInference\"}"
       ]
     },
     "EdgeCVPortalWorkflowDebugStack": {

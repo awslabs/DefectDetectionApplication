@@ -59,6 +59,7 @@ The full preservation PBTs live in the Task 2 suite.
 Validates: Requirements 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11,
 1.12, 1.13, 1.14, 1.15, 1.16, 1.17, 1.18
 """
+import json
 import os
 import re
 import sys
@@ -182,6 +183,31 @@ def test_iam_audit_returns_no_disallowed_hits():
         )
         + f"\n\nRaw per-site enumeration:\n{detail}"
     )
+
+
+@pytest.mark.parametrize("condition, resource, flagged", [
+    # The tag-conditioned bucket wildcard (PortalManagedBucketAccess) passes.
+    ({"StringEquals": {"aws:ResourceTag/dda-portal:managed": "true"}},
+     ["arn:aws:s3:::*", "arn:aws:s3:::*/*"], False),
+    # The same wildcard without the Condition is flagged.
+    (None, ["arn:aws:s3:::*", "arn:aws:s3:::*/*"], True),
+    # Another tag value, or another key, is no exemption.
+    ({"StringEquals": {"aws:ResourceTag/dda-portal:managed": "false"}},
+     ["arn:aws:s3:::*"], True),
+    ({"StringEquals": {"aws:ResourceTag/owner": "true"}}, ["arn:aws:s3:::*"], True),
+    # A bare "*" stays flagged whatever the Condition.
+    ({"StringEquals": {"aws:ResourceTag/dda-portal:managed": "true"}}, "*", True),
+])
+def test_json_tag_conditioned_s3_wildcard_exemption(condition, resource, flagged):
+    """The JSON check exempts an arn:aws:s3:::* wildcard only when the
+    dda-portal:managed = true tag Condition gates it, as the CDK check does."""
+    statement = {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"],
+                 "Resource": resource}
+    if condition is not None:
+        statement["Condition"] = condition
+    text = json.dumps({"Version": "2012-10-17", "Statement": [statement]}, indent=2)
+    hits = iam_audit._json_disallowed("deploy-account-role-fixture.sh", text)
+    assert bool([h for h in hits if h.category == "json_resource_wildcard"]) is flagged
 
 
 def test_run_audit_neutralized_across_all_four_categories():

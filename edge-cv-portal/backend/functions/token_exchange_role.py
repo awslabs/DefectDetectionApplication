@@ -20,6 +20,10 @@ through Quick Setup gets the same role as a device installed by hand.
 
 Keep `inline_policies` in sync with the "Updating
 GreengrassV2TokenExchangeRole" section of station_install/setup_station.sh.
+The one inline policy that section does not write, BedrockInferenceAccess,
+stands in for the managed DDAPortalComponentAccessPolicy it attaches (and
+Quick Setup does not), whose AllowBedrockInference statement lets the
+device's bedrock_inference nodes call Bedrock.
 """
 import json
 import logging
@@ -34,6 +38,10 @@ logger = logging.getLogger(__name__)
 TES_ROLE_NAME = "GreengrassV2TokenExchangeRole"
 TES_ROLE_ALIAS_NAME = "GreengrassCoreTokenExchangeRoleAlias"
 TES_ACCESS_POLICY_NAME = TES_ROLE_NAME + "Access"
+
+# The inline policy that lets a device's bedrock_inference nodes invoke
+# Bedrock (inline_policies).
+BEDROCK_POLICY_NAME = "BedrockInferenceAccess"
 
 # The trust policy the installer gives a role it creates: only the AWS IoT
 # credentials provider can assume the role.
@@ -172,6 +180,28 @@ def inline_policies(account_id):
                         "iot:ListNamedShadowsForThing",
                     ],
                     "Resource": f"arn:aws:iot:*:{account_id}:thing/*",
+                }
+            ],
+        },
+        # The workflow engine's bedrock_inference nodes call Bedrock from the
+        # device with these credentials. A manual single-account install gets
+        # the same statement (AllowBedrockInference) from
+        # DDAPortalComponentAccessPolicy, which setup_station.sh attaches and
+        # Quick Setup does not. Foundation-model ARNs carry no account; a
+        # cross-Region inference profile id (us., global.) resolves to an
+        # inference profile in this account and to the foundation model in
+        # every Region the profile routes to.
+        BEDROCK_POLICY_NAME: {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "AllowBedrockInference",
+                    "Effect": "Allow",
+                    "Action": ["bedrock:InvokeModel"],
+                    "Resource": [
+                        "arn:aws:bedrock:*::foundation-model/*",
+                        f"arn:aws:bedrock:*:{account_id}:inference-profile/*",
+                    ],
                 }
             ],
         },

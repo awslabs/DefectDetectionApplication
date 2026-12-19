@@ -520,8 +520,10 @@ const pick = (grants: Grants, actions: string[]): Grants =>
 const sortedGrants = (expected: Grants): Grants =>
   Object.fromEntries(Object.entries(expected).map(([action, resources]) => [action, [...resources].sort()]));
 
-// R15 site 1: StationProvisioningRole's 11 provisioning actions, each on
-// exactly the resources of the site 1 code.
+// R15 site 1: StationProvisioningRole's 12 provisioning actions, each on
+// exactly the resources of the site 1 code. iot:GetPolicyVersion is the
+// quick_setup Lambda's read of the thing policy before it adds the shadow
+// statement (quick-setup-iot-thing-policy, iot_policies.py).
 const THING_POLICY = iotArn('policy/GreengrassV2IoTThingPolicy');
 const TES_CERTIFICATE_POLICIES = iotArn('policy/GreengrassTESCertificatePolicy*');
 const TES_ROLE_ALIAS = iotArn('rolealias/GreengrassCoreTokenExchangeRoleAlias');
@@ -531,6 +533,7 @@ const STATION_PROVISIONING_ACTIONS: Grants = {
   'iot:DescribeEndpoint': STAR,
   'iot:GetPolicy': [THING_POLICY, TES_CERTIFICATE_POLICIES],
   'iot:CreatePolicy': [THING_POLICY, TES_CERTIFICATE_POLICIES],
+  'iot:GetPolicyVersion': [THING_POLICY],
   'iot:ListPolicyVersions': [THING_POLICY],
   'iot:CreatePolicyVersion': [THING_POLICY],
   'iot:DeletePolicyVersion': [THING_POLICY],
@@ -560,7 +563,7 @@ const STATION_PROVISIONING_OTHER_GRANTS: Grants = {
 };
 
 describe('R15: least-privilege IAM (Requirements 15.1, 15.2, 15.4)', () => {
-  test('StationProvisioningRole keeps its 11 provisioning actions, each on exactly the site 1 resources', () => {
+  test('StationProvisioningRole keeps its 12 provisioning actions, each on exactly the site 1 resources', () => {
     const template = computeTemplate.toJSON();
     const grants = roleGrants(template, roleId(template, 'StationProvisioningRole'));
     expect(pick(grants, Object.keys(STATION_PROVISIONING_ACTIONS))).toEqual(
@@ -595,7 +598,8 @@ describe('R15: least-privilege IAM (Requirements 15.1, 15.2, 15.4)', () => {
     const template = computeTemplate.toJSON();
     const grants = roleGrants(template, roleId(template, 'StationProvisioningRole'));
     expect(grants['iot:CreatePolicy']).toContain(iotArn(`policy/${thingPolicy}`));
-    for (const action of ['iot:ListPolicyVersions', 'iot:CreatePolicyVersion', 'iot:DeletePolicyVersion']) {
+    for (const action of ['iot:GetPolicyVersion', 'iot:ListPolicyVersions', 'iot:CreatePolicyVersion',
+      'iot:DeletePolicyVersion']) {
       expect(grants[action]).toEqual([iotArn(`policy/${repairedPolicy}`)]);
     }
     expect(grants['iot:CreateRoleAlias']).toEqual([iotArn(`rolealias/${roleAlias}`)]);
