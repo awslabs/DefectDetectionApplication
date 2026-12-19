@@ -12,7 +12,8 @@ Usage, after `npm ci --ignore-scripts --no-audit` in src/frontend:
 The script asks Jest for its test files (`react-scripts test --listTests`),
 so a new test file needs no change here. It runs `react-scripts test` once
 for each file, as many files at a time as the machine has cores, less one,
-and prints a file's output when the file has finished.
+and prints a file's output when the file has finished. It leaves no test
+out: every test of a file runs, unless the file itself skips it.
 
 A file whose run fails has failed, with one exception. When every test that
 failed in a file ran past its own time limit, and nothing else failed in it,
@@ -20,14 +21,13 @@ the file is run once more, alone, after all the other files have finished.
 It passes if that second run passes. No file gets a third run.
 
 The last lines sum up the test files and the tests, and name each test that
-was left out and each file that was run twice. In Actions the same lines go
-to the summary of the job's run, and each file that was run twice is a
-warning of the job.
+a test file itself skips and each file that was run twice. In Actions the
+same lines go to the summary of the job's run, and each file that was run
+twice is a warning of the job.
 
 This is not `npm test`, which runs every file in a few worker processes, each
 worker file after file. .github/workflows/device-web-ui-tests.yml says why
-the files run apart, why the tests in LEFT_OUT do not run and why a file may
-get a second run.
+the files run apart and why a file may get a second run.
 
 Exit status: 0 when every test file passes, 1 when a test file fails or Jest
 lists no test file, 2 when Jest cannot be run.
@@ -48,19 +48,6 @@ FRONTEND = os.path.realpath(
 REACT_SCRIPTS = os.path.join(FRONTEND, "node_modules", ".bin", "react-scripts")
 WORKFLOW = ".github/workflows/device-web-ui-tests.yml"
 
-# The tests that do not run, each by its name as Jest prints it, without the
-# names of its describe blocks. Both are fast-check properties of
-# src/components/deployed-workflow/details/DeployedWorkflowDetails.exploration.test.tsx
-# that fail by chance: each draws names and expects toHaveTextContent(name),
-# which collapses white space in the element's text and not in the name. A
-# name that begins or ends with white space, or has two white-space
-# characters in a row, fails them. Take a name out of this list once its
-# property holds for such names.
-LEFT_OUT = (
-    "renders any non-empty name as the primary identity (property, 2.3)",
-    'renders a "Name" field for any non-empty name (property, 2.4)',
-)
-
 # What Jest says of a test that ran past its time limit: the limit that the
 # test itself names, or Jest's own 5 s. Of a hook that ran past its limit
 # Jest says "for a hook", which this does not match.
@@ -75,18 +62,6 @@ COUNTS = (
     ("passed", "numPassedTests"),
     ("total", "numTotalTests"),
 )
-
-
-def name_pattern():
-    """
-    Return the --testNamePattern that matches every test but those in LEFT_OUT.
-
-    Jest runs a test when the pattern matches the test's full name: the names
-    of its describe blocks and its own, joined by spaces. It reads the
-    pattern as a JavaScript regular expression and ignores case.
-    """
-    names = "|".join(re.sub(r"([\\^$.*+?()\[\]{}|])", r"\\\1", name) for name in LEFT_OUT)
-    return f"^(?!(.* )?({names})$)"
 
 
 def jest(*arguments):
@@ -113,8 +88,6 @@ def run_file(path, environment, results_file):
     from the report, which is the one place where Jest 27 gives them.
     """
     command = jest("--runInBand", "--verbose", "--json", f"--outputFile={results_file}")
-    if LEFT_OUT:
-        command.append(f"--testNamePattern={name_pattern()}")
     command += ["--runTestsByPath", path]
     started = time.monotonic()
     finished = subprocess.run(
@@ -313,8 +286,6 @@ def main():
     failed_files = [result for result in results if not result["passed"]]
     total = {word: sum(result["counts"].get(word, 0) for result in results) for word, _ in COUNTS}
     skipped = [(result["path"], name) for result in results for name in result["skipped"]]
-    left_out = [(path, name) for path, name in skipped if name in LEFT_OUT]
-    others = [(path, name) for path, name in skipped if name not in LEFT_OUT]
 
     summary = [
         f"Test files: {len(results) - len(failed_files)} passed, {len(failed_files)} failed, "
@@ -322,11 +293,9 @@ def main():
         f"{at_a_time} at a time, in {seconds:.0f} s",
         f"Tests: {total['passed']} passed, {total['failed']} failed, {total['skipped']} skipped, "
         f"{total['todo']} todo, {total['total']} in all",
-        f"Left out by name by this script: {len(left_out)} of the {len(LEFT_OUT)} in LEFT_OUT",
+        f"Skipped by a test file itself: {len(skipped)}",
     ]
-    summary += [f"  {path}: {name}" for path, name in left_out]
-    summary.append(f"Skipped by a test file itself: {len(others)}")
-    summary += [f"  {path}: {name}" for path, name in others]
+    summary += [f"  {path}: {name}" for path, name in skipped]
     summary.append(f"Run a second time, after a test ran past its time limit: {len(again)}")
     for first in again:
         summary += second_run_lines(first, second_runs[first["path"]])
