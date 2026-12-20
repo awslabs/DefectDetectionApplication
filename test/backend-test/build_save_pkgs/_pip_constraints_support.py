@@ -178,6 +178,7 @@ VARIANTS = {
             "amd64", "Dockerfile", LIST_PY311,
             only_where="/apt_snapshot/amd64/snapshots",
         ),
+        _variant("amd64nvidia", "Dockerfile.x86_64_nvidia", LIST_PY311),
     )
 }
 

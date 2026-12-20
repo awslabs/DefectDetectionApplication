@@ -148,6 +148,14 @@ STEPS = {
         ("pip install --no-cache-dir ${ONNXRUNTIME_SPEC}", "final"),
         ("/install_edgemlsdk.sh", "final"),
     ),
+    "amd64nvidia": (
+        ("pip install --no-cache-dir --only-binary :all: awscrt==0.36.1", "final"),
+        ("/prereqs_install.sh", "final"),
+        ("pip install --no-cache-dir -r ./model_conversion_requirements.txt", "final"),
+        ("pip install --no-cache-dir ${ONNXRUNTIME_GPU_SPEC}", "final"),
+        ("pip install --no-cache-dir ${ONNXRUNTIME_SPEC}", "final"),
+        ("/install_edgemlsdk.sh", "final"),
+    ),
 }
 
 
