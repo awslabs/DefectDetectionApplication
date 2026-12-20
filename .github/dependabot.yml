@@ -45,6 +45,8 @@ updates:
         versions: [">= 0"]
       - dependency-name: requests
         versions: [">= 0"]
+      - dependency-name: sqlalchemy
+        versions: [">= 0"]
       - dependency-name: structlog
         versions: [">= 0"]
       - dependency-name: urllib3

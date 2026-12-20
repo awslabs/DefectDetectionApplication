@@ -501,3 +501,105 @@ export function workflowExecutionNodeImageUrl(
   }
   return `${EXECUTIONS_ENDPOINT}/${id}/node-image?${params.toString()}`;
 }
+
+/** The media file of a clip, as its record states it. */
+export interface WorkflowClipFile {
+  name: string;
+  bytes: number;
+  /** SHA-256 of the file as the producer recorded it; the device does not check it. */
+  sha256: string;
+  width?: number;
+  height?: number;
+  codec?: string;
+  fps?: number;
+}
+
+/**
+ * What the device's clip uploader says about a clip
+ * (docs/workflow-clips.md, "Uploading clips").
+ */
+export interface WorkflowClipUpload {
+  state: "pending" | "uploaded" | "failed" | "skipped";
+  /** Why the clip is not uploaded, when the device recorded a reason. */
+  reason?: string;
+  /** Epoch milliseconds at which the clip was uploaded, else null. */
+  uploadedAt: number | null;
+}
+
+/**
+ * One clip published for a deployed workflow (schema `dda.clip.v1`, see
+ * docs/workflow-clips.md). The device validates every field; a field the
+ * clip's producer did not write is absent.
+ */
+export interface WorkflowClip {
+  clipId: string;
+  /** Epoch milliseconds of the first and the last frame. */
+  startTs: number;
+  endTs: number;
+  durationS: number;
+  file: WorkflowClipFile;
+  /** The registration (`<workflowId>:<version>`) that made the clip. */
+  registrationId?: string;
+  kind?: string;
+  title?: string;
+  /** Whether the producer blurred faces; absent or null when it did not say. */
+  faceBlur?: boolean | null;
+  events?: { count?: number; labels?: string[] };
+  attributes?: { label: string; value: string }[];
+  producer?: { name?: string; version?: string };
+  /** Epoch milliseconds at which the clip was published on the device. */
+  publishedAt: number;
+  /** Present only while the upload of clips is configured on the device. */
+  upload?: WorkflowClipUpload;
+}
+
+/** The clips of a registration's workflow, newest first. */
+export interface WorkflowClipList {
+  workflowId: string;
+  /** Published clips in the workflow's clip folder; `clips` holds the newest. */
+  total: number;
+  clips: WorkflowClip[];
+  /** Records in the folder that are not listed because they break a rule. */
+  skipped: number;
+  /** The bound on the device's clip folder and the bytes in use. */
+  storage: { limitBytes: number; usedBytes: number | null } | null;
+}
+
+/**
+ * The clips published for a registration's workflow. Clips belong to the
+ * workflow, so every version of it lists the same ones. A device whose
+ * LocalServer has no clip playback answers 404.
+ */
+export async function listRegistrationClips(
+  id: string,
+): Promise<WorkflowClipList> {
+  const { data } = await axios.get<WorkflowClipList>(
+    `${REGISTRATIONS_ENDPOINT}/${id}/clips`,
+  );
+  return data;
+}
+
+/**
+ * Build the URL of a clip's media for a `<video>` element or a download
+ * link. Like the image URLs above, the auth token rides the query string,
+ * because neither element can attach an Authorization header.
+ * `download: true` makes the device answer `Content-Disposition:
+ * attachment`; the `download` attribute of a link does nothing here, since
+ * the API is another origin than the UI.
+ */
+export function registrationClipMediaUrl(
+  id: string,
+  clipId: string,
+  options: { token?: string; download?: boolean } = {},
+): string {
+  const params = new URLSearchParams();
+  if (options.download) {
+    params.set("download", "true");
+  }
+  if (options.token) {
+    params.set("token", options.token);
+  }
+  const query = params.toString();
+  const base = `${REGISTRATIONS_ENDPOINT}/${id}/clips/${encodeURIComponent(clipId)}/media`;
+  return query ? `${base}?${query}` : base;
+}
