@@ -67,7 +67,16 @@ them in the image, their record, and which list a command names:
   it without its local label and the check is given ``--day-not-compared``
   for it (``day_not_compared``);
 * the variable stands in front of the command, no ``ENV`` or ``ARG`` sets it,
-  and every line is an instruction that this module reads, as above.
+  and every line is an instruction that this module reads, as above;
+* no step of a build changes a list, with one exception. A Dockerfile that
+  also builds an image which the lists do not describe (``only_where``:
+  ``src/backend/Dockerfile`` builds the amd64 image and the generic arm64
+  component) empties its copy of the lists in a build that they do not
+  describe, in the ``RUN`` after their ``COPY`` and before the first pip
+  step, so that pip holds no version there, and runs the check only in a
+  build that they describe. ``apt_snapshot/use_apt_snapshot.sh`` with the
+  word ``applies`` says which build that is, from the image's snapshots file
+  (``other_build_problems``).
 
 Text only: no docker, no pip, no network. The shell text of a ``RUN`` is split
 into commands with the quote-aware scanner of ``_save_support``, after the
@@ -112,7 +121,7 @@ VLLM_SPEC = "${VLLM_SPEC}"
 Variant = namedtuple(
     "Variant",
     "name dockerfile_rel lists_rel image_lists record_rel final before_vllm vllm_layer "
-    "vllm_script day_not_compared",
+    "vllm_script day_not_compared only_where",
 )
 #: The option of ``check_pip_constraints.py`` for a package that the image
 #: build compiles, and the letters that stand for the day in its value.
@@ -121,7 +130,7 @@ DAY = "YYYYMMDD"
 
 
 def _variant(name, dockerfile, final, before_vllm=None, vllm_layer=None, vllm_script=None,
-             day_not_compared=()):
+             day_not_compared=(), only_where=None):
     return Variant(
         name=name,
         dockerfile_rel=os.path.join("src", "backend", dockerfile),
@@ -141,6 +150,11 @@ def _variant(name, dockerfile, final, before_vllm=None, vllm_layer=None, vllm_sc
         # has changed: their version holds the day of the build, the lists
         # name the part before the `+`, and the check is given the option.
         day_not_compared=tuple(day_not_compared),
+        # For a Dockerfile that also builds an image which the lists do not
+        # describe: the snapshots file, by its path in the image, that says
+        # which build the lists are for. None when the Dockerfile builds one
+        # image.
+        only_where=only_where,
     )
 
 
@@ -158,8 +172,18 @@ VARIANTS = {
             vllm_script="install_vllm_gpu.sh",
             day_not_compared=("vllm",),
         ),
+        # src/backend/Dockerfile also builds the generic arm64 component,
+        # whose installs hold no version.
+        _variant(
+            "amd64", "Dockerfile", LIST_PY311,
+            only_where="/apt_snapshot/amd64/snapshots",
+        ),
     )
 }
+
+#: The script that says, with the word ``applies``, whether an image is the
+#: one that a snapshots file is for.
+APPLIES_SCRIPT = "/apt_snapshot/use_apt_snapshot.sh"
 
 Instruction = namedtuple("Instruction", "lineno keyword body")
 Command = namedtuple("Command", "assignments words")
@@ -519,6 +543,87 @@ def violations_of(variant, text, context=BACKEND):
                 "%s names %s, but a pip command%s takes %s/%s"
                 % (where, step.constraint, stage, variant.image_lists, want)
             )
+    return found
+
+
+def applies_command(variant):
+    """The command that exits with 0 in a build that the variant's lists
+    describe, and with 1 in any other."""
+    return "sh %s %s applies" % (APPLIES_SCRIPT, variant.only_where)
+
+
+def steps_that_name_the_lists(text):
+    """The ``RUN`` instructions of the Dockerfile ``text`` that name a
+    directory of lists other than as the value of the variable or as the list
+    that the check script is given: ``[(lineno, the body on one line)]``.
+    Only such a step can change a list in the image."""
+    found = []
+    for instruction in instructions(text):
+        if instruction.keyword != "RUN":
+            continue
+        body = " ".join(instruction.body.split())
+        rest = re.sub(r"%s=\S+" % VARIABLE, "", body)
+        rest = re.sub(r"%s \S+" % re.escape(CHECK_SCRIPT), "", rest)
+        if "pip_constraints/" in rest:
+            found.append((instruction.lineno, body))
+    return found
+
+
+def other_build_problems(variant, text, context=BACKEND):
+    """What in ``text``, a Dockerfile of ``variant``, breaks the rule for the
+    builds that the lists do not describe: one sentence each. Empty when no
+    step changes a list but the one that empties the lists in such a build,
+    and when the check runs only in a build that the lists describe."""
+    found = []
+    naming = steps_that_name_the_lists(text)
+    if variant.only_where is None:
+        for lineno, body in naming:
+            found.append(
+                "line %d: `%s` names the lists outside a pip command and the check. No step of "
+                "this image's build changes a list: the lists say what the image holds"
+                % (lineno, body))
+        return found
+    applies = applies_command(variant)
+    emptying = 'if ! %s; then for list in %s/*; do : > "$list"; done;' % (
+        applies, variant.image_lists)
+    wanted = [
+        lineno for lineno, body in naming if body.startswith(emptying) and body.endswith("; fi")]
+    for lineno, body in naming:
+        if lineno not in wanted:
+            found.append(
+                "line %d: `%s` names the lists outside a pip command and the check, and is not "
+                "the step that empties them in a build that they do not describe (`%s ... fi`)"
+                % (lineno, body, emptying))
+    copies = [
+        instruction.lineno
+        for instruction in instructions(text)
+        if instruction.keyword == "COPY"
+        and instruction.body.split() == [
+            "pip_constraints/%s" % variant.name, "./pip_constraints/%s" % variant.name]
+    ]
+    steps = pip_steps(text, context)
+    first = min(step.lineno for step in steps) if steps else None
+    if len(wanted) != 1:
+        found.append(
+            "%d RUN instructions empty the lists in a build that they do not describe, not one "
+            "(`RUN %s ... fi`). %s also builds an image that the lists do not describe: without "
+            "that step pip would hold its packages to the versions of another image"
+            % (len(wanted), emptying, variant.dockerfile_rel))
+    elif len(copies) != 1 or first is None or not copies[0] < wanted[0] < first:
+        found.append(
+            "line %d: the step that empties the lists in a build that they do not describe "
+            "stands after the COPY of the lists (line %s) and before the first pip step (line "
+            "%s), so that no pip step of such a build reads a list" % (
+                wanted[0], copies[0] if len(copies) == 1 else "?", first))
+    for _, lineno, words in check_command_words(text):
+        body = " ".join([i for i in instructions(text) if i.lineno == lineno][0].body.split())
+        guarded = 'if %s; then %s || rc=1; else echo "check_pip_constraints: skipped' % (
+            applies, " ".join(words))
+        if guarded not in body:
+            found.append(
+                "line %d: the check runs only in a build that the lists describe, and any other "
+                "build says that it skips it (`%s ...`): in another build the lists are empty, "
+                "and the check would report every package" % (lineno, guarded))
     return found
 
 

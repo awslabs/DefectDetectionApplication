@@ -54,6 +54,11 @@ What is pinned:
   ``RUN`` that checks the system packages also runs
   ``check_pip_constraints.py`` with the list of the finished image, which
   stops the image build when the image holds anything else;
+* no step of a build changes a list. ``src/backend/Dockerfile`` is the one
+  exception: it also builds the generic arm64 component, which the lists of
+  the amd64 image do not describe. In a build for another architecture or
+  another Ubuntu release the ``RUN`` after the ``COPY`` of the lists empties
+  them, so that pip holds no version there, and the check is skipped;
 * the check takes ``--day-not-compared`` only for a package that the image
   build compiles, the vLLM wheel of the JetPack 7 image, whose version holds
   the day of the build. The lists name that package with the part of its
@@ -89,6 +94,7 @@ from _pip_constraints_support import (
     instructions,
     list_lines,
     lists_of,
+    other_build_problems,
     pip_steps,
     read_dockerfile,
     required_list_of,
@@ -100,6 +106,10 @@ from _save_support import REPO_ROOT
 NAMES = sorted(VARIANTS)
 #: The images whose vLLM layer a script builds: they have three lists.
 WITH_A_VLLM_SCRIPT = [name for name in NAMES if VARIANTS[name].vllm_script]
+#: The images whose Dockerfile also builds an image that the lists do not
+#: describe, and the images whose Dockerfile builds nothing else.
+WITH_ANOTHER_BUILD = [name for name in NAMES if VARIANTS[name].only_where]
+WITHOUT_ANOTHER_BUILD = [name for name in NAMES if not VARIANTS[name].only_where]
 ENTRY = re.compile(r"([a-z0-9]+(?:-[a-z0-9]+)*)==([A-Za-z0-9][A-Za-z0-9.!+_-]*)")
 RECORD_LINE = re.compile(r"([0-9a-f]{64})  (\S+)")
 RECORDS_REL = os.path.join("test", "backend-test", "build_save_pkgs", "baselines")
@@ -129,6 +139,13 @@ STEPS = {
         ("/install_vllm_gpu.sh", "vllm_layer"),
         ("pip install --no-cache-dir meson ninja", "final"),
         ("pip install --no-cache-dir py-spy", "final"),
+        ("/install_edgemlsdk.sh", "final"),
+    ),
+    "amd64": (
+        ("pip install --no-cache-dir --only-binary :all: awscrt==0.36.1", "final"),
+        ("/prereqs_install.sh", "final"),
+        ("pip install --no-cache-dir -r ./model_conversion_requirements.txt", "final"),
+        ("pip install --no-cache-dir ${ONNXRUNTIME_SPEC}", "final"),
         ("/install_edgemlsdk.sh", "final"),
     ),
 }
@@ -598,6 +615,94 @@ class TestTheBuildChecksTheImage:
             assert holding >= 1 and name in dict(
                 line.partition("==")[::2]
                 for line in list_lines(VARIANTS[variant].final, VARIANTS[variant].lists_rel))
+
+
+class TestADockerfileThatAlsoBuildsAnImageWithoutLists:
+    """``src/backend/Dockerfile`` builds the amd64 image, which its lists
+    describe, and the generic arm64 component, which they do not."""
+
+    @staticmethod
+    def emptying_run(variant):
+        """The text of the ``RUN`` that empties the lists, as the Dockerfile
+        has it, with its line end."""
+        text = read(variant)
+        start = text.index("RUN if ! sh /apt_snapshot/use_apt_snapshot.sh")
+        end = text.index("    fi\n", start) + len("    fi\n")
+        assert "/pip_constraints/%s/*" % variant in text[start:end], text[start:end]
+        return text[start:end]
+
+    @pytest.mark.parametrize("variant", NAMES)
+    def test_no_step_changes_a_list_but_in_a_build_that_the_lists_do_not_describe(self, variant):
+        found = other_build_problems(VARIANTS[variant], read(variant))
+        assert not found, "%s:\n  %s" % (VARIANTS[variant].dockerfile_rel, "\n  ".join(found))
+
+    def test_the_dockerfile_of_the_amd64_image_is_the_one_that_builds_another_image(self):
+        assert WITH_ANOTHER_BUILD == ["amd64"], WITH_ANOTHER_BUILD
+        variant = VARIANTS["amd64"]
+        assert os.path.isfile(os.path.join(BACKEND, variant.only_where.lstrip("/"))), (
+            "%s is the image's copy of src/backend%s" % (variant.only_where, variant.only_where))
+
+    @pytest.mark.parametrize("variant", WITHOUT_ANOTHER_BUILD)
+    def test_a_step_that_writes_into_a_list_is_reported(self, variant):
+        final = in_image(variant, VARIANTS[variant].final)
+        added = 'RUN echo "example-package==1.0" >> %s\n' % final
+        text = changed(variant, copy_line(variant), copy_line(variant) + added)
+        found = other_build_problems(VARIANTS[variant], text)
+        assert len(found) == 1 and ">> %s`" % final in found[0] and (
+            "No step of this image's build changes a list" in found[0]), found
+
+    @pytest.mark.parametrize("variant", WITH_ANOTHER_BUILD)
+    def test_a_second_step_that_writes_into_a_list_is_reported(self, variant):
+        final = in_image(variant, VARIANTS[variant].final)
+        added = 'RUN echo "example-package==1.0" >> %s\n' % final
+        text = changed(variant, copy_line(variant), copy_line(variant) + added)
+        found = other_build_problems(VARIANTS[variant], text)
+        assert len(found) == 1 and ">> %s`" % final in found[0] and (
+            "is not the step that empties them" in found[0]), found
+
+    @pytest.mark.parametrize("variant", WITH_ANOTHER_BUILD)
+    def test_without_the_step_that_empties_the_lists(self, variant):
+        text = changed(variant, self.emptying_run(variant), "")
+        found = other_build_problems(VARIANTS[variant], text)
+        assert len(found) == 1 and found[0].startswith("0 RUN instructions empty the lists"), found
+
+    @pytest.mark.parametrize("variant", WITH_ANOTHER_BUILD)
+    def test_the_step_that_empties_the_lists_after_the_first_pip_step(self, variant):
+        emptying = self.emptying_run(variant)
+        text = changed(variant, emptying, "")
+        first = "RUN %s=%s python3 -m pip install" % (
+            VARIABLE, in_image(variant, VARIANTS[variant].final))
+        assert text.count(first) == 1, text.count(first)
+        # after the whole instruction of the first pip step, which ends on its second line
+        start = text.index(first)
+        end = text.index("\n", text.index("\n", start) + 1) + 1
+        assert text[start:end].count("\\\n") == 1, text[start:end]
+        text = text[:end] + emptying + text[end:]
+        found = other_build_problems(VARIANTS[variant], text)
+        assert len(found) == 1 and "before the first pip step" in found[0], found
+
+    @pytest.mark.parametrize("variant", WITH_ANOTHER_BUILD)
+    def test_the_lists_emptied_in_the_build_that_they_describe(self, variant):
+        """Without the ``!`` the step would empty the lists in the amd64
+        build, which then held no version, and keep them in every other."""
+        emptying = self.emptying_run(variant)
+        text = changed(variant, emptying, emptying.replace("RUN if ! sh ", "RUN if sh ", 1))
+        found = other_build_problems(VARIANTS[variant], text)
+        assert len(found) == 2 and "is not the step that empties them" in found[0] and (
+            found[1].startswith("0 RUN instructions empty the lists")), found
+
+    @pytest.mark.parametrize("variant", WITH_ANOTHER_BUILD)
+    def test_the_check_in_every_build(self, variant):
+        """In a build that the lists do not describe they are empty: the
+        check would report every package of the image and stop the build."""
+        check = "python3.11 %s %s || rc=1;" % (
+            CHECK_SCRIPT, in_image(variant, VARIANTS[variant].final))
+        guard = "    if sh /apt_snapshot/use_apt_snapshot.sh %s applies; then \\\n        %s" % (
+            VARIANTS[variant].only_where, check)
+        text = changed(variant, guard, "    if true; then \\\n        %s" % check)
+        found = other_build_problems(VARIANTS[variant], text)
+        assert len(found) == 1 and "the check runs only in a build that the lists describe" in (
+            found[0]), found
 
 
 @pytest.mark.parametrize("variant", WITH_A_VLLM_SCRIPT)
