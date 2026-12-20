@@ -31,6 +31,8 @@ updates:
         versions: [">= 0"]
       - dependency-name: fastapi
         versions: [">= 0"]
+      - dependency-name: grpcio
+        versions: [">= 0"]
       - dependency-name: httpx
         versions: [">= 0"]
       - dependency-name: jsonschema

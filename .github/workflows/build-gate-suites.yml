@@ -1,8 +1,8 @@
 # Run the LocalServer build gate's test suites that need no built image, the
-# station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites,
-# the amd64Nvidia lifecycle parity test, the workflow clip suites, the build
-# script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
-# suites and the dda_triton suites.
+# station setup suites, the llama.cpp runtime suites, the access log status
+# test, the vLLM HF cache suites, the amd64Nvidia lifecycle parity test, the
+# workflow clip suites, the build script suites, the vLLM model reload suites,
+# the JP6 vLLM KV cache OOM suites and the dda_triton suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -10,10 +10,10 @@
 # whose sha256 the IAM preservation baseline pins, and every check passed. This
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
 # interpreter on every target but JP6), then the station setup suites, the
-# llama.cpp runtime suites, the vLLM HF cache suites, the amd64Nvidia
-# lifecycle parity test, the workflow clip suites, the build script suites,
-# the vLLM model reload suites, the JP6 vLLM KV cache OOM suites and the
-# dda_triton suites.
+# llama.cpp runtime suites, the access log status test, the vLLM HF cache
+# suites, the amd64Nvidia lifecycle parity test, the workflow clip suites, the
+# build script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
+# suites and the dda_triton suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -89,7 +89,7 @@ jobs:
       # also ships.
       #
       # requirements-test-venv.txt is for a virtual environment that holds
-      # the backend's FastAPI, uvicorn and httpx as well. Five steps run in
+      # the backend's FastAPI, uvicorn and httpx as well. Six steps run in
       # it. The job's interpreter does not get those packages, so that no
       # other step gains a package that would make its skipped tests run.
       #
@@ -209,6 +209,29 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
             -p no:cacheprovider -v test/backend-test/llamacpp_runtime
+
+      # test/backend-test/api-endpoints/test_access_log_status.py, which no
+      # build runs: the access line of a LocalServer request names the status
+      # the client receives. The route class writes the line before the
+      # exception handler answers, and takes the status from the exception.
+      # The file has cases for each exception handler that src/backend/app.py
+      # registers, and fails when a handler is registered without one.
+      #
+      # The step runs in the virtual environment, as the llama.cpp step does.
+      # The route class, the handlers and the backend modules they import
+      # need FastAPI, uvicorn, httpx, pydantic, structlog,
+      # asgi-correlation-id, PyYAML, marshmallow and grpcio, and of these the
+      # job's interpreter holds PyYAML alone. requirements-test-venv.txt has
+      # grpcio for this step: the other steps pass without it. PYTHONPATH is
+      # the gate's.
+      - name: Access log status test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
+            -p no:cacheprovider -v \
+            test/backend-test/api-endpoints/test_access_log_status.py
 
       # The tests in test/backend-test/vllm_hf_cache, by directory: HF_HOME in
       # the backend Compose services, the Compose structure outside HF_HOME,

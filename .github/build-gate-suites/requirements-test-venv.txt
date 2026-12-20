@@ -1,11 +1,12 @@
 # Python packages of the job "Run the suites that need no image"
 # (.github/workflows/build-gate-suites.yml), for the job's virtual
 # environment: the packages of requirements-test.txt and the ones below. The
-# steps "llama.cpp runtime suites", "Workflow clip suites", "vLLM model
-# reload suites", "JP6 vLLM KV cache OOM suites" and "dda_triton suites" run
-# in it, because their tests import the backend's FastAPI, uvicorn and httpx.
-# The job's interpreter does not get these packages, so that no other step
-# gains one that would make its skipped tests run.
+# steps "llama.cpp runtime suites", "Access log status test", "Workflow clip
+# suites", "vLLM model reload suites", "JP6 vLLM KV cache OOM suites" and
+# "dda_triton suites" run in it, because their tests import the backend's
+# FastAPI, uvicorn and httpx. The job's interpreter does not get these
+# packages, so that no other step gains one that would make its skipped
+# tests run.
 #
 # The rules of requirements-test.txt apply here too: one `name==version` line
 # for every package, dependencies included, installed as wheels with
@@ -26,11 +27,16 @@
 # test/backend-test/vllm_model_reload import it too: they put a stand-in in
 # its place only where its import fails.
 #
+# grpcio is for the step "Access log status test": its test file raises the
+# backend's exception for an error of the model server, which carries a gRPC
+# status code.
+#
 # sqlalchemy is for the step "Workflow clip suites": two of its test files
 # set up a database with the backend's models.
 asgi-correlation-id==4.2.0
 awsiotsdk==1.31.0
 fastapi==0.109.2
+grpcio==1.71.2
 httpx==0.24.1
 jsonschema==4.17.3
 marshmallow==3.26.2
