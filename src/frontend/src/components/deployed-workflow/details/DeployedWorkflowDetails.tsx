@@ -46,6 +46,7 @@ import {
 import ContinuousStatusPanel, {
   continuousStatusQueryKey,
 } from "./ContinuousStatusPanel";
+import ClipsPanel from "./ClipsPanel";
 import TriggerSwitchPanel from "./TriggerSwitchPanel";
 import {
   canTrigger,
@@ -249,6 +250,8 @@ export default function DeployedWorkflowDetails(): JSX.Element {
             status={continuous}
           />
         )}
+
+        <ClipsPanel registrationId={registrationId} />
 
         <Table
           wrapLines

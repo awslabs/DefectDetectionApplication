@@ -31,6 +31,8 @@ updates:
         versions: [">= 0"]
       - dependency-name: fastapi
         versions: [">= 0"]
+      - dependency-name: grpcio
+        versions: [">= 0"]
       - dependency-name: httpx
         versions: [">= 0"]
       - dependency-name: jsonschema
@@ -44,6 +46,8 @@ updates:
       - dependency-name: pyyaml
         versions: [">= 0"]
       - dependency-name: requests
+        versions: [">= 0"]
+      - dependency-name: sqlalchemy
         versions: [">= 0"]
       - dependency-name: structlog
         versions: [">= 0"]

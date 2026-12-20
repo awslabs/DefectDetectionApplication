@@ -50,22 +50,57 @@ def get_request_id():
 #: credentials and the like (rtsp-rtmp-stream-cameras Requirement 6.1).
 _SENSITIVE_BODY_KEYS = frozenset({"credentials", "password", "passwd", "urlsecret", "secret", "token"})
 
+#: How many levels of lists and mappings, one inside the other, ``_body_for_log``
+#: copies. The answer of a failed validation echoes the input, and what is cut
+#: here is cut there, so the bound is high: half of Python's default limit of
+#: nested calls. The handler compares the copy and makes its text from it,
+#: which nests as deeply as the copy does and stays well within that limit.
+_MAX_BODY_DEPTH = 500
+
+#: What stands for a list or a mapping that is nested more deeply than that.
+_NESTED_TOO_DEEPLY = "[value withheld: it is nested too deeply]"
+
 
 def _body_for_log(body):
     """``body`` with the values of sensitive keys masked. A raw (unparsed)
     body naming one of those keys is not logged at all, since its values
-    cannot be told apart from the rest."""
-    if isinstance(body, dict):
-        return {key: ("***" if str(key).lower() in _SENSITIVE_BODY_KEYS and value not in (None, "", {})
-                      else _body_for_log(value))
-                for key, value in body.items()}
-    if isinstance(body, (list, tuple)):
-        return [_body_for_log(item) for item in body]
-    if isinstance(body, (bytes, str)):
-        text = body.decode("utf-8", "replace") if isinstance(body, bytes) else body
+    cannot be told apart from the rest. A list or a mapping inside
+    ``_MAX_BODY_DEPTH`` others is not copied: ``_NESTED_TOO_DEEPLY`` stands
+    for it. The walk is a loop, so that its own depth of calls does not grow
+    with the body's."""
+    if not isinstance(body, (dict, list, tuple)):
+        return _text_for_log(body)
+    masked = {} if isinstance(body, dict) else []
+    pending = [(body, masked, 1)]
+    while pending:
+        source, target, depth = pending.pop()
+        is_mapping = isinstance(source, dict)
+        for key, value in (source.items() if is_mapping else enumerate(source)):
+            if is_mapping and str(key).lower() in _SENSITIVE_BODY_KEYS and value not in (None, "", {}):
+                value = "***"
+            elif not isinstance(value, (dict, list, tuple)):
+                value = _text_for_log(value)
+            elif depth == _MAX_BODY_DEPTH:
+                value = _NESTED_TOO_DEEPLY
+            else:
+                inner = {} if isinstance(value, dict) else []
+                pending.append((value, inner, depth + 1))
+                value = inner
+            if is_mapping:
+                target[key] = value
+            else:
+                target.append(value)
+    return masked
+
+
+def _text_for_log(value):
+    """``value``, or a notice in its place when it is text that names a
+    sensitive key."""
+    if isinstance(value, (bytes, str)):
+        text = value.decode("utf-8", "replace") if isinstance(value, bytes) else value
         if any(key in text.lower() for key in _SENSITIVE_BODY_KEYS):
             return "[body withheld: it may contain credentials]"
-    return body
+    return value
 
 
 async def request_validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -84,9 +119,10 @@ async def request_validation_exception_handler(request: Request, exc: RequestVal
     detail = {"errors": safe_errors, "body": _body_for_log(exc.body),
               "query_params": query_params if logged_query == query_text else logged_query}
     logger.error(detail)
-    # An error whose input carries a credential would echo it in str(exc);
-    # only then is the message rebuilt from the masked errors, so every
-    # other response keeps its exact text.
+    # An error whose input carries a credential would echo it in str(exc),
+    # and str(exc) nests as deeply as the input does. Only when an input was
+    # masked or cut is the message rebuilt from the copy, so every other
+    # response keeps its exact text.
     message = str(exc) if safe_errors == errors else "{} validation error(s): {}".format(
         len(safe_errors), safe_errors)
     return JSONResponse({'message': message, 'request_id': get_request_id()}, status_code = 400)
