@@ -11,14 +11,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Shared helpers for the tests of the pinned Python packages of the JetPack 6
-backend image (``src/backend/Dockerfile.jp6``; README.md, section 4.8).
+"""Shared helpers for the tests of the pinned Python packages of the
+LocalServer backend images (``src/backend/Dockerfile.jp6`` and the
+Dockerfiles of ``VARIANTS``; README.md, section 4.8).
 
-The lists in ``src/backend/pip_constraints/jp6`` reach pip through the
-variable ``PIP_CONSTRAINT``, set on each pip command of the Dockerfile. This
-module reads the Dockerfile as text, finds every command that installs a
-Python package, and says which list the command names and which list the
-rules ask for.
+The lists in ``src/backend/pip_constraints/<image>`` reach pip through the
+variable ``PIP_CONSTRAINT``, set on each pip command of the image's
+Dockerfile. This module reads a Dockerfile as text, finds every command that
+installs a Python package, and says which list the command names and which
+list the rules ask for.
 
 A command installs a Python package when it is
 
@@ -35,7 +36,9 @@ A command installs a Python package when it is
 The text that a ``sh -c '<text>'`` or ``bash -c '<text>'`` runs is read as
 commands too.
 
-The rules (``required_list``, ``violations``):
+The rules for the JetPack 6 image, which has two interpreters
+(``required_list``, ``violations``; a name of this module that names no image
+means that one):
 
 * the Edge_MCP_Server venv's pip, under ``/opt/dda/mcp-venv/bin/``, installs
   from its own lock and must not carry the variable;
@@ -48,6 +51,20 @@ The rules (``required_list``, ``violations``):
   later pip command, the venv's included;
 * every line is an instruction that this module reads. The body of a
   here-document is not, so a pip command there would go unseen.
+
+The rules for an image with one interpreter (``VARIANTS``,
+``required_list_of``, ``violations_of``). A ``Variant`` describes such an
+image: its Dockerfile, the directory of its lists, where the Dockerfile puts
+them in the image, their record, and which list a command names:
+
+* the venv's pip names none, as above;
+* in an image with one list (``final``) every other command names it;
+* in an image whose vLLM layer is built by a script (``vllm_script``) a
+  command names ``before_vllm`` when its ``RUN`` stands before the ``RUN``
+  that runs the script, ``vllm_layer`` in that ``RUN``, and ``final`` after
+  it. ``final`` says what the finished image holds;
+* the variable stands in front of the command, no ``ENV`` or ``ARG`` sets it,
+  and every line is an instruction that this module reads, as above.
 
 Text only: no docker, no pip, no network. The shell text of a ``RUN`` is split
 into commands with the quote-aware scanner of ``_save_support``, after the
@@ -89,6 +106,42 @@ PY310, PY311, MCP_VENV = "Python 3.10", "Python 3.11", "the Edge_MCP_Server venv
 MCP_VENV_BIN = "/opt/dda/mcp-venv/bin/"
 VLLM_SPEC = "${VLLM_SPEC}"
 
+Variant = namedtuple(
+    "Variant",
+    "name dockerfile_rel lists_rel image_lists record_rel final before_vllm vllm_layer "
+    "vllm_script",
+)
+
+
+def _variant(name, dockerfile, final, before_vllm=None, vllm_layer=None, vllm_script=None):
+    return Variant(
+        name=name,
+        dockerfile_rel=os.path.join("src", "backend", dockerfile),
+        lists_rel=os.path.join("src", "backend", "pip_constraints", name),
+        # No Dockerfile sets a WORKDIR, so `COPY pip_constraints/<name>
+        # ./pip_constraints/<name>` puts the lists here.
+        image_lists="/pip_constraints/%s" % name,
+        # Named after the directory, as the record of the JetPack 6 lists is.
+        record_rel=os.path.join(
+            "test", "backend-test", "build_save_pkgs", "baselines",
+            "src_backend_pip_constraints_%s.sha256.txt" % name),
+        final=final,
+        before_vllm=before_vllm,
+        vllm_layer=vllm_layer,
+        vllm_script=vllm_script,
+    )
+
+
+#: The images with one interpreter, by the name of their directory of lists.
+#: The JetPack 6 image is not among them: it has two interpreters and the
+#: rules of ``required_list``.
+VARIANTS = {
+    variant.name: variant
+    for variant in (
+        _variant("jp5", "Dockerfile.jp5", LIST_PY311),
+    )
+}
+
 Instruction = namedtuple("Instruction", "lineno keyword body")
 Command = namedtuple("Command", "assignments words")
 PipStep = namedtuple(
@@ -119,8 +172,8 @@ _NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 _HEADER_NAMES = re.compile(r"#\s{2,}(%s(?:,\s*%s)*),?" % (_NAME, _NAME))
 
 
-def read_dockerfile():
-    with open(os.path.join(REPO_ROOT, DOCKERFILE_REL), encoding="utf-8") as handle:
+def read_dockerfile(rel=DOCKERFILE_REL):
+    with open(os.path.join(REPO_ROOT, rel), encoding="utf-8") as handle:
         return handle.read()
 
 
@@ -314,10 +367,10 @@ def required_list(step, first_vllm_run):
     return LIST_PY310_BEFORE_VLLM if step.run < first_vllm_run else LIST_PY310
 
 
-def violations(text, context=BACKEND):
-    """What in the Dockerfile ``text`` breaks the rules of this module's
-    docstring: one sentence each, naming the line of the instruction and the
-    command. Empty when every pip step installs under its list."""
+def _unread_or_set_for_every_step(text):
+    """The violations that no pip step is needed for: a line that this module
+    does not read as an instruction, and an ``ENV`` or ``ARG`` that sets the
+    variable."""
     found = []
     for instruction in instructions(text):
         if instruction.keyword not in KEYWORDS:
@@ -335,6 +388,14 @@ def violations(text, context=BACKEND):
                 "of each pip command instead"
                 % (instruction.lineno, instruction.keyword, instruction.body, VARIABLE)
             )
+    return found
+
+
+def violations(text, context=BACKEND):
+    """What in the Dockerfile ``text`` breaks the rules of this module's
+    docstring: one sentence each, naming the line of the instruction and the
+    command. Empty when every pip step installs under its list."""
+    found = _unread_or_set_for_every_step(text)
     steps = pip_steps(text, context)
     first_vllm_run = vllm_run(steps)
     if first_vllm_run is None:
@@ -372,9 +433,79 @@ def violations(text, context=BACKEND):
     return found
 
 
-def check_commands(text):
+def lists_of(variant):
+    """The names of the variant's lists, in the order in which its Dockerfile
+    uses them."""
+    return tuple(
+        name for name in (variant.before_vllm, variant.vllm_layer, variant.final) if name)
+
+
+def vllm_layer_run(variant, steps):
+    """The number of the ``RUN`` that runs the variant's vLLM build script, or
+    None: the variant has no such script, or no ``RUN`` runs it."""
+    runs = [
+        step.run
+        for step in steps
+        if variant.vllm_script
+        and any(os.path.basename(word) == variant.vllm_script for word in step.words)
+    ]
+    return min(runs) if runs else None
+
+
+def required_list_of(variant, step, layer_run):
+    """The list that a pip step of the variant's Dockerfile must name, and the
+    words that say where the step stands: ``(name, words)``. The name is None
+    for the venv, which keeps its own lock."""
+    if step.interpreter == MCP_VENV:
+        return None, ""
+    if variant.vllm_script is None:
+        return variant.final, ""
+    if step.run < layer_run:
+        return variant.before_vllm, " before the vLLM layer"
+    if step.run == layer_run:
+        return variant.vllm_layer, " of the vLLM layer"
+    return variant.final, " after the vLLM layer"
+
+
+def violations_of(variant, text, context=BACKEND):
+    """What in ``text``, a Dockerfile of ``variant``, breaks the rules for an
+    image with one interpreter: one sentence each, naming the line of the
+    instruction and the command. Empty when every pip step installs under
+    its list."""
+    found = _unread_or_set_for_every_step(text)
+    steps = pip_steps(text, context)
+    layer_run = vllm_layer_run(variant, steps)
+    if variant.vllm_script is not None and layer_run is None:
+        found.append(
+            "no RUN runs %s: the rule that says which list a pip command names starts from "
+            "that RUN" % variant.vllm_script
+        )
+        return found
+    for step in steps:
+        want, stage = required_list_of(variant, step, layer_run)
+        where = "line %d: `%s`" % (step.lineno, step.text)
+        if want is None:
+            if step.constraint is not None:
+                found.append(
+                    "%s is the Edge_MCP_Server venv's install, which keeps its own lock: take "
+                    "%s off the command" % (where, VARIABLE)
+                )
+        elif step.constraint is None:
+            found.append(
+                "%s installs a Python package%s and names no list: put %s=%s/%s in front of "
+                "the command" % (where, stage, VARIABLE, variant.image_lists, want)
+            )
+        elif step.constraint != "%s/%s" % (variant.image_lists, want):
+            found.append(
+                "%s names %s, but a pip command%s takes %s/%s"
+                % (where, step.constraint, stage, variant.image_lists, want)
+            )
+    return found
+
+
+def check_command_words(text):
     """The commands of the Dockerfile ``text`` that run the check script:
-    ``[(run, lineno, interpreter word, [lists it is given])]``."""
+    ``[(run, lineno, [the command's words, from the interpreter on])]``."""
     found = []
     run = 0
     for instruction in instructions(text):
@@ -384,20 +515,29 @@ def check_commands(text):
         for command in run_commands(instruction.body):
             words = command.words
             if any(os.path.basename(word) == CHECK_SCRIPT for word in words[1:]):
-                lists = [word for word in words[1:] if word.startswith(IMAGE_LISTS + "/")]
-                found.append((run, instruction.lineno, words[0], lists))
+                found.append((run, instruction.lineno, words))
     return found
 
 
-def list_lines(name):
+def check_commands(text, image_lists=IMAGE_LISTS):
+    """The commands of the Dockerfile ``text`` that run the check script:
+    ``[(run, lineno, interpreter word, [lists it is given])]``. A list is a
+    word that names a file of ``image_lists``."""
+    return [
+        (run, lineno, words[0], [word for word in words[1:] if word.startswith(image_lists + "/")])
+        for run, lineno, words in check_command_words(text)
+    ]
+
+
+def list_lines(name, lists_rel=LISTS_REL):
     """The lines of the list ``name`` that are neither blank nor comments."""
-    with open(os.path.join(REPO_ROOT, LISTS_REL, name), encoding="utf-8") as handle:
+    with open(os.path.join(REPO_ROOT, lists_rel, name), encoding="utf-8") as handle:
         return [
             line for line in handle.read().splitlines() if line.strip() and not line.startswith("#")
         ]
 
 
-def header_names(name):
+def header_names(name, lists_rel=LISTS_REL):
     """The package names that the header of the list ``name`` gives on comment
     lines of their own, indented and separated by commas (``#   one, two,``),
     in the header's order. The header is the comment lines before the first
@@ -405,7 +545,7 @@ def header_names(name):
     way the packages that it holds at another version than
     ``requirements-py310.txt``."""
     names = []
-    with open(os.path.join(REPO_ROOT, LISTS_REL, name), encoding="utf-8") as handle:
+    with open(os.path.join(REPO_ROOT, lists_rel, name), encoding="utf-8") as handle:
         for line in handle.read().splitlines():
             if not line.startswith("#"):
                 break
