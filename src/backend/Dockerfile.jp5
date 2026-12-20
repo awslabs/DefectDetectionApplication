@@ -125,12 +125,32 @@ RUN cd /tmp && \
     update-alternatives --install /usr/bin/python3 python3 /usr/local/bin/python${PYTHON_VERSION} 1 && \
     update-alternatives --set python3 /usr/local/bin/python${PYTHON_VERSION} && \
     rm -f /usr/bin/python && ln -s /usr/local/bin/python${PYTHON_VERSION} /usr/bin/python
-RUN wget -q https://bootstrap.pypa.io/get-pip.py && python3 get-pip.py && rm get-pip.py
+# ── Pinned Python packages ──────────────────────────────────────────────────
+# pip_constraints/jp5/requirements-py311.txt fixes the version of every
+# Python package that pip installs for this image's one interpreter (the
+# Python 3.11 built above), one `name==version` per line. Every pip command
+# below names the list with PIP_CONSTRAINT on the command itself. The
+# variable also reaches the pip calls inside the install scripts, so the
+# scripts carry no option. It is set per command and not with ENV or ARG:
+# either would also reach the Edge_MCP_Server venv's install below, which
+# keeps its own lock with other versions of some of the same packages, and
+# ENV would stay set in the running container.
+# After the last pip step, check_pip_constraints.py fails the build when the
+# image holds anything other than what the list names (see near the end of
+# this file).
+# test/backend-test/build_save_pkgs/test_pip_constraints_variants.py fails
+# when a pip command names no list or another one. How to change a version:
+# README.md, section 4.8.
+# The list is copied here, after the apt layers and the Python build and just
+# before the first pip step, so that a change to the list reruns the pip
+# steps and nothing above.
+COPY pip_constraints/jp5 ./pip_constraints/jp5
+RUN wget -q https://bootstrap.pypa.io/get-pip.py && PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt python3 get-pip.py && rm get-pip.py
 
 # Install pip packages (native build, no QEMU workarounds needed)
-RUN pip install --no-cache-dir pycairo==1.23.0
-RUN pip install --no-cache-dir --no-build-isolation PyGObject==3.42.2
-RUN pip install --no-cache-dir psutil==5.9.5
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir pycairo==1.23.0
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir --no-build-isolation PyGObject==3.42.2
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir psutil==5.9.5
 # Pre-install the PINNED awscrt==0.36.1 (the exact transitive dep of
 # awsiotsdk==1.31.0) from its official manylinux aarch64 wheel. The old
 # JetPack-4-era awscrt==0.14.7 source-build (with the libcrypto.a shuffle to
@@ -141,26 +161,26 @@ RUN pip install --no-cache-dir psutil==5.9.5
 # (awscrt-event-stream-crash fix). --only-binary guarantees the wheel is used
 # (no source build, no OpenSSL trap). This pre-install satisfies awsiotsdk's
 # pin, so the requirements install below does not re-resolve awscrt.
-RUN pip install --no-cache-dir --only-binary :all: awscrt==0.36.1 && \
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir --only-binary :all: awscrt==0.36.1 && \
     python3 -c "import awscrt.mqtt, awscrt.eventstream; print('awscrt wheel OK')"
-RUN pip install --no-cache-dir -r ./requirements.txt
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir -r ./requirements.txt
 # Edge_MCP_Server: the MCP SDK in its own virtualenv (wheel-only lock), so
 # the backend interpreter never imports it (mcp-servers design D20).
 COPY mcp_edge/requirements.lock.txt ./mcp_edge/requirements.lock.txt
 RUN python3 -m venv /opt/dda/mcp-venv && /opt/dda/mcp-venv/bin/pip install --no-cache-dir --only-binary :all: -r ./mcp_edge/requirements.lock.txt && /opt/dda/mcp-venv/bin/python -c "import mcp, mcp.server; print('mcp venv OK')"
-RUN pip install --no-cache-dir --upgrade requests
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir --upgrade requests
 
 # Bake the model conversion dependencies into the image at build time so the runtime
 # Triton/model setup (dda_triton.triton_setup.create_virtual_env) needs no network on
 # offline/air-gapped devices. model_conversion_requirements.txt is the single source of
 # truth for the pinned versions.
 COPY dda_triton/model_conversion_requirements.txt ./model_conversion_requirements.txt
-RUN pip install --no-cache-dir -r ./model_conversion_requirements.txt
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir -r ./model_conversion_requirements.txt
 # model_conversion_requirements.txt includes an UNPINNED setuptools, which pulls
 # setuptools>=81 and removes the bundled pkg_resources that grpc_tools.protoc imports
 # (from-source python has no system pkg_resources fallback). Re-assert the setuptools<81
 # cap immediately so the grpc_tools.protoc step below keeps working.
-RUN pip install --no-cache-dir 'setuptools<81'
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir 'setuptools<81'
 
 # ── ONNX Runtime for the pluggable ONNX inference engine ───────────────────
 # The OnnxRunner in dda_triton/resources_for_copy/inference_runtimes.py runs
@@ -184,9 +204,9 @@ ARG ONNXRUNTIME_GPU=0
 # above).
 RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp5/snapshots onnxruntime
 RUN if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
-        JETPACK_MAJOR=5 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
+        PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt JETPACK_MAJOR=5 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
     else \
-        pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
+        PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
     fi
 
 # ── vLLM hook (disabled by default) ────────────────────────────────────────
@@ -202,18 +222,18 @@ ARG VLLM_SPEC=""
 ARG VLLM_INDEX_URL=""
 RUN if [ "$VLLM_ENABLE" = "1" ] && [ -n "$VLLM_SPEC" ]; then \
         if [ -n "$VLLM_INDEX_URL" ]; then \
-            pip install --no-cache-dir --index-url ${VLLM_INDEX_URL} ${VLLM_SPEC}; \
+            PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir --index-url ${VLLM_INDEX_URL} ${VLLM_SPEC}; \
         else \
-            pip install --no-cache-dir ${VLLM_SPEC}; \
+            PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir ${VLLM_SPEC}; \
         fi; \
     else \
         echo "vLLM layer skipped (VLLM_ENABLE=${VLLM_ENABLE}, VLLM_SPEC='${VLLM_SPEC}')"; \
     fi
 
 # Build aravis from source (apt deps already installed above)
-RUN pip install --no-cache-dir meson ninja
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir meson ninja
 # Downgrade setuptools so g-ir-scanner can find distutils.msvccompiler (removed in setuptools>=71)
-RUN pip install --no-cache-dir 'setuptools<71'
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir 'setuptools<71'
 # Fix g-ir-scanner to use python3.8 (its _giscanner C extension is built for 3.8)
 RUN cp /usr/bin/g-ir-scanner /usr/bin/g-ir-scanner.bak && \
     echo '#!/usr/bin/python3.8' > /usr/bin/g-ir-scanner && \
@@ -224,7 +244,7 @@ RUN ./edge_ml1_p_camera_management/install_aravis.sh
 # Restore a modern setuptools after the aravis build, but cap below 81: setuptools
 # 81 removed bundled pkg_resources, which grpc_tools.protoc imports (from-source
 # python has no system pkg_resources fallback).
-RUN pip install --no-cache-dir 'setuptools<81'
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir 'setuptools<81'
 RUN python${PYTHON_VERSION} -m grpc_tools.protoc --proto_path=./edgeagent --python_out=. --grpc_python_out=. edgeagent/edge-agent.proto
 
 RUN find / -name "libpython${PYTHON_VERSION}.so.1.0" -print
@@ -290,22 +310,38 @@ COPY edgemlsdk ./edgemlsdk
 # installed above (see "Pinned system packages").
 RUN apt-get update && cd /tmp && apt-get download liborc-0.4-0 && \
     mv /tmp/liborc-0.4-0_*.deb /edgemlsdk/liborc-0.4-0.deb && rm -rf /var/lib/apt/lists/*
-RUN ./edge_ml1_p_camera_management/install_edgemlsdk.sh
+# install_edgemlsdk.sh calls pip (boto3, scikit-learn, dill and the panorama
+# wheel): the list reaches those calls through the variable.
+RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt ./edge_ml1_p_camera_management/install_edgemlsdk.sh
 # The step above is the last one that installs a system package (see "Pinned
 # system packages" above). The apt sources become those of the base image
 # again, so the image that ships reads the live archive as it always did.
 RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp5/snapshots restore
-# The pinned-package check: check_dpkg_packages.py compares dpkg's status
-# file with apt_snapshot/jp5/dpkg-packages.list and fails the build on any
-# difference: another version, another status, a package that the list does
-# not name, a listed package that is missing. Every check of this step runs
-# before the step fails, so one build reports every difference. The list
-# describes the image with the GPU onnxruntime and without a vLLM layer; any
-# other build skips the check and says so. The list is copied here, not with
-# the timestamps, so that a corrected list does not rerun the installs.
+# The pinned-package checks. The install_edgemlsdk.sh step is also the last
+# one that installs a Python package (see "Pinned Python packages" above),
+# so what pip has installed now is what the image ships.
+# check_pip_constraints.py compares it with
+# pip_constraints/jp5/requirements-py311.txt and fails the build on any
+# difference: another version, a package that the list does not name, a
+# listed package that is missing. check_dpkg_packages.py does the same for
+# the system packages: it compares dpkg's status file with
+# apt_snapshot/jp5/dpkg-packages.list and fails the build on another
+# version, another status, a package that the list does not name, a listed
+# package that is missing. Every check of this step runs before the step
+# fails, so one build reports every difference. Both lists describe the image
+# with the GPU onnxruntime and without a vLLM layer; any other build skips
+# the checks and says so. The dpkg list and the two scripts are copied here,
+# not with the timestamps or the Python list, so that a corrected list or
+# script does not rerun the installs.
 COPY apt_snapshot/jp5/dpkg-packages.list /apt_snapshot/jp5/dpkg-packages.list
+COPY check_pip_constraints.py ./
 COPY check_dpkg_packages.py ./
 RUN rc=0; \
+    if [ "$ONNXRUNTIME_GPU" = "1" ] && [ "$VLLM_ENABLE" != "1" ]; then \
+        python${PYTHON_VERSION} check_pip_constraints.py /pip_constraints/jp5/requirements-py311.txt || rc=1; \
+    else \
+        echo "check_pip_constraints: skipped (ONNXRUNTIME_GPU=${ONNXRUNTIME_GPU}, VLLM_ENABLE=${VLLM_ENABLE}): the list describes the image with the GPU onnxruntime and without a vLLM layer"; \
+    fi; \
     if [ "$ONNXRUNTIME_GPU" = "1" ] && [ "$VLLM_ENABLE" != "1" ]; then \
         python${PYTHON_VERSION} check_dpkg_packages.py /apt_snapshot/jp5/dpkg-packages.list || rc=1; \
     else \
