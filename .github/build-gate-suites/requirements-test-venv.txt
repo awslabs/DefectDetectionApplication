@@ -1,11 +1,12 @@
 # Python packages of the job "Run the suites that need no image"
 # (.github/workflows/build-gate-suites.yml), for the job's virtual
 # environment: the packages of requirements-test.txt and the ones below. The
-# steps "llama.cpp runtime suites", "vLLM model reload suites", "JP6 vLLM KV
-# cache OOM suites" and "dda_triton suites" run in it, because their tests
-# import the backend's FastAPI, uvicorn and httpx. The job's interpreter does
-# not get these packages, so that no other step gains one that would make its
-# skipped tests run.
+# steps "llama.cpp runtime suites", "Access log status test", "Workflow clip
+# suites", "vLLM model reload suites", "JP6 vLLM KV cache OOM suites" and
+# "dda_triton suites" run in it, because their tests import the backend's
+# FastAPI, uvicorn and httpx. The job's interpreter does not get these
+# packages, so that no other step gains one that would make its skipped
+# tests run.
 #
 # The rules of requirements-test.txt apply here too: one `name==version` line
 # for every package, dependencies included, installed as wheels with
@@ -25,14 +26,23 @@
 # SDK. With the package installed, the tests of
 # test/backend-test/vllm_model_reload import it too: they put a stand-in in
 # its place only where its import fails.
+#
+# grpcio is for the step "Access log status test": its test file raises the
+# backend's exception for an error of the model server, which carries a gRPC
+# status code.
+#
+# sqlalchemy is for the step "Workflow clip suites": two of its test files
+# set up a database with the backend's models.
 asgi-correlation-id==4.2.0
 awsiotsdk==1.31.0
 fastapi==0.109.2
+grpcio==1.71.2
 httpx==0.24.1
 jsonschema==4.17.3
 marshmallow==3.26.2
 pillow==13.0.0
 pydantic==2.6.4
+sqlalchemy==2.0.21
 structlog==22.1.0
 uvicorn==0.23.2
 
@@ -70,6 +80,9 @@ starlette==0.36.3
 # anyio.abc.BlockingPortal, and anyio 4.16.0 warns that this alias is
 # deprecated. A release without the alias fails that file's collection.
 #
+# greenlet: SQLAlchemy 2.0.21 requires it on an x86_64 machine, which the
+# runner is.
+#
 # sarge: test/backend-test/conftest.py imports it, and the step "dda_triton
 # suites" loads that conftest. The build gate installs sarge without a
 # version.
@@ -77,6 +90,7 @@ annotated-types==0.8.0
 anyio==4.16.0
 attrs==26.1.0
 click==8.5.1
+greenlet==3.5.6
 pyrsistent==0.20.0
 sarge==0.1.8
 sniffio==1.3.1

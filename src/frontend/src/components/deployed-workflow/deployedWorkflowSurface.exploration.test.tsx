@@ -88,20 +88,28 @@ jest.mock("api/LocalAuthAPI", () => ({
 }));
 
 /**
- * Render the real application (router built in App.tsx) at
- * /deployed-workflows. App.tsx creates its browser router at module scope
- * from window.location, so the URL is set BEFORE the module is first
- * required (lazy require; a single App/router instance is reused because
- * re-requiring the module graph would duplicate React and break hooks).
+ * The real application (router built in App.tsx), loaded once for this file
+ * at /deployed-workflows. App.tsx creates its browser router at module scope
+ * from window.location, so the URL is set BEFORE the module is required: a
+ * require after the pushState, and not a static import, which would be
+ * evaluated before it. A single App/router instance is reused because
+ * re-requiring the module graph would duplicate React and break hooks.
+ *
+ * The application is loaded here, while Jest loads this file, and not inside
+ * the first test that renders it. With an empty Jest cache, as a CI job has
+ * it, Jest transforms the application's modules during this load. On a busy
+ * machine that alone took longer than the 15 s that tests 1 and 4 have, and
+ * Jest stopped the test that held the load. Jest has a time limit for each
+ * test and for each hook (5 s unless one is given) and none for loading a
+ * test file, so keep the load out of both. If the application cannot be
+ * loaded at all, Jest reports that this test file failed to run, and none
+ * of its four tests runs.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let App: any;
+window.history.pushState({}, "exploration", "/deployed-workflows");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const App = require("App").default;
+
 function renderAppAtDeployedWorkflows(): void {
-  if (!App) {
-    window.history.pushState({}, "exploration", "/deployed-workflows");
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    App = require("App").default;
-  }
   render(<App />);
 }
 
