@@ -62,7 +62,10 @@ them in the image, their record, and which list a command names:
 * in an image whose vLLM layer is built by a script (``vllm_script``) a
   command names ``before_vllm`` when its ``RUN`` stands before the ``RUN``
   that runs the script, ``vllm_layer`` in that ``RUN``, and ``final`` after
-  it. ``final`` says what the finished image holds;
+  it. ``final`` says what the finished image holds. The version of a wheel
+  that such a build compiles holds the day of the build, so the lists name
+  it without its local label and the check is given ``--day-not-compared``
+  for it (``day_not_compared``);
 * the variable stands in front of the command, no ``ENV`` or ``ARG`` sets it,
   and every line is an instruction that this module reads, as above.
 
@@ -109,11 +112,16 @@ VLLM_SPEC = "${VLLM_SPEC}"
 Variant = namedtuple(
     "Variant",
     "name dockerfile_rel lists_rel image_lists record_rel final before_vllm vllm_layer "
-    "vllm_script",
+    "vllm_script day_not_compared",
 )
+#: The option of ``check_pip_constraints.py`` for a package that the image
+#: build compiles, and the letters that stand for the day in its value.
+DAY_OPTION = "--day-not-compared"
+DAY = "YYYYMMDD"
 
 
-def _variant(name, dockerfile, final, before_vllm=None, vllm_layer=None, vllm_script=None):
+def _variant(name, dockerfile, final, before_vllm=None, vllm_layer=None, vllm_script=None,
+             day_not_compared=()):
     return Variant(
         name=name,
         dockerfile_rel=os.path.join("src", "backend", dockerfile),
@@ -129,6 +137,10 @@ def _variant(name, dockerfile, final, before_vllm=None, vllm_layer=None, vllm_sc
         before_vllm=before_vllm,
         vllm_layer=vllm_layer,
         vllm_script=vllm_script,
+        # The packages that the image build compiles from a source tree it
+        # has changed: their version holds the day of the build, the lists
+        # name the part before the `+`, and the check is given the option.
+        day_not_compared=tuple(day_not_compared),
     )
 
 
@@ -139,6 +151,13 @@ VARIANTS = {
     variant.name: variant
     for variant in (
         _variant("jp5", "Dockerfile.jp5", LIST_PY311),
+        _variant(
+            "jp7", "Dockerfile.jp7", LIST_PY311,
+            before_vllm="py311-before-vllm.constraints",
+            vllm_layer="py311-vllm-layer.constraints",
+            vllm_script="install_vllm_gpu.sh",
+            day_not_compared=("vllm",),
+        ),
     )
 }
 

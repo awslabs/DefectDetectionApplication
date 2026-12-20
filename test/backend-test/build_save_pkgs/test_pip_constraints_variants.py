@@ -28,6 +28,12 @@ What is pinned:
   names it on every command. The Edge_MCP_Server venv's install is the one
   exception: it keeps its own lock and must not carry the variable. No ``ENV``
   or ``ARG`` sets the variable;
+* an image whose vLLM layer a script builds (JetPack 7) has three lists: its
+  pip commands name ``py311-before-vllm.constraints`` before the ``RUN`` that
+  runs the script, ``py311-vllm-layer.constraints`` in that ``RUN``, and
+  ``requirements-py311.txt`` after it. The first two differ from the third
+  only in the packages that their headers name, which the vLLM layer or a
+  later step replaces;
 * a changed Dockerfile is reported with the command: each pip command of the
   file with its list taken away or with another list, a pip step that is
   added, a new script with a pip call, the variable on the venv's command;
@@ -47,7 +53,13 @@ What is pinned:
 * the lists are copied before the first pip step, and after the last one the
   ``RUN`` that checks the system packages also runs
   ``check_pip_constraints.py`` with the list of the finished image, which
-  stops the image build when the image holds anything else.
+  stops the image build when the image holds anything else;
+* the check takes ``--day-not-compared`` only for a package that the image
+  build compiles, the vLLM wheel of the JetPack 7 image, whose version holds
+  the day of the build. The lists name that package with the part of its
+  version before the ``+``, which is the part of the option's value before
+  the ``+``. No other backend Dockerfile passes the option: every other
+  version of every image is compared as text.
 
 No version of any package is pinned here: a refresh changes the lists and
 their record, and nothing in this file. Text-only, no docker and no pip.
@@ -67,10 +79,13 @@ import pytest
 from _pip_constraints_support import (
     BACKEND,
     CHECK_SCRIPT,
+    DAY,
+    DAY_OPTION,
     MCP_VENV,
     VARIABLE,
     VARIANTS,
     check_command_words,
+    header_names,
     instructions,
     list_lines,
     lists_of,
@@ -83,6 +98,8 @@ from _pip_constraints_support import (
 from _save_support import REPO_ROOT
 
 NAMES = sorted(VARIANTS)
+#: The images whose vLLM layer a script builds: they have three lists.
+WITH_A_VLLM_SCRIPT = [name for name in NAMES if VARIANTS[name].vllm_script]
 ENTRY = re.compile(r"([a-z0-9]+(?:-[a-z0-9]+)*)==([A-Za-z0-9][A-Za-z0-9.!+_-]*)")
 RECORD_LINE = re.compile(r"([0-9a-f]{64})  (\S+)")
 RECORDS_REL = os.path.join("test", "backend-test", "build_save_pkgs", "baselines")
@@ -101,6 +118,17 @@ STEPS = {
         ("pip install --no-cache-dir -r ./model_conversion_requirements.txt", "final"),
         ("/install_onnxruntime_gpu.sh", "final"),
         ("pip install --no-cache-dir ${VLLM_SPEC}", "final"),
+        ("/install_edgemlsdk.sh", "final"),
+    ),
+    "jp7": (
+        ("python3 get-pip.py --ignore-installed", "before_vllm"),
+        ("pip install --no-cache-dir -r ./requirements.txt", "before_vllm"),
+        ("pip install --no-cache-dir -r ./model_conversion_requirements.txt", "before_vllm"),
+        ("/install_onnxruntime_gpu.sh", "before_vllm"),
+        ("${TORCH_SPEC} ${TORCHVISION_SPEC} ${TORCHAUDIO_SPEC} ${TRITON_SPEC}", "before_vllm"),
+        ("/install_vllm_gpu.sh", "vllm_layer"),
+        ("pip install --no-cache-dir meson ninja", "final"),
+        ("pip install --no-cache-dir py-spy", "final"),
         ("/install_edgemlsdk.sh", "final"),
     ),
 }
@@ -512,15 +540,15 @@ class TestTheBuildChecksTheImage:
             "one command runs %s, with the list of the finished image: %s" % (CHECK_SCRIPT, checks))
         check_run, check_line, words = checks[0]
         assert words[0] in ("python${PYTHON_VERSION}", "python3.11"), words
-        assert words[1:] == [CHECK_SCRIPT, final], (
-            "the check compares what pip installed for the image's interpreter with %s, and "
-            "takes no option: %s" % (final, words))
+        assert words[1:3] == [CHECK_SCRIPT, final], (
+            "the check compares what pip installed for the image's interpreter with %s: %s"
+            % (final, words))
         last = max(step.run for step in pip_steps(text))
         assert last < check_run, (
             "the check on line %d must stand after the last pip step: what a later step "
             "installs would not be compared" % check_line)
         body = [i for i in instructions(text) if i.lineno == check_line][0].body
-        command = "%s %s || rc=1;" % (CHECK_SCRIPT, final)
+        command = "%s || rc=1;" % " ".join(words[1:])
         assert body.startswith("rc=0;") and body.endswith("exit $rc") and command in body, (
             "the check RUN sets rc=0, lets each check set rc=1, and exits with rc at its end, "
             "so that one build reports every difference: %s" % body)
@@ -536,3 +564,130 @@ class TestTheBuildChecksTheImage:
         ]
         assert len(script_copies) == 1 and script_copies[0] < check_line, script_copies
         assert os.path.isfile(os.path.join(BACKEND, CHECK_SCRIPT))
+
+    def test_the_check_leaves_out_the_day_of_a_build_only_for_a_package_that_the_build_compiles(
+            self, variant):
+        """Every version is compared as text, but for a package whose version
+        holds the day of the image build. For that package the lists name the
+        part of the version before the ``+``, which pip compares, and the
+        check is told the whole version with the day marked."""
+        _, _, words = check_command_words(read(variant))[0]
+        options = words[3:]
+        compiled = VARIANTS[variant].day_not_compared
+        assert options[0::2] == [DAY_OPTION] * len(compiled) and len(options) == 2 * len(compiled), (
+            "%s: the check takes %s once for each of %s and no other option: %s" % (
+                VARIANTS[variant].dockerfile_rel, DAY_OPTION, list(compiled) or "no package", options))
+        for name, value in zip(compiled, options[1::2]):
+            given, _, version = value.partition("=")
+            before_plus, _, label = version.partition("+")
+            assert given == name and label.split(".").count("d" + DAY) == 1 and DAY not in before_plus, (
+                "the value is %s=<its whole version>, with d%s as one part of the label after "
+                "the `+`: %s" % (name, DAY, value))
+            holding = 0
+            for list_name in lists_of(VARIANTS[variant]):
+                listed = dict(
+                    line.partition("==")[::2]
+                    for line in list_lines(list_name, VARIANTS[variant].lists_rel))
+                if name in listed:
+                    holding += 1
+                    assert listed[name] == before_plus, (
+                        "%s names %s==%s. pip refuses a wheel whose local label differs from a "
+                        "listed one, and the label of this package holds the day of the build: "
+                        "the list names the part before the `+`, %s, and the check's option "
+                        "holds the rest" % (list_name, name, listed[name], before_plus))
+            assert holding >= 1 and name in dict(
+                line.partition("==")[::2]
+                for line in list_lines(VARIANTS[variant].final, VARIANTS[variant].lists_rel))
+
+
+@pytest.mark.parametrize("variant", WITH_A_VLLM_SCRIPT)
+class TestAnImageWhoseVllmLayerAScriptBuilds:
+    def test_without_the_run_of_the_script_the_rule_has_no_anchor(self, variant):
+        script = VARIANTS[variant].vllm_script
+        text = changed(
+            variant,
+            "VLLM_VERSION=${VLLM_VERSION} ./edge_ml1_p_camera_management/%s" % script,
+            "echo no build")
+        one_violation(variant, text, "no RUN runs %s" % script)
+
+    def test_the_steps_before_the_vllm_layer_install_nothing_that_the_image_does_not_list(
+            self, variant):
+        rel = VARIANTS[variant].lists_rel
+        final = {line.partition("==")[0] for line in list_lines(VARIANTS[variant].final, rel)}
+        before = {
+            line.partition("==")[0] for line in list_lines(VARIANTS[variant].before_vllm, rel)}
+        assert before <= final, (
+            "%s names %s, which %s does not: a package that a step before the vLLM layer "
+            "installs is in the finished image, so the check at the end of the build would "
+            "report it" % (
+                VARIANTS[variant].before_vllm, sorted(before - final), VARIANTS[variant].final))
+
+    @pytest.mark.parametrize("which", ["before_vllm", "vllm_layer"])
+    def test_a_list_differs_from_the_finished_image_only_in_the_packages_that_its_header_names(
+            self, variant, which):
+        """A package that an earlier step installs stays in the image at that
+        version, unless the vLLM layer or a later step replaces it. The
+        header of a list names the packages that are replaced after its
+        steps. Every other package has one version in both lists, and each
+        named one has two."""
+        rel = VARIANTS[variant].lists_rel
+        name = getattr(VARIANTS[variant], which)
+        final_name = VARIANTS[variant].final
+        mine = dict(line.partition("==")[::2] for line in list_lines(name, rel))
+        final = dict(line.partition("==")[::2] for line in list_lines(final_name, rel))
+        named = header_names(name, rel)
+        assert named and len(named) == len(set(named)) and set(named) <= set(mine), (
+            "the header of %s names, on indented comment lines, the packages that it holds at "
+            "another version than %s. Read there: %s. Each has to be a package of the list, "
+            "named once" % (name, final_name, named))
+        unnamed = [
+            "%s (%s and %s)" % (package, version, final[package])
+            for package, version in sorted(mine.items())
+            if package in final and final[package] != version and package not in named
+        ]
+        assert not unnamed, (
+            "%s and %s hold a package at two versions: %s. The steps of the first install "
+            "that version, and the check at the end of the build compares the image with the "
+            "second. Change the line in both lists (README.md, section 4.8). Only a package "
+            "that the vLLM layer or a later step replaces has two versions, and the header of "
+            "%s names it" % (name, final_name, ", ".join(unnamed), name))
+        equal = sorted(package for package in named if final.get(package) == mine[package])
+        assert not equal, (
+            "the header of %s names %s among the packages that it holds at another version "
+            "than %s, but both lists hold the same version. Take the name out of the header"
+            % (name, ", ".join(equal), final_name))
+
+    def test_the_list_of_the_vllm_layer_names_the_packages_of_the_finished_image(self, variant):
+        """The vLLM layer's list is the list of the finished image with the
+        lines that its header names changed: the layer installs the wheel
+        with everything that the wheel needs."""
+        rel = VARIANTS[variant].lists_rel
+        layer = [line.partition("==")[0] for line in list_lines(VARIANTS[variant].vllm_layer, rel)]
+        final = [line.partition("==")[0] for line in list_lines(VARIANTS[variant].final, rel)]
+        assert layer == final, sorted(set(layer) ^ set(final))
+
+
+class TestTheOptionOfTheCheck:
+    def test_the_jetpack_6_check_compares_every_version_as_text(self):
+        """Dockerfile.jp6 installs a wheel of vLLM that an index serves, with
+        a version that no build changes. Its two checks take no option."""
+        checks = check_command_words(read_dockerfile())
+        assert len(checks) == 2, checks
+        for _, _, words in checks:
+            assert len(words) == 3 and DAY_OPTION not in words, words
+
+    def test_no_other_backend_dockerfile_passes_the_option(self):
+        expected = {
+            os.path.basename(variant.dockerfile_rel): len(variant.day_not_compared)
+            for variant in VARIANTS.values()
+        }
+        found = {}
+        for name in sorted(os.listdir(BACKEND)):
+            if not name.startswith("Dockerfile"):
+                continue
+            with open(os.path.join(BACKEND, name), encoding="utf-8") as handle:
+                lines = [line for line in handle.read().split("\n") if not line.lstrip().startswith("#")]
+            found[name] = sum(line.count(DAY_OPTION) for line in lines)
+        assert len(found) >= 5 and found == {name: expected.get(name, 0) for name in found}, (
+            "%s stands in a Dockerfile only for the packages that its image build compiles "
+            "(a Variant's day_not_compared): %s" % (DAY_OPTION, found))
