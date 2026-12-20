@@ -1591,7 +1591,8 @@ or is updated to one.
     A `curl` that does not trust that certificate stops before it sends the
     request, and `-s` hides its error. With `-k` it does not check the
     certificate, and the token goes to whichever host answers at that
-    address. The model name is the ID that page shows:
+    address. The model name is the ID that the **Deployed models** page
+    shows:
 
     ```bash
     curl -s http://<device>:5000/feature-configurations/models/<model-name>/start
@@ -2027,7 +2028,7 @@ affected.
   token. [LLMs and LocalServer restarts](#llms-and-localserver-restarts)
   describes the three and shows the call. On a device with local login, the
   Edge MCP server's `edge_model_start` makes that call with the caller's
-  credential, while the server's mutating tools are on
+  credential, for a caller who may use the server's mutating tools
   ([Role gating](docs/edge-mcp-server.md#role-gating)).
 - **A new version of a model component** replaces the model's files and not
   the loaded model: a model that was READY keeps reading READY from its
@@ -2087,7 +2088,7 @@ gst-launch-1.0 filesrc blocksize=-1 location="/aws_dda/bd-classification/test-an
 **Debugging pipeline crashes (SIGSEGV)** — work from the simplest case up:
 
 ```bash
-# 1. Verify the model loads in Triton first (see Model Loading above).
+# 1. Verify the model loads in Triton first (see "Model Loading (Triton Server)" above).
 cd /opt/tritonserver/bin
 ./tritonserver --model-repository /aws_dda/dda_triton/triton_model_repo/
 
