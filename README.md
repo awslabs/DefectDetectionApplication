@@ -1585,7 +1585,13 @@ or is updated to one.
     `http://localhost:5000`, keeps the token off the network. On a device
     with token authentication the device API listens on port 5443 with TLS
     and not on port 5000, so the call goes to `https://<device>:5443` and
-    needs the token there. The model name is the ID that page shows:
+    needs the token there. That listener serves the device's own
+    certificate, which no public authority issued
+    ([Connect to the device](docs/edge-mcp-server.md#connect-to-the-device)).
+    A `curl` that does not trust that certificate stops before it sends the
+    request, and `-s` hides its error. With `-k` it does not check the
+    certificate, and the token goes to whichever host answers at that
+    address. The model name is the ID that page shows:
 
     ```bash
     curl -s http://<device>:5000/feature-configurations/models/<model-name>/start
@@ -1601,6 +1607,9 @@ or is updated to one.
     continuous workflow was paused. The vision models were READY again after
     the next LocalServer restart, which restarts every model component. Both
     times that restart was a deployment that changed LocalServer's version.
+    That device had neither local login nor token authentication. With
+    either, a LocalServer restart does not load the vision models
+    ([Model Loading with Local Login or Token Authentication](#model-loading-with-local-login-or-token-authentication)).
   - A run's load request was seen on a JetPack 7 device, and the start route
     on a JetPack 6 device with no LLM deployed.
   - A continuous workflow's own request was seen after a backend restart on
@@ -1618,8 +1627,11 @@ or is updated to one.
     while the LLM is `FAILED`.
 
   On a build without the wait, a LocalServer restart ends with the LLM
-  `FAILED` again, so do not use one there to reload the vision models. The
-  code paths and each observation are in
+  `FAILED` again, so do not use one there to reload the vision models. On a
+  device with local login or token authentication, a LocalServer restart
+  does not reload them on any build
+  ([Model Loading with Local Login or Token Authentication](#model-loading-with-local-login-or-token-authentication)).
+  The code paths and each observation are in
   [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
 
 ## Remote Device Access (SSH)
@@ -1993,6 +2005,45 @@ If a model shows `UNAVAILABLE` instead of `READY`, fix the underlying model
 error (often a Python syntax error in the model's `model.py`) before deploying
 or running the pipeline — a model that fails to load in Triton will crash the
 GStreamer inference pipeline (commonly with a `SIGSEGV`).
+
+### Model Loading with Local Login or Token Authentication
+
+**Known limitation, not fixed.** On a device with local login or token
+authentication, a vision model is not loaded when its model component starts.
+After a LocalServer restart or update, a reboot of the device, or the model's
+first deployment, the model reads `UNKNOWN`, which means not loaded, in
+`GET /feature-configurations` and on the device's **Deployed models** page
+until its load is requested. The component's Startup still exits 0, so neither
+the component nor the deployment reports a failure. The load of an LLM is not
+affected.
+
+- **Cause.** A vision model component's Startup asks the device API to load
+  the model. It sends that request to `http://localhost:5000` without a
+  credential. With local login and no token authentication the API answers it
+  401. With token authentication the API listens on port 5443 with TLS and not
+  on port 5000, so the Startup finds no listener and sends no request.
+- **What loads the model.** A workflow run that uses it, a continuous workflow
+  that is running, or a call to the device API's start route with a bearer
+  token. [LLMs and LocalServer restarts](#llms-and-localserver-restarts)
+  describes the three and shows the call. On a device with local login, the
+  Edge MCP server's `edge_model_start` makes that call with the caller's
+  credential, while the server's mutating tools are on
+  ([Role gating](docs/edge-mcp-server.md#role-gating)).
+- **A new version of a model component** replaces the model's files and not
+  the loaded model: a model that was READY keeps reading READY from its
+  earlier load. To load the new version, stop the model with
+  `GET /feature-configurations/models/<model-name>/stop` and start it again
+  with the start route, each with a credential. That the start then loads the
+  new version follows from the code and was not run.
+
+On record on devices is the outcome with local login: on a JetPack 5 device
+and a JetPack 6 device, the models read `UNKNOWN` after a LocalServer restart
+and were READY again after `edge_model_start`. Not on record on a device: the
+401 itself, a device with token authentication, and with either setting a
+LocalServer update, a reboot, a first deployment, a workflow's load request,
+a new version of a model component and the load of an LLM. The code paths and
+the record are in
+[docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
 
 ### GStreamer / Triton Inference Pipeline
 
