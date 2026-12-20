@@ -706,33 +706,46 @@ docker run --rm --entrypoint cat <image> /opt/dda/llama.cpp/BUILD_INFO
 
 To change the engine version, change that one manifest row, then run the on-hardware validation on a build of it before you roll it out. Portal builds always include the engine. For a manual image build without it, pass `--build-arg LLAMACPP_ENABLE=0`.
 
-#### 4.8 Pinned Python packages in the JetPack 6 image
+#### 4.8 Pinned Python packages in the LocalServer images
 
-The JP6 image (`aws.edgeml.dda.LocalServer.arm64JP6`) is built with a fixed version of every Python package that pip installs, for both of its interpreters: Python 3.10, which runs the backend, and Python 3.11, which runs the Triton Python-backend stub. `requirements.txt` and the Dockerfile say which packages are wanted. Three lists in `src/backend/pip_constraints/jp6/` say at which version each of them, and each of their dependencies, is installed, with one `name==version` line per package. Without the lists a build installs the newest release of every package that no file names with a version, so two builds of one commit can hold different packages. The other LocalServer images have no lists yet.
+Each LocalServer backend image that the Build Fleet builds is built with a fixed version of every Python package that pip installs, for each of its interpreters. `requirements.txt` and the Dockerfiles say which packages are wanted. Lists in `src/backend/pip_constraints/<image>/` say at which version each of them, and each of their dependencies, is installed, with one `name==version` line per package. Without the lists a build installs the newest release of every package that no file names with a version, so two builds of one commit can hold different packages. Section 4.9 does the same for the system packages.
 
-| List | Interpreter | What it holds | Used by |
-|------|-------------|---------------|---------|
-| `requirements-py310.txt` | Python 3.10 | what the finished image holds | every Python 3.10 pip step from the vLLM layer on, and the check |
-| `requirements-py311.txt` | Python 3.11 | what the finished image holds | every Python 3.11 pip step, and the check |
-| `py310-before-vllm.constraints` | Python 3.10 | what the pip steps before the vLLM layer install | those steps |
+| Image | Dockerfile in `src/backend/` | List in `src/backend/pip_constraints/` | What it holds | Used by |
+|-------|------------------------------|----------------------------------------|---------------|---------|
+| JP5 | `Dockerfile.jp5` | `jp5/requirements-py311.txt` | what the finished image holds | every pip step, and the check |
+| JP6 | `Dockerfile.jp6` | `jp6/requirements-py310.txt` | what the finished image holds for Python 3.10, which runs the backend | every Python 3.10 pip step from the vLLM layer on, and the check |
+| | | `jp6/requirements-py311.txt` | what the finished image holds for Python 3.11, which runs the Triton Python-backend stub | every Python 3.11 pip step, and the check |
+| | | `jp6/py310-before-vllm.constraints` | what the Python 3.10 pip steps before the vLLM layer install | those steps |
+| JP7 | `Dockerfile.jp7` | `jp7/requirements-py311.txt` | what the finished image holds | every pip step after the vLLM layer, and the check |
+| | | `jp7/py311-before-vllm.constraints` | what the pip steps before the vLLM layer install | those steps, the torch layer among them |
+| | | `jp7/py311-vllm-layer.constraints` | what the image holds at the end of the vLLM layer | the vLLM layer |
+| AMD64 | `Dockerfile` | `amd64/requirements-py311.txt` | what the finished image holds | every pip step, and the check |
+| AMD64_NVIDIA | `Dockerfile.x86_64_nvidia` | `amd64nvidia/requirements-py311.txt` | what the finished image holds | every pip step, and the check |
 
-The third list exists because one constraints file cannot hold two versions of a package. `requirements.txt`, which every image shares, pins `fastapi`, `httpx`, `jsonschema`, `numpy` and `pydantic` at versions that the JP6 image's vLLM layer then replaces, together with four of their dependencies (`starlette`, `h11`, `httpcore`, `pydantic-core`), and a later step replaces `setuptools`. `py310-before-vllm.constraints` holds these ten at the version that the steps before the vLLM layer install, and every other package of those steps at the version of `requirements-py310.txt`.
+Every image but JP6 has one interpreter, Python 3.11. The head of each list says which published version of the image its versions were taken from, and names each line that is not that image's: in the JP5 list that is `pillow`, which `requirements.txt` names at a newer version than that image holds. The generic ARM64 component, which `src/backend/Dockerfile` also builds, has no list (see "A build that the lists do not describe" below).
 
-**How pip gets a list.** Each pip command of `src/backend/Dockerfile.jp6` names its list with the environment variable `PIP_CONSTRAINT` in front of the command:
+**Why JP6 and JP7 have more than one list.** One constraints file cannot hold two versions of a package, and in these two images a later step replaces packages that an earlier step installed.
+
+- JP6: `requirements.txt`, which every image shares, pins `fastapi`, `httpx`, `jsonschema`, `numpy` and `pydantic` at versions that the JP6 image's vLLM layer then replaces, together with four of their dependencies (`starlette`, `h11`, `httpcore`, `pydantic-core`), and a later step replaces `setuptools`. `py310-before-vllm.constraints` holds these ten at the version that the steps before the vLLM layer install, and every other package of those steps at the version of `requirements-py310.txt`.
+- JP7: the vLLM layer replaces the same nine packages and `protobuf`, which `model_conversion_requirements.txt` pins, and a later step replaces `setuptools`. `py311-before-vllm.constraints` holds these eleven at the version that the steps before the vLLM layer install, and every other package of those steps at the version of `requirements-py311.txt`. The vLLM layer first installs the build requirements of vLLM, which ask for a newer `setuptools` than the finished image holds, and then the wheel that it has built, with everything the wheel needs. `py311-vllm-layer.constraints` is therefore `requirements-py311.txt` with one line changed: `setuptools`, at the version of `py311-before-vllm.constraints`.
+
+**How pip gets a list.** Each pip command of a backend Dockerfile names its list with the environment variable `PIP_CONSTRAINT` in front of the command:
 
 ```dockerfile
 RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip install --no-cache-dir -r ./requirements.txt
 ```
 
-A constraints file installs nothing. It limits the version of whatever a step installs, and pip stops with a conflict when a requirement contradicts it. The variable also reaches `get-pip.py` and the pip calls inside `install_onnxruntime_gpu.sh` and `install_edgemlsdk.sh`, so pip itself, `setuptools`, `wheel` and `packaging` are pinned too, and the scripts carry no option. The MCP server's virtualenv (`/opt/dda/mcp-venv`) installs from its own lock, `src/backend/mcp_edge/requirements.lock.txt`, which holds other versions of some of the same packages. Its pip command therefore names no list, and the variable is set on each command and not with `ENV`. `test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py` fails when a pip command of the Dockerfile names no list or the wrong one.
+A constraints file installs nothing. It limits the version of whatever a step installs, and pip stops with a conflict when a requirement contradicts it. The variable also reaches the pip calls inside the install scripts (`install_onnxruntime_gpu.sh`, `install_vllm_gpu.sh`, `prereqs_install.sh` and `install_edgemlsdk.sh`), so the scripts carry no option. In the JetPack images it reaches `get-pip.py` as well, so pip itself, `setuptools`, `wheel` and `packaging` are pinned too. The two x86 Dockerfiles run no `get-pip.py`: those images keep the pip and the `setuptools` that the Python built from source brings, and both are lines of their lists although no pip step installs them. The JP5 image keeps that `setuptools` as well.
 
-**The check.** After the last pip step the image build runs `src/backend/check_pip_constraints.py` once for each interpreter. It compares the packages in the directory into which pip installs (`/usr/local/lib/python3.10/dist-packages`, `/usr/local/lib/python3.11/dist-packages`) with `requirements-py310.txt` and `requirements-py311.txt`. When they agree it prints one line for each interpreter:
+The MCP server's virtualenv (`/opt/dda/mcp-venv`) installs from its own lock, `src/backend/mcp_edge/requirements.lock.txt`, which holds other versions of some of the same packages. Its pip command therefore names no list, and the variable is set on each command and not with `ENV`. Two tests fail when a pip command of a Dockerfile names no list or the wrong one: `test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py` for JP6 and `test_pip_constraints_variants.py`, beside it, for the other four images.
+
+**The check.** After the last pip step the image build runs `src/backend/check_pip_constraints.py` once for each interpreter of the image. It compares the packages in the directory into which pip installs with the list of the finished image. That directory is `/usr/local/lib/python3.10/dist-packages` and `/usr/local/lib/python3.11/dist-packages` in the JP6 image, `/usr/local/lib/python3.11/dist-packages` in the JP7 image, and `/usr/local/lib/python3.11/site-packages` in the other three. When they agree the check prints one line for each interpreter:
 
 ```
 check_pip_constraints: OK: Python 3.10, /usr/local/lib/python3.10/dist-packages: 180 packages, as listed in /pip_constraints/jp6/requirements-py310.txt
 ```
 
-When they differ the image build stops, so nothing is published, and the check prints one line for each difference:
+When they differ the image build stops, so nothing is published, and the check prints one line for each difference, and then a few lines that say what to do:
 
 ```
 check_pip_constraints: FAILED: Python 3.10, /usr/local/lib/python3.10/dist-packages differs from /pip_constraints/jp6/requirements-py310.txt
@@ -742,53 +755,219 @@ check_pip_constraints:   installed but not listed: example-package==0.1.0
 check_pip_constraints:   listed but not installed: panorama==1.0
 ```
 
-- `other version`: the step that installs the package ran under a line with another version. For Python 3.10 that is a line of `py310-before-vllm.constraints` that was not changed together with its line in `requirements-py310.txt`.
+- `other version`: the step that installs the package ran under a line with another version. In the JP6 and JP7 images that can be a line of a list for the steps before or in the vLLM layer that was not changed together with its line in the list of the finished image.
 - `installed but not listed`: a step installed a package that the list does not name, at its newest version. It is usually a new dependency of a package whose version was changed. Add the printed `name==version` to the list.
 - `listed but not installed`: no step installs the package any more, or its install failed. Delete the line, or look for the failure further up in the build log.
 
-**To change one version**, change the line in every list that holds the package: `requirements-py310.txt` and, when the steps before the vLLM layer install it, `py310-before-vllm.constraints`; `requirements-py311.txt` for the Python 3.11 interpreter. Leave the ten lines named above as they are: `requirements.txt` decides them. A version that `requirements.txt`, `model_conversion_requirements.txt` or a pip command of the Dockerfile names exactly has to change there as well. When the new version contradicts a requirement or another line, the pip step stops and names the packages. The check at the end of the build confirms that the image holds what the lists say. Write the record of the lists anew in the same commit (see "The record of the lists" below). An edit of `Dockerfile.jp6` needs its two baselines as well (see `.kiro/steering/builds.md`).
+The same build step runs the check of the system packages (section 4.9). Every check of the step runs before the step fails, so one build reports every difference of both kinds.
 
-**To take the newest versions of everything**, make two builds, because only pip can say what the requirements resolve to on a given day:
+**The version of vLLM in the JP7 image.** The JP7 build compiles vLLM from a source tree that it changes, so the version of the wheel ends in a local label that names the commit of the source, the day of the build and the CUDA build, for example `0.11.3.dev0+g275de3417.d20261213.cu130`. No list can name the day of a later build, and pip refuses a wheel whose label differs from a listed one. So the three JP7 lists name `vllm==0.11.3.dev0`, the part before the `+`, which is all that pip compares for a listed version without a label. What holds the rest:
 
-1. On a branch, delete every `name==version` line from the three lists, so that each holds only its comments, and build JP6. The pip steps install the newest versions that the requirements allow. The check stops the build, and its lines `installed but not listed:` name every installed package of both interpreters as `name==version`, sorted. If an earlier step of that build fails, the newest versions do not fit together, and that has to be solved first, as in any build without lists.
-2. Those lines are the new `requirements-py310.txt` and `requirements-py311.txt`. In `py310-before-vllm.constraints` keep the names, take each version from the new `requirements-py310.txt`, and leave the ten lines named above. Write the record of the lists anew.
-3. Build again with the new lists. The check passes when the image holds what they say. If it reports a package at another version although its line is right, a step before the vLLM layer installs that package, and `py310-before-vllm.constraints` lacks its line.
+- The commit and the CUDA build: `Dockerfile.jp7` gives the check the option `--day-not-compared vllm=0.11.3.dev0+g275de3417.dYYYYMMDD.cu130`. For that one package the check compares the whole installed version with this value and takes any eight digits for `YYYYMMDD`. No other Dockerfile passes the option, and without it the check compares every version as text.
+- The tag of the source and the `torch` that the wheel is compiled against: `ARG VLLM_VERSION` and `ARG TORCH_SPEC` of `Dockerfile.jp7`.
+- The day of the build: nothing. It is the day on which the image is built.
 
-Verify the second build on a JP6 device before you roll it out, as for any change to what runs on a device.
+Whether it passes or fails, the check prints what the image holds of that package:
 
-**The record of the lists.** `test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_jp6.sha256.txt` holds the sha256 of each of the three lists, one line for each, as `sha256sum` prints it. A change of a list is complete only with its record. After you change a list, write the record anew from the repository root and run the suite, which needs pytest and Hypothesis and no image:
+```
+check_pip_constraints: day of the build not compared: vllm 0.11.3.dev0+g275de3417.d20261213.cu130 (asked for 0.11.3.dev0+g275de3417.dYYYYMMDD.cu130, listed 0.11.3.dev0)
+```
+
+When the source of vLLM or `TORCH_SPEC` changes, the version of the wheel can change with it, and no file can name it before a build has compiled the wheel. On a branch that serves this one build, delete the line of `vllm` from the three lists and take the option off the check's command. The check of that build fails and names the wheel as `installed but not listed: vllm==<the whole version>`. The part before the `+` is the new line of the three lists, and the whole version with `YYYYMMDD` in the place of the day is the new value of the option. Change both together, with the record of the lists and the two baselines of `Dockerfile.jp7`. Another vLLM usually needs other versions of its dependencies as well: see "To take the newest versions of everything" below.
+
+**To change one version**, change the line in every list of the image that holds the package: in the JP6 image `requirements-py310.txt` and, when the steps before the vLLM layer install it, `py310-before-vllm.constraints`, and `requirements-py311.txt` for the Python 3.11 interpreter; in the JP7 image each of the three lists that holds it. In a list for the steps before or in the vLLM layer, leave the lines that its head names: they say what those steps install, not what the finished image holds. A version that `requirements.txt`, `model_conversion_requirements.txt` or a pip command of a Dockerfile names exactly has to change there as well. When the new version contradicts a requirement or another line, the pip step stops and names the packages. The check at the end of the build confirms that the image holds what the lists say. Write the record of the lists anew in the same commit (see "The record of the lists" below). An edit of a Dockerfile needs its baselines as well (see `.kiro/steering/builds.md`). Each image has lists of its own: a change in one image's lists changes nothing in another image.
+
+**To take the newest versions of everything**, make two builds of the image, because only pip can say what the requirements resolve to on a given day:
+
+1. On a branch that serves this one build, delete every `name==version` line from the lists of the image, so that each holds only its comments, and build the image. In the JP7 lists keep the line of `vllm`: the check's option needs it. The pip steps install the newest versions that the requirements allow. The check stops the build, and its lines `installed but not listed:` name every installed package of each interpreter as `name==version`, sorted. If an earlier step of that build fails, the newest versions do not fit together, and that has to be solved first, as in any build without lists.
+2. Those lines are the new list of the finished image, for JP7 together with the line of `vllm`. In a list for the steps before the vLLM layer keep the names, take each version from the new list of the finished image, and leave the lines that its head names. The new `py311-vllm-layer.constraints` is the new `requirements-py311.txt` with the line of `setuptools` at the version of `py311-before-vllm.constraints`. Say in the head of each list which build its versions are from, and write the record of the lists anew.
+3. Build again with the new lists. The check passes when the image holds what they say. If it reports a package at another version although its line is right, a step before the vLLM layer installs that package, and the list for those steps lacks its line.
+
+Verify the second build on a device of that image before you roll it out, as for any change to what runs on a device. The refresh of section 4.9 takes the system packages anew in the same two builds.
+
+**The record of the lists.** Each directory of lists has a record in `test/backend-test/build_save_pkgs/baselines/`, `src_backend_pip_constraints_<image>.sha256.txt` (`jp5`, `jp6`, `jp7`, `amd64`, `amd64nvidia`). It holds the sha256 of each list of the directory, one line for each, as `sha256sum` prints it. A change of a list is complete only with its record. After you change a list, write the record anew from the repository root and run the suite, which needs pytest and Hypothesis and no image. For JP6:
 
 ```bash
 sha256sum src/backend/pip_constraints/jp6/* > test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_jp6.sha256.txt
 python3 -m pytest test/backend-test/build_save_pkgs -p no:cacheprovider --noconftest -q
 ```
 
-Commit the record with the lists, and say in the commit which version changed and why. Two tests of that suite, in `test_pip_constraints_jp6.py`, hold the lists together:
+Commit the record with the lists, and say in the commit which version changed and why. Tests of that suite, in `test_pip_constraints_jp6.py` and `test_pip_constraints_variants.py`, hold the lists together:
 
 - One fails when a list differs from its line of the record, when a list has no line there, and when the record is missing. The suite never writes the record. So a pull request that changes a list and leaves the record as it is does not pass.
-- The other fails when `py310-before-vllm.constraints` and `requirements-py310.txt` hold a package at two versions, unless it is one of the ten named above, and when one of the ten has the same version in both. It reads the ten from the header of `py310-before-vllm.constraints`.
+- Others fail when a list for the steps before or in the vLLM layer and the list of the finished image hold a package at two versions, unless the head of the first list names the package, and when a package that the head names has the same version in both.
 
 The suite runs in the check "Run the suites that need no image", which every pull request into `main` has to pass. No build runs it, so a record that does not fit fails that check and not a build.
 
 **What the lists do not hold:**
 
 - The MCP server's virtualenv, which has its own lock.
-- The Python packages that Ubuntu provides in `/usr/lib/python3/dist-packages`. pip finds four of them present (`six`, `distro`, `mako`, `markupsafe`) and does not install them.
-- The build tools that pip fetches to build `pycairo`, `psutil` and `Jetson.GPIO` from source. pip installs them into a temporary environment that a constraints file does not reach, and they are not in the image.
-- The content of a file: a wheel that an index replaces under the same version passes. The GPU `onnxruntime` wheel has a sha256 of its own (see 4.6).
-- System packages and base images.
+- The Python packages that Ubuntu provides in `/usr/lib/python3/dist-packages`. In the JP6 image pip finds four of them present (`six`, `distro`, `mako`, `markupsafe`) and does not install them. Section 4.9 holds them as system packages.
+- The build tools that pip fetches to build a package from source, in the JetPack images. The pip that `get-pip.py` installs there puts them into a temporary environment that a constraints file does not reach, and they are not in the image. The two x86 images are different: the pip that they keep hands `PIP_CONSTRAINT` on to that environment, so a build tool that the list names (`setuptools`, `wheel`, `packaging`) is fetched at the listed version when pip builds `pycairo`, `PyGObject` and `Jetson.GPIO` from source. A changed line of one of these three tools in an x86 list changes the tools that build these packages.
+- The content of a file: a wheel that an index replaces under the same version passes. The GPU `onnxruntime` wheel of the Jetson images has a sha256 of its own (see 4.6).
+- System packages and base images: see 4.9.
 
-The lists describe the image as the Build Fleet builds it, with the vLLM layer and the GPU ONNX Runtime. A manual build with `VLLM_ENABLE=0`, an empty `VLLM_SPEC` or `ONNXRUNTIME_GPU=0` installs under the same lists, and the check of the interpreter that the switch changes is skipped with a line that says so. A build argument that asks for another version than a list holds, `VLLM_SPEC` for example, stops at pip with a conflict.
+**A build that the lists do not describe.** The lists describe each image as the Build Fleet builds it. A manual build with a switch that changes the set of packages installs under the same lists, and its check is skipped with a line that says so, for example:
 
-**Dependabot.** `requirements-py310.txt` and `requirements-py311.txt` are named so that GitHub's dependency graph lists them. A Dependabot alert can therefore name any of their lines, also a package that no other file of the repository names. `py310-before-vllm.constraints` has a name that the dependency graph does not read, on purpose. Every package it names is in `requirements-py310.txt` as well, and the ten versions that only it holds are not in the finished image, so its alerts would be doubles or would name versions that the JP6 image does not ship.
+```
+check_pip_constraints: skipped (ONNXRUNTIME_GPU=0): the list describes the image with the GPU onnxruntime
+```
 
-A Dependabot pull request against a list is a notice, not a change to merge. It changes the package's line in the lists that Dependabot reads and nothing else: not `py310-before-vllm.constraints`, not the record, and not the requirement or the pip command that may hold the version. No build has shown that the image can be built with it. Its check "Run the suites that need no image" therefore fails at the record, and the pull request cannot be merged. That matters here, because pull requests of Dependabot are merged in this repository without a person: a GitHub App, `avm-dependabot-auto-merge`, approves some of them and merges those about seven days after they were opened. No file of this repository configures the app. When the version can be taken, make the change yourself as "To change one version" describes, and Dependabot closes its pull request once `main` holds the version. When it cannot, close the pull request with a comment that says what holds the version.
+| Image | The Python check runs when |
+|-------|----------------------------|
+| JP5 | `ONNXRUNTIME_GPU=1` and `VLLM_ENABLE` is not `1` |
+| JP6 | Python 3.10: `VLLM_ENABLE=1` and `VLLM_SPEC` is not empty. Python 3.11: `ONNXRUNTIME_GPU=1` |
+| JP7 | `VLLM_ENABLE=1` and `ONNXRUNTIME_GPU=1` |
+| AMD64 | the build is for amd64 on Ubuntu 22.04 |
+| AMD64_NVIDIA | `ONNXRUNTIME_GPU=1` |
+
+A build argument that asks for another version than a list holds, `VLLM_SPEC` for example, stops at pip with a conflict.
+
+`src/backend/Dockerfile` builds two images: the AMD64 component and the generic ARM64 component, which is not a Build Fleet target and has no list. In a build for another architecture than amd64 or another Ubuntu release than 22.04, the Dockerfile empties its copy of the list before the first pip step, so that pip installs without a held version, as it did before the lists, and both checks are skipped. Such a build prints:
+
+```
+pip_constraints: not used: the list describes the image for amd64 on Ubuntu 22.04, which this build is not. Its copy in this image is emptied, and pip holds no version
+check_pip_constraints: skipped: the list describes the image for amd64 on Ubuntu 22.04, which this build is not
+```
+
+`build-custom.sh` gives the AMD64 build the Ubuntu release of the machine that builds. On a machine with another release than 22.04 the AMD64 build therefore prints these lines too, holds no version and still succeeds. Read the log of an AMD64 build for the `OK` line of each check.
+
+**Dependabot.** A list named `requirements-<interpreter>.txt` is named so that GitHub's dependency graph lists it. A Dependabot alert can therefore name any of its lines, also a package that no other file of the repository names, and each image's list raises alerts of its own for a version that several images hold. A list that ends in `.constraints` has a name that the dependency graph does not read, on purpose. Every package it names is in the list of the finished image as well, and the versions that only it holds are not in the finished image, so its alerts would be doubles or would name versions that the image does not ship.
+
+A Dependabot pull request against a list is a notice, not a change to merge. It changes the package's line in the lists that Dependabot reads and nothing else: not a `.constraints` list, not the record, and not the requirement or the pip command that may hold the version. No build has shown that the image can be built with it. Its check "Run the suites that need no image" therefore fails at the record, and the pull request cannot be merged. That matters here, because pull requests of Dependabot are merged in this repository without a person: a GitHub App, `avm-dependabot-auto-merge`, approves some of them and merges those about seven days after they were opened. No file of this repository configures the app. When the version can be taken, make the change yourself as "To change one version" describes, and Dependabot closes its pull request once `main` holds the version. When it cannot, close the pull request with a comment that says what holds the version.
 
 **What holds a version.** Some lines cannot move to a newer version by a change of the lists alone: the image build would stop at pip. An alert for such a line stands until what holds the version changes. As of December 2026:
 
-- **The backend's interpreter.** The backend of this image runs Python 3.10, because the Jetson wheels of `torch` and `vllm` that the image installs are built for Python 3.10 only. `pillow`, `filelock` and `dnspython` are at their last release for Python 3.10, and every later release needs Python 3.11. `requirements-py311.txt` holds the newer `pillow`.
-- **The vLLM wheel.** `vllm==0.9.3+cu126` requires `xgrammar==0.1.21` exactly and does not work with `transformers` 5, so `Dockerfile.jp6` installs `transformers` below 5. `torch` is the CUDA build of the Jetson index, which the Dockerfile names as `torch==2.8.0`. These lines, and the line of `vllm` itself, move together with the vLLM layer.
-- **Requirements of this repository.** `scikit-learn` is installed from the range `>=1.1.3,<1.2`, which `requirements.txt`, `model_conversion_requirements.txt`, `install_edgemlsdk.sh` and `Dockerfile.jp6` name. `setuptools` is installed below 71 and below 81 by steps of `Dockerfile.jp6`.
+- **The backend's interpreter in the JP6 image.** The backend of that image runs Python 3.10, because the Jetson wheels of `torch` and `vllm` that the image installs are built for Python 3.10 only. `pillow`, `filelock` and `dnspython` are at their last release for Python 3.10, and every later release needs Python 3.11. `requirements-py311.txt` holds the newer `pillow`.
+- **The vLLM wheel of the JP6 image.** `vllm==0.9.3+cu126` requires `xgrammar==0.1.21` exactly and does not work with `transformers` 5, so `Dockerfile.jp6` installs `transformers` below 5. `torch` is the CUDA build of the Jetson index, which the Dockerfile names as `torch==2.8.0`. These lines, and the line of `vllm` itself, move together with the vLLM layer.
+- **The vLLM layer of the JP7 image.** `Dockerfile.jp7` names the `torch` of the image as `torch==2.9.0+cu130`, and the line of `vllm` follows the source that the build compiles (see "The version of vLLM in the JP7 image").
+- **Requirements of this repository.** `scikit-learn` is installed from the range `>=1.1.3,<1.2`, which `requirements.txt`, `model_conversion_requirements.txt`, `install_edgemlsdk.sh` and `Dockerfile.jp6` name. `setuptools` is installed below 71 and below 81 by steps of the three JetPack Dockerfiles. Every version that `requirements.txt` names exactly is held there.
+
+#### 4.9 Pinned system packages in the LocalServer images
+
+Each LocalServer backend image that the Build Fleet builds is also built with a fixed version of every system package. An apt step installs what Ubuntu's archive offers on the day of the build, so two builds of one commit can hold different packages. Ubuntu's snapshot service (`snapshot.ubuntu.com`) keeps the archive as it was at any past moment, and does the same for PPAs, though it may not reach as far back for a PPA. During an image build the apt sources of the image point at that service, at timestamps that a file of the repository names, and at the end of the build a check compares the system packages of the image with a list.
+
+| File | What it is |
+|------|------------|
+| `src/backend/apt_snapshot/<image>/snapshots` | the timestamps at which the apt steps of the image read the archive (`jp5`, `jp6`, `jp7`, `amd64`, `amd64nvidia`) |
+| `src/backend/apt_snapshot/<image>/dpkg-packages.list` | what the finished image holds: one line per package, as dpkg's status file names it |
+| `src/backend/apt_snapshot/use_apt_snapshot.sh` | points the apt sources of an image at the snapshot service, and puts them back |
+| `src/backend/check_dpkg_packages.py` | the check at the end of the build |
+| `test/backend-test/build_save_pkgs/baselines/src_backend_apt_snapshot_<image>.sha256.txt` | the record of the two files of an image |
+
+**The timestamps.** The `snapshots` file of the JP6 image holds:
+
+```
+architecture arm64
+release 22.04
+group early ubuntu 20260904T174022Z
+group early ppa:deadsnakes/ppa 20261214T053929Z
+group main ubuntu 20261214T053929Z
+```
+
+`architecture` and `release` name the image that the file is for. A group is a set of apt steps that read one state of the archive, and its `ubuntu` line names that state as `YYYYMMDDTHHMMSSZ`, in UTC. A PPA is read at the same timestamp unless a line of the group names the PPA. No group reads an older archive than the group before it. The head of each file says which published version of the image the timestamps were taken from. That image holds apt layers of two or three builds, because a build reuses the layers of its early steps from an earlier build as long as those steps do not change. That is why the files name more than one timestamp today, and the head of the file names the steps of each group. After the first refresh (below) every group of an image has one timestamp.
+
+**The script.** Each backend Dockerfile copies the script and its `snapshots` file and calls the script before its first apt step, again after a line that adds a PPA, and at each place where the next group begins:
+
+```dockerfile
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp6/snapshots early
+```
+
+The script rewrites every entry of the image's apt sources: Ubuntu's archive (`archive.ubuntu.com`, `security.ubuntu.com`, `ports.ubuntu.com`) becomes `https://snapshot.ubuntu.com/ubuntu/<timestamp>/`, and a PPA becomes `https://snapshot.ppa.launchpadcontent.net/<owner>/<name>/ubuntu/<timestamp>/`. Then it runs `apt-get update` and stops the build when apt has not read the index of each rewritten source. Every apt call after it installs from the snapshot, the apt calls inside the install scripts included, so no install script carries an option. In the build log of the JP6 image the first call, the call for the second group and the last call print:
+
+```
+use_apt_snapshot: group early: apt reads Ubuntu's archive as of 20260904T174022Z (1 of 1 sources files rewritten)
+use_apt_snapshot: group main: apt reads Ubuntu's archive as of 20261214T053929Z, ppa:deadsnakes/ppa as of 20261214T053929Z, ppa:ubuntu-toolchain-r/test as of 20261214T053929Z (2 of 3 sources files rewritten)
+use_apt_snapshot: restored: the sources files of /etc/apt are as they were before this script changed them (files put back: 3). apt reads the live archive again.
+```
+
+- A group whose timestamps the sources carry already changes nothing and says so (`nothing to do, the sources carry its timestamps already`).
+- An apt source of any other host stops the build, because its packages would not be held. Two hosts are left as they are: NVIDIA's repositories (`repo.download.nvidia.com`, `developer.download.nvidia.com`), which the service does not keep. The line of a group names them (`left as they are, the snapshot service does not keep them`).
+- After the last step that installs a system package the script puts the apt sources back (`restore`), so the image that ships reads the live archive, as it did before.
+- The SDK builder hands the backend image one Ubuntu package as a file, `liborc-0.4-0` (`liborc-0.4-0t64` in the JP7 image), which it took from the live archive on the day it was built. The backend Dockerfile fetches that package again from the snapshot and puts it in the file's place before `install_edgemlsdk.sh` installs it.
+
+`test/backend-test/build_save_pkgs/test_apt_snapshot.py` fails when an apt step of a backend Dockerfile stands before the first call of the script or after the check, when a source is added without the script after it, and when a Dockerfile names a group that its `snapshots` file does not have. A script of the build context that calls apt counts as an apt step.
+
+**The base images.** Each backend Dockerfile names its base image by digest. For the two x86 Dockerfiles that is new with the snapshot:
+
+```dockerfile
+FROM public.ecr.aws/ubuntu/ubuntu:${OS/22.04/22.04@sha256:bea3e9ce454d8bbd1fc005efd77dd06e9ac3bcdeceb3efd9d2e0c7d6fc1a11e7}
+FROM nvidia/cuda:12.6.3-cudnn-devel-ubuntu22.04@sha256:b3e7fba84d169f46939f00c25be7d016f712a8d651f4756d6a55e693d84d94f2
+```
+
+A tag moves to a newer image every few weeks, and apt cannot install from a snapshot that is older than the packages of the base image: the first apt step ends with unmet dependencies. In `src/backend/Dockerfile` the build argument `OS` names the Ubuntu release. For `22.04` the substitution gives the image of that digest, and for any other value the release's tag, as before. The substitution needs the Dockerfile syntax 1.7, which Docker Engine has from version 26 on. The digest is that of an image for several architectures, so a build of the generic ARM64 component on Ubuntu 22.04 starts from the held base image as well. Its installs are not held.
+
+**The one fetch without the check of the server's TLS certificate.** The snapshot service answers over https only, and the base image of the AMD64 image, the plain Ubuntu image, has no CA certificates: apt there cannot check the certificate of any server. So in an image without the file `/etc/ssl/certs/ca-certificates.crt`, and only there, the first call of the script makes one fetch with that check off:
+
+- What is switched off: the check of the server's TLS certificate, for the host `snapshot.ubuntu.com` and no other, as options of two commands. Nothing is written into the image's apt configuration.
+- For which fetch: one `apt-get update` that reads the `main` indexes of the release, of `-updates` and of `-security` from the snapshot and nothing else, and one `apt-get install` of `ca-certificates`, which brings `openssl` with it. Every apt command after these two checks the certificate.
+- What still vouches for the two packages: apt checks, as always, the signature of Ubuntu's archive key on each index, with the key that the base image holds, and the SHA256 of each package against that signed index. Neither check is switched off, here or anywhere else. They are what vouched for every package of that image before: its base image reads Ubuntu's archive over plain http.
+
+The build log says when the fetch was made:
+
+```
+use_apt_snapshot: this image had no CA certificates (/etc/ssl/certs/ca-certificates.crt), and the snapshot service answers over https only: ca-certificates and the package it depends on were fetched from the snapshot of 20261123T234932Z without the check of the server's TLS certificate, for snapshot.ubuntu.com and for this one fetch. apt checked the signature of each index and the SHA256 of each package as always. Every apt command from here on checks the certificate.
+```
+
+The other four base images hold CA certificates and never make this fetch. `test/backend-test/build_save_pkgs/test_use_apt_snapshot_script.py` fails when an option that switches off a check of apt stands anywhere else in a backend Dockerfile, in a script of `src/backend` or in a file of `src/backend/apt_snapshot`.
+
+**The check.** After the last step that installs a system package, the image build runs `src/backend/check_dpkg_packages.py`, in the same step as the check of the Python packages (section 4.8). It compares dpkg's status file, `/var/lib/dpkg/status`, with `dpkg-packages.list`. A line of the list holds `<package>:<architecture>`, the version and the status as dpkg writes it, with one tab between them. When the image holds what the list says, the check prints:
+
+```
+check_dpkg_packages: OK: /var/lib/dpkg/status: 901 packages, as listed in /apt_snapshot/jp6/dpkg-packages.list
+check_dpkg_packages: version not compared, the list holds *: openssl:arm64 20260904-1
+check_dpkg_packages: version not compared, the list holds *: panorama:arm64 1.0.20261215
+```
+
+A version `*` in the list is not compared, and the check prints the version that the image holds. Two packages carry it, because their version is the day of a build: `panorama`, the product's own package, and `openssl`, which the SDK builder builds. When the image differs from the list, the image build stops, so nothing is published, and the check prints one line for each difference, and then the `version not compared` lines and a few lines that say what to do:
+
+```
+check_dpkg_packages: FAILED: /var/lib/dpkg/status differs from /apt_snapshot/jp6/dpkg-packages.list
+check_dpkg_packages:   901 packages in the image, 901 listed, 4 differences
+check_dpkg_packages:   other version: libarchive13:arm64: 3.6.0-1ubuntu1.9 in the image, 3.6.0-1ubuntu1.10 listed
+check_dpkg_packages:   other status: tar:arm64: `hold ok installed` in the image, `install ok installed` listed
+check_dpkg_packages:   in the image but not listed: example-package:arm64	0.1.0-1	install ok installed
+check_dpkg_packages:   listed but not in the image: patch:arm64	2.7.6-7build2	install ok installed
+```
+
+- `other version`: the image holds the package at another version than the list. An apt step read another state of the archive than the list was taken from, or the base image is another one.
+- `other status`: dpkg's status of the package is not the listed one, for example a package that is held, or one that was removed and left its configuration files.
+- `in the image but not listed`: a step installed a package that the list does not name. The line ends with the package as a line of the list, with its tabs.
+- `listed but not in the image`: no step installs the package any more, or its install failed. Look for the failure further up in the build log.
+
+A list describes the image as the Build Fleet builds it. A manual build with a switch that changes the set of packages skips the check with a line that says so (`check_dpkg_packages: skipped`): JP5 with `ONNXRUNTIME_GPU=0` or `VLLM_ENABLE=1`, JP6 with `VLLM_ENABLE=0`, an empty `VLLM_SPEC` or `ONNXRUNTIME_GPU=0`, JP7 with `VLLM_ENABLE=0` or `ONNXRUNTIME_GPU=0`, AMD64_NVIDIA with `ONNXRUNTIME_GPU=0` or `LLAMACPP_ENABLE=0`. A JP5 build that compiles ONNX Runtime because no staged wheel is there (see 4.6) installs a compiler that the list does not name, and the check fails and names its packages. `src/backend/Dockerfile` uses the snapshot and the check only in a build for amd64 on Ubuntu 22.04. In any other build, the generic ARM64 component among them, the script changes nothing and each call says so:
+
+```
+use_apt_snapshot: not used: /apt_snapshot/amd64/snapshots is for amd64 and Ubuntu 22.04, and this image is arm64 and Ubuntu 22.04. apt reads its sources as they are.
+```
+
+**What is not held:**
+
+- NVIDIA's repositories. The snapshot service does not keep them. Their packages come with the base image, which is named by digest, or are installed at versions that `Dockerfile.jp7` names. The check holds the result: a package of theirs at another version than the list fails the build.
+- The SDK builder image (`src/edgemlsdk`). Its own apt and pip steps install what the day of its build offers. It hands the backend image eight packages of its own as files (`aws-c-iot`, `aws-crt-cpp`, `aws-iot-device-sdk-cpp-v2`, `aws-sdk-cpp`, `triton-core`, `triton-python-backend`, `panorama` and `openssl`). The list holds their names and their status, and the version of the first six. What was compiled into them is not held.
+- The web UI image (`src/frontend/Dockerfile`): its base images are named by tag, and nothing of this section or of 4.8 reaches it.
+- The generic ARM64 component (see above).
+- What a step fetches without apt or pip, such as a source archive or `get-pip.py`: it is held only where the step itself names a version or a checksum.
+
+**The refresh.** The timestamps and the lists age: a package with a security fix reaches an image only through a newer timestamp or a newer line. Refresh every image once a month, and at once when an alert or a scan names a package that a list holds. A refresh is one pull request for all images, and it takes two builds of each image, because only a build can say what apt and pip install on a given day:
+
+1. On a branch that serves the first builds only, give every `group` line of each `snapshots` file one new timestamp, a moment of the past few days. Delete every package line from each `dpkg-packages.list`, and every `name==version` line from the Python lists as section 4.8 says, so that each holds only its comments. Build each image. The apt and pip steps install what the snapshot of that moment and the indexes of that day offer. The check stops each build, and its lines name everything the image holds: `in the image but not listed:` for the system packages, `installed but not listed:` for the Python packages. The suite fails on this branch, which is never merged.
+2. On the branch of the pull request, set the same timestamps. The lines after `in the image but not listed: ` are the new `dpkg-packages.list`: put `*` in the place of the version of `panorama` and of `openssl`, and keep the lines sorted by name. Make the Python lists as section 4.8 says. Say in the head of each file which build it is from, and write the records anew (below).
+3. Build each image again. Both checks pass when the image holds what the lists say.
+4. Verify each second build on a device of that image before you roll it out.
+
+A refresh need not change a base image. When a `FROM` line gets a new digest, the timestamp of the first group must not be older than the new base image, and the commit updates the baselines of that Dockerfile (see `.kiro/steering/builds.md`). A changed timestamp reruns every step of the build from the first apt step on, and a changed `dpkg-packages.list` reruns the check alone.
+
+Dependabot does not read the two files of an image, on purpose: their names are ones that GitHub's dependency graph does not list, so no alert names a system package. Between two refreshes, Amazon ECR's scan on push reports the system packages of a pushed image that have a known vulnerability, where it is switched on for the repositories that hold the images.
+
+**The record of the two files.** `test/backend-test/build_save_pkgs/baselines/src_backend_apt_snapshot_<image>.sha256.txt` holds the sha256 of the two files of an image, as `sha256sum` prints it. The timestamps and the list change together, and the commit that changes them writes the record anew, from the repository root. For JP6:
+
+```bash
+sha256sum src/backend/apt_snapshot/jp6/* > test/backend-test/build_save_pkgs/baselines/src_backend_apt_snapshot_jp6.sha256.txt
+python3 -m pytest test/backend-test/build_save_pkgs -p no:cacheprovider --noconftest -q
+```
+
+`test_apt_snapshot.py` fails when a file differs from its line of the record, when a file has no line there, and when the record is missing. The suite never writes the record.
 
 ### Step 5: Set Up Accounts
 
