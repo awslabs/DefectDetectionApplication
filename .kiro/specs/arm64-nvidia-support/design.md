@@ -1,0 +1,312 @@
+# Design Document: ARM64 NVIDIA Support
+
+## Overview
+
+`aws.edgeml.dda.LocalServer.arm64Nvidia` is the LocalServer variant for arm64 hosts with an NVIDIA GPU on stock Ubuntu 24.04 (architecture id `arm64_nvidia`, Build_Target `ARM64_NVIDIA`). It is the fourth combination of the existing grid: x86 CPU (`amd64`), x86 GPU (`amd64Nvidia`), arm64 CPU (`arm64`), and now arm64 GPU without Jetson Linux. The JetPack variants stay as they are.
+
+The design combines two things that already exist:
+
+- **The image of the JetPack 7 target.** Its Dockerfiles start from a generic CUDA 13.0 / Ubuntu 24.04 arm64 image and install cuDNN and TensorRT from NVIDIA's `ubuntu2404/sbsa` repository.
+- **The device lifecycle of the x86 GPU target.** Its recipe starts the backend under the `generic_nvidia` compose profile, which gets the GPU through the NVIDIA Container Toolkit.
+
+Everything else is identity: a component name, a recipe, a build target, an architecture id and two model publish targets, added wherever the Portal enumerates them.
+
+### Key design decisions
+
+- **D1. No new Dockerfile.** The target builds from `src/backend/Dockerfile.jp7` and `src/edgemlsdk/Dockerfile.jp7`. A copy would have to be kept in step with JP7's pinned CUDA, cuDNN, TensorRT, ONNX Runtime and vLLM versions by hand. The Derivation_Helper selects the JP7 inputs for the new component name.
+- **D2. Lifecycle from `recipe-amd64-nvidia.yaml`, configuration from `recipe-arm64-jp7.yaml`.** The x86 GPU recipe hard-codes `--profile generic_nvidia` and runs no Jetson service. The JP7 recipe's configuration matches the image. `TextGenerationGpus` is not carried over: it configures the llama.cpp GPU engine, which `Dockerfile.x86_64_nvidia` installs (`install_llamacpp_gpu.sh`) and `Dockerfile.jp7` does not.
+- **D3. `src/docker-compose.yaml` is not changed.** `backend_generic_nvidia` has no `platform:` pin and no `build:` section; it runs the `flask-app` image the build produced. If the device spike shows that the JP7 image needs something the service lacks, the change must keep `amd64Nvidia` behavior (Requirement 3.7).
+- **D4. Derivation precedence.** `arm64Nvidia` contains the token `Nvidia`, which today selects the x86 GPU target. The new case is tested before `*Nvidia*`.
+- **D5. Detection by GPU probe.** An arm64 host without L4T becomes `arm64_nvidia` when an NVIDIA GPU is detectable, as an x86 host becomes `x86_64_nvidia`. This reclassifies existing non-Jetson arm64 hosts that have a GPU (for example Graviton GPU instances) at their next quick setup. The Portal lets a user set the recorded architecture, so such a device can be set back to `arm64_cpu`.
+- **D6. Model publish targets `arm64-cuda` and `onnx-arm64-cuda`.** They mirror `jetson-xavier-jp7` and `onnx-jetson-xavier-jp7` and follow the naming of `x86_64-cuda` and `arm64-cpu`. Each carries its own HARD dependency on `arm64Nvidia`, because a Greengrass component has one top-level dependency list.
+- **D7. Unverified features stay off.** Feature floors get no `arm64_nvidia` entry, and vLLM stays behind a flag that defaults to off, until a build has run on the Reference_Device. This follows the existing convention: floors are filled after a device run, and `JP5_VLLM_ENABLED` gates vLLM on JetPack 5.
+- **D8. WSL2 is a host condition, not a separate target.** The target is "arm64, NVIDIA GPU, Ubuntu 24.04, no L4T". WSL2 adds prerequisites (systemd, GPU access in containers) that Station_Setup checks and the documentation lists.
+
+### What was verified on `main`
+
+Read or run on `main` at `d35d7952` from an arm64 build host. Line numbers are of that commit.
+
+| Fact | How |
+|---|---|
+| `src/backend/Dockerfile.jp7`, `src/edgemlsdk/Dockerfile.jp7` and `plugin-build-images/Dockerfile.arm64_jp7` start from `nvcr.io/nvidia/cuda:13.0.2-devel-ubuntu24.04@sha256:5dc1bca2…` | `FROM` lines |
+| That digest and the `13.0.1-devel-ubuntu24.04` tag publish `linux/arm64` | `docker buildx imagetools inspect` |
+| The two JP7 Dockerfiles have no Jetson-specific instruction | Keyword scan of their non-comment lines (jetson, thor, tegra, l4t, argus, csi, orin, nvgst, nvv4l2, deepstream) |
+| `derive_build_target` maps any name containing `Nvidia` to the x86 GPU target | `scripts/build-target-derivation.sh` |
+| `build-custom.sh` pins Ubuntu 22.04 for aarch64 names without a JetPack flag (line 99) and stages the ONNX Runtime wheel only for JetPack flags (line 229) | `build-custom.sh` |
+| The ONNX Runtime wheel manifest has one row per JetPack line; row 7 is `onnxruntime_gpu-1.23.2-cp311-cp311-linux_aarch64.whl` | `src/backend/edge_ml1_p_camera_management/onnxruntime-wheels.manifest` |
+| `backend_tegra_gpu_enabled` has, and `backend_generic_nvidia` lacks: `runtime: nvidia`, `platform: linux/arm64/v8`, the mounts `/usr/local/cuda`, `/usr/lib/aarch64-linux-gnu/tegra`, `/tmp/.X11-unix`, `/var/run/dbus` and `/dev`, and the variables `OS`, `ARGUS_HEADLESS` and `NVARGUS_ENABLE_HEADLESS`. The two also set different `LD_LIBRARY_PATH` values | `src/docker-compose.yaml` |
+| `recipe-arm64-jp7.yaml` runs `install_nvidia_csi_service.sh` at Install and takes the profile from `$DOCKER_PROFILE`; `recipe-amd64-nvidia.yaml` does neither | Both recipes |
+| `detect_target_architecture` prints `arm64_cpu` for an aarch64 host without L4T and probes for a GPU only on x86_64 | `station_install/quick_setup/detect_arch.sh` |
+| `setup_station.sh` registers the NVIDIA runtime only on L4T hosts and installs Greengrass with `--setup-system-service true` | The block from line 886, and line 1050 |
+| The Portal's build targets are `JP5`, `JP6`, `JP7`, `AMD64`, `AMD64_NVIDIA`; `JP7` alone requires Ubuntu 24.04 | `edge-cv-portal/backend/functions/build_domain.py` |
+| `DDA_LOCAL_SERVER_COMPONENTS` in `shared_components.py` has no `arm64JP7` entry | `git grep` |
+
+### Assumptions to verify on the Reference_Device
+
+None of these has been tested. Task 1 is the spike that tests them before the bulk of the work.
+
+| Id | Assumption | If false |
+|---|---|---|
+| A1 | The GPU is visible in the WSL2 distribution (`nvidia-smi`) and its driver supports CUDA 13.0 | No GPU target is possible under WSL2; the device runs `arm64` (CPU) or boots Ubuntu natively |
+| A2 | Docker in the distribution can start a container with `--gpus all`, and `nvidia-smi` runs in it | The GPU check of Requirement 6 and the `generic_nvidia` service need another mechanism |
+| A3 | The JP7 backend image starts under `backend_generic_nvidia`: without the host's `/usr/local/cuda` mounted over the image's, and with that service's `LD_LIBRARY_PATH` and `PYTHONPATH` | The service, or a new arm64 GPU service, sets what the image needs (D3) |
+| A4 | The cuDNN, TensorRT and ONNX Runtime builds in the JP7 image run on this GPU | The image needs different pins, which breaks D1 |
+| A5 | Under WSL2, systemd can run Greengrass as a service, and privileged containers with host networking behave as on bare metal | The documentation lists what differs; Requirement 12.2 may need extra host steps |
+| A6 | WSL2 exposes `nvidia-smi` at `/usr/lib/wsl/lib/nvidia-smi`, and the kernel release contains `microsoft` | The WSL probe and the WSL wording of the systemd message use what the device shows |
+
+Cameras under WSL2 (USB passthrough, GigE discovery) and reaching the LocalServer UI from the LAN are not assumptions of the design. They are observed and documented (Requirement 12.5).
+
+### Out of scope
+
+- A llama.cpp GPU engine for arm64, and any change to what the JP7 image contains.
+- CSI cameras and other Jetson hardware interfaces.
+- A SageMaker Neo compilation target (the JP7 target has none either).
+- The missing `arm64JP7` entry in `shared_components.py`. It is reported to the owner as a separate finding.
+
+## Architecture
+
+### Build flow
+
+```
+Builds page: ARM64_NVIDIA
+  -> build_domain.py: component arm64Nvidia, recipe-arm64-nvidia.yaml, arm64, Ubuntu 24.04
+  -> build host (Ubuntu 24.04 arm64), scripts/portal-build-agent.sh: aarch64 nvidia
+  -> portal-build.sh: COMPONENT_NAME=...arm64Nvidia, RECIPE_FILE=recipe-arm64-nvidia.yaml
+  -> gdk component build -> build-custom.sh
+       derive_build_target: IS_ARM64_NVIDIA=1, JETPACK_ARG=7, BACKEND_DOCKERFILE=Dockerfile.jp7
+       src/edgemlsdk/build.sh -j 7        (Dockerfile.jp7)
+       docker-compose build               (flask-app from Dockerfile.jp7, react-webapp)
+       package aws.edgeml.dda.LocalServer.arm64Nvidia-aarch64.zip
+  -> gdk component publish
+```
+
+The only steps that differ from a JP7 build are the names and the recipe.
+
+### Device runtime
+
+| | Thor (`arm64JP7`) | ARM64_NVIDIA_Device (`arm64Nvidia`) |
+|---|---|---|
+| Image | Built from `Dockerfile.jp7` | The same |
+| Compose service | `backend_tegra_gpu_enabled` (profile from `$DOCKER_PROFILE`) | `backend_generic_nvidia` (profile `generic_nvidia`, fixed in the recipe) |
+| GPU access | `runtime: nvidia`, Jetson CSV injection, host `/usr/local/cuda` and Tegra driver directory mounted | `deploy.resources.reservations.devices` with `driver: nvidia`, through the NVIDIA Container Toolkit; the image's own CUDA 13.0 |
+| Install step | Loads images, installs the CSI camera service | Loads images |
+| Detection | L4T release R38, or R39 on Thor | No L4T signal, NVIDIA GPU detectable |
+
+### Portal vocabulary
+
+`arm64_nvidia` is added to the fixed architecture set. The Portal matches architectures by exact name, so the new id needs no change to matching logic: a component for one architecture is compatible only with devices recorded as that architecture.
+
+## Components and Interfaces
+
+The file lists below were found by `git grep` on `main` at `d35d7952`. The implementer re-runs the greps, because `main` moves; the coverage test of Requirement 13.5 then guards the result.
+
+Short paths are relative to `edge-cv-portal/backend/functions/` for the backend (`catalog/` and `scaffold.py` to `edge-cv-portal/backend/layers/workflow_core/python/workflow_core/`), to `edge-cv-portal/infrastructure/` for the infrastructure and to `edge-cv-portal/frontend/src/` for the frontend.
+
+### 1. `scripts/build-target-derivation.sh`
+
+Add `IS_ARM64_NVIDIA` (initialized to 0) and one case before `*Nvidia*`:
+
+```bash
+    *arm64Nvidia*)
+      IS_ARM64_NVIDIA=1
+      JETPACK_ARG="7"          # the CUDA 13 / Ubuntu 24.04 image line
+      export BACKEND_DOCKERFILE="Dockerfile.jp7"
+      ;;
+```
+
+`JETPACK_ARG` selects the edgemlsdk Dockerfile (`build.sh -j 7`) and the ONNX Runtime manifest row, which is why it is "7" although the device has no JetPack. `resolve_onnxruntime_gpu` gives the new flag the GPU default it gives the JetPack flags. The header's derivation table gets the new row.
+
+### 2. `build-custom.sh`
+
+- Line 99: the Ubuntu 22.04 pin for aarch64 names tests the JetPack flags. Add `IS_ARM64_NVIDIA` to that test, so the new target keeps the build host's release.
+- Line 229: the staged ONNX Runtime wheel is used for the JetPack flags. Add `IS_ARM64_NVIDIA`.
+- Log `arm64 NVIDIA: $IS_ARM64_NVIDIA` with the other flags.
+- `test/backend-test/build_save_pkgs/baselines/build_custom_save_masked.txt` is a baseline of this script. If the edit moves it, re-baseline by the existing protocol.
+
+### 3. `portal-build.sh`, `scripts/portal-build-agent.sh`, interactive scripts
+
+- `portal-build.sh`: accept the target `nvidia` (aliases `--nvidia`, `NVIDIA`) for `aarch64`, mapping to `recipe-arm64-nvidia.yaml` and `aws.edgeml.dda.LocalServer.arm64Nvidia`. `ARTIFACT_ARCH` stays `aarch64`. The x86 form `x86_64_nvidia` is unchanged. The target `nvidia` with any other architecture is an error that names `x86_64_nvidia`, so `x86_64 nvidia` cannot build the CPU component by mistake.
+- `scripts/portal-build-agent.sh`: `ARM64_NVIDIA) BUILD_ARGS=(aarch64 nvidia) ;;` and the two messages that list the supported targets.
+- `gdk-component-build-and-publish.sh`, `publish-ecr-only.sh`: add the target where they enumerate aarch64 targets. `run_jp_builds.sh` builds the JetPack targets only and is not changed.
+
+### 4. `recipe-arm64-nvidia.yaml` (new)
+
+- Header and `ComponentConfiguration` from `recipe-arm64-jp7.yaml`, with `arm64JP7` replaced by `arm64Nvidia` and `StationName: "DDA_Station_ARM64_NVIDIA"`.
+- `Manifests` from `recipe-amd64-nvidia.yaml`, with `architecture: aarch64`, `amd64Nvidia` replaced by `arm64Nvidia`, and the artifact directory and zip suffix `-x86_64` replaced by `-aarch64`.
+
+### 5. `station_install/quick_setup/detect_arch.sh`
+
+In the aarch64 branch, a host without any L4T signal is classified by a GPU probe:
+
+```bash
+            if [ -z "$arch" ] && ! _detect_l4t_present; then
+                if _detect_has_nvidia_gpu || _detect_has_wsl_nvidia_gpu; then
+                    arch="arm64_nvidia"
+                else
+                    arch="arm64_cpu"
+                fi
+            fi
+```
+
+`_detect_has_wsl_nvidia_gpu` runs the `nvidia-smi` that WSL provides outside the default PATH (path from A6, overridable by an environment variable like the helper's other probes). It is used only in the aarch64 branch, so x86_64 classification does not change (Requirement 5.4).
+
+### 6. `station_install/setup_station.sh`
+
+- **systemd check**, before the Greengrass installer: stop when `/run/systemd/system` is absent. Under WSL2 the message names the `[boot] systemd=true` setting of `/etc/wsl.conf`.
+- **GPU container check**, after Docker is installed and configured and before Greengrass is provisioned, on hosts the Detection_Helper classifies as `arm64_nvidia`: run a container with all GPUs requested that executes `nvidia-smi`. On failure stop with the message of Requirement 6.3.
+- The script sources `quick_setup/detect_arch.sh` from its own directory for the classification. Whether the quick setup bundle keeps that relative layout is confirmed in `infrastructure/scripts/build-quick-setup-bundle.sh` during implementation.
+- The Jetson block (from line 886) already requires an L4T signal and is not changed.
+
+### 7. Portal build target
+
+- `edge-cv-portal/backend/functions/build_domain.py`: `TARGET_ARM64_NVIDIA = 'ARM64_NVIDIA'` and its `BUILD_TARGETS` entry (`required_arch` arm64, `required_os_release` 24.04).
+- `build_domain.py` (the JP7 dedicated capability gate), `build_dispatcher.py` (Ubuntu 24.04 arm64 image for ephemeral runners), `build_fleet.py` and `build_planner.py` handle JP7's Ubuntu 24.04 requirement. Each site that tests `TARGET_JP7` directly is changed to test the target's `required_os_release`, so both targets take the same path.
+- Frontend: `pages/builds/types.ts`, `pages/builds/BuildsPage.tsx`, `components/BuildInfrastructureSettings.tsx`.
+
+### 8. Target_Architecture vocabulary
+
+- Backend: `devices.py` and `quick_setup.py` (`TARGET_ARCHITECTURES`), `deployments.py` (`LOCAL_SERVER_ARCH_IDS`, `local_server_component_arch`, `_device_local_server_arch` in `devices.py`), `workflow_packaging.py` (arch constants, `ARCH_TO_GG_PLATFORM`, `ARCH_TO_LOCAL_SERVER_COMPONENT`), `components.py`, `deployment_preflight.py`, `plugin_components.py`, `plugin_importer.py`, and the `workflow_core` catalog (`catalog/models.py`, `catalog/nodes.py`, `catalog/bundled_plugins.py`, `scaffold.py`).
+- Infrastructure: `lib/context-helpers.ts` (`MIN_VERSIONS_FLOOR_ARCHES`), `lib/node-designer-stack.ts`, `lib/compute-stack.ts`.
+- Frontend: `pages/DeviceDetail.tsx`, `pages/workflows/types.ts`, `pages/workflows/WorkflowToolbar.tsx`, `pages/node-designer/types.ts`, `pages/node-designer/PluginDetail.tsx`.
+
+### 9. Workflow and model packaging
+
+- `workflow_packaging.py`: `ARCH_TO_PUBLISH_TARGET[arm64_nvidia] = 'arm64-cuda'`, `ARCH_TO_EXTRA_PUBLISH_TARGETS[arm64_nvidia] = ('onnx-arm64-cuda',)`, and the architecture gates.
+- `greengrass_publish.py`: `TARGET_TO_LOCAL_SERVER` and `TARGET_TO_PLATFORM` for both ids, and the message that lists the supported targets.
+- `packaging.py`: `ONNX_ARCH_TO_TARGET`, `DETECTOR_CONVERSION_TARGETS` and the target lists that name `jetson-xavier-jp7`.
+- `compilation.py` is not changed (Requirement 8.4).
+
+### 10. Floors and the vLLM flag
+
+- `compute-stack.ts`: `arm64_nvidia: '1.0.0'` in `WORKFLOW_MIN_LOCAL_SERVER_VERSIONS`. No entry in the stream camera, RF-DETR-Seg and Layout Check floor maps; their coverage tests list `arm64_nvidia` as unverified.
+- The comment at that map says the deployment gate reads the `x86_64` key for an x86 GPU device, and `LOCAL_SERVER_ARCH_IDS` has no `x86_64_nvidia`. `arm64_nvidia` does not follow that arrangement: it is its own key, classified from the component name `arm64Nvidia`. The gate code in `deployments.py` (from line 204 and at `local_server_component_arch`) is read before it is changed.
+- vLLM: `packaging.vllm_supported_architectures()` adds `arm64_nvidia` only when a flag `ARM64_NVIDIA_VLLM_ENABLED` is on, defined the way `JP5_VLLM_ENABLED` is. With the flag on, `VLLM_ARCH_TO_TARGET`, `deployments.VLLM_TARGET_SUFFIX_TO_ARCH`, `greengrass_publish.VLLM_TARGET_TO_ARCH` and the frontend's `pages/deployments/vllmArchGate.ts` map `arm64_nvidia` and `arm64-cuda`.
+
+### 11. Plugins
+
+- `edge-cv-portal/plugin-build-images/build-and-push.sh`: `arm64_nvidia` in `ALL_ARCHES`, built from `Dockerfile.arm64_jp7`. The script builds `-f "Dockerfile.$arch"`, so this architecture needs an explicit file mapping.
+- `node-designer-stack.ts` and `pages/node-designer/types.ts`: the architecture lists.
+- `catalog/bundled_plugins.py`: the JP7 set without plugins that need a Jetson interface. The implementer lists them from the catalog.
+
+### 12. Sharing, telemetry, labels, documentation
+
+- `shared_components.py`: an `arm64Nvidia` entry with the platform `linux/arm64`.
+- `telemetry/health.py`, `workflow_debug/views.py`, `workflow_debug/__init__.py`, and the frontend's `components/telemetry/HealthPanel.tsx`, `components/debug/DebugSessionsTable.tsx` and `pages/debug/DebugSessions.tsx`.
+- Labels: `arm64_nvidia (NVIDIA GPU, Ubuntu 24.04)` on the device page, `ARM64 · NVIDIA GPU` in the workflow toolbar.
+- Documentation: `README.md` (build targets, device prerequisites, quick setup), `station_install/quick_setup/README.md`, `docs/user-guide/11-components.md`, `12-builds.md`, `15-devices.md`, `18-build-fleet.md`, `19-settings.md`, and `edge-cv-portal/CHANGELOG.md`.
+
+## Data Models
+
+### Derivation table (after change; first match wins)
+
+| Token | Flag | `JETPACK_ARG` | `BACKEND_DOCKERFILE` | GPU ONNX Runtime default |
+|---|---|---|---|---|
+| `JP6` | `IS_JP6=1` | 6 | `Dockerfile.jp6` | 1 |
+| `JP5` | `IS_JP5=1` | 5 | `Dockerfile.jp5` | 1 |
+| `JP7` | `IS_JP7=1` | 7 | `Dockerfile.jp7` | 1 |
+| `arm64Nvidia` | `IS_ARM64_NVIDIA=1` | 7 | `Dockerfile.jp7` | 1 |
+| `Nvidia` | `IS_X86_NVIDIA=1` | (empty) | `Dockerfile.x86_64_nvidia` | 1 |
+| (none) | all 0 | (empty) | `Dockerfile` | 0 |
+
+### Portal build target matrix (new row)
+
+| Build_Target | Component | Recipe | Build arch | Build-host release |
+|---|---|---|---|---|
+| `ARM64_NVIDIA` | `aws.edgeml.dda.LocalServer.arm64Nvidia` | `recipe-arm64-nvidia.yaml` | arm64 | 24.04 |
+
+### Target_Architecture set (after change)
+
+`x86_64`, `x86_64_nvidia`, `arm64_cpu`, `arm64_jp5`, `arm64_jp6`, `arm64_jp7`, `arm64_nvidia`
+
+### Publish targets (new rows)
+
+| Publish_Target | LocalServer | Platform | Mirrors |
+|---|---|---|---|
+| `arm64-cuda` | `aws.edgeml.dda.LocalServer.arm64Nvidia` | `aarch64` | `jetson-xavier-jp7` |
+| `onnx-arm64-cuda` | `aws.edgeml.dda.LocalServer.arm64Nvidia` | `aarch64` | `onnx-jetson-xavier-jp7` |
+
+## Correctness Properties
+
+A property is a statement that holds for every valid input of a component. Each is implemented as a property-based or table-driven test.
+
+### Property 1: Build-target derivation
+
+For any component name, exactly one row of the derivation table applies, chosen by the first matching token in the order JP6, JP5, JP7, arm64Nvidia, Nvidia. A name containing `arm64Nvidia` and no JetPack token never sets `IS_X86_NVIDIA`, and a name containing `amd64Nvidia` never sets `IS_ARM64_NVIDIA`.
+
+**Validates: Requirements 1.1, 1.2, 1.3**
+
+### Property 2: Detection is a function of machine, L4T signal and GPU probe
+
+For any combination of machine name, L4T release, `nvidia-l4t-core` version and GPU probe results, the Detection_Helper prints the same value as before this change, except for an aarch64 host with no L4T signal and a detectable GPU, where it prints `arm64_nvidia`.
+
+**Validates: Requirements 5.1, 5.2, 5.3, 5.4**
+
+### Property 3: Target matrix exactness
+
+A build request is accepted only when its target is in the matrix and its component identity equals that target's component. For `ARM64_NVIDIA` and `JP7`, and for no other target, the required build host is Ubuntu 24.04 arm64.
+
+**Validates: Requirements 4.5, 4.6, 4.7**
+
+### Property 4: Compatibility is exact-name matching
+
+For any LocalServer variant and any recorded device architecture, including none, the variant is compatible with the device only when the device's architecture is that variant's id.
+
+**Validates: Requirements 7.2, 7.3, 7.4**
+
+### Property 5: Mirrored maps stay in step
+
+Every map keyed by Target_Architecture that has an `arm64_jp7` key has an `arm64_nvidia` key, and every map keyed by Publish_Target that has `jetson-xavier-jp7` or `onnx-jetson-xavier-jp7` has the `arm64-cuda` counterpart, each resolving to `arm64Nvidia` and `aarch64`. Sites listed as JetPack-only, with a reason, are exempt.
+
+**Validates: Requirements 7.1, 8.2, 13.5**
+
+### Property 6: Recipe lifecycle parity
+
+The Install, Startup and Shutdown scripts of `recipe-arm64-nvidia.yaml` equal those of `recipe-amd64-nvidia.yaml` after replacing the component name and the architecture suffix.
+
+**Validates: Requirements 3.2, 3.3, 3.4**
+
+### Property 7: Unverified features are refused
+
+For any workflow feature with no `arm64_nvidia` floor entry, packaging for `arm64_nvidia` is refused with that feature's unsupported-architecture finding. With the vLLM flag off, no vLLM component is packaged for `arm64_nvidia`.
+
+**Validates: Requirements 9.2, 9.4**
+
+## Error Handling
+
+- **Build.** An unknown target or a missing recipe stops `portal-build.sh` as today. A build on a host that is not Ubuntu 24.04 arm64 is prevented by the Portal's capability gate, as for JP7.
+- **Station setup.** No systemd, or no GPU in a container, stops the setup before Greengrass is provisioned, with the prerequisite named. Nothing is installed to work around it.
+- **Deployment.** An architecture mismatch or an unrecorded architecture is refused before a deployment is created, with the existing messages.
+- **On the device.** A backend that does not pass its healthcheck fails the deployment; the container logs keep the startup error.
+
+## Testing Strategy
+
+- **Offline suites.** Properties 1 to 7, plus example tests of the two script mappings (`portal-build.sh` arguments, Build_Agent target), the detection cases in `station_install/quick_setup/tests/detect_arch.bats`, and the new recipe in the suites that enumerate recipes (`test/backend-test/deploy_reliability/`, `triton_cleanup_wedge/`, `workflow_engine/test_recipe_*`, `csi_nvargus_optional/goldens/recipe_sha256.json`).
+- **Existing suites that pin the vocabulary.** `test/backend-test/portal_builds/test_preflight_target_matrix_properties.py`, `edge-cv-portal/backend/tests/test_quick_setup_arch_recording.py`, the feature-floor coverage tests, and the infrastructure and frontend tests of the lists in section 8.
+- **On the Reference_Device.** The spike (task 1) and the validation (Requirement 12) are manual. Their results go to `verification-notes.md`.
+- **Not tested here.** A bare-metal DGX Spark. The design covers it, and the validation does not.
+
+## Open Questions
+
+1. **Reclassification (D5).** Is it acceptable that existing non-Jetson arm64 hosts with an NVIDIA GPU are recorded as `arm64_nvidia` at their next quick setup?
+2. **vLLM (D7).** Should vLLM for `arm64_nvidia` wait behind a flag for a device run, or be on from the first build?
+3. **Publish target names (D6).** Are `arm64-cuda` and `onnx-arm64-cuda` the names to use?
+4. **WSL2 support level (D8).** Is WSL2 a supported host for this target, or a validated reference configuration that the documentation describes?
+5. **`arm64JP7` sharing.** `shared_components.py` has no `arm64JP7` entry. Should it be added with this work or separately?
+
+## Requirements Traceability
+
+| Requirement | Components | Properties |
+|---|---|---|
+| 1 | 1, 2 | 1 |
+| 2 | 1, 2 | 1 |
+| 3 | 4 | 6 |
+| 4 | 3, 7 | 3 |
+| 5 | 5 | 2 |
+| 6 | 6 | |
+| 7 | 8 | 4, 5 |
+| 8 | 9 | 5 |
+| 9 | 10 | 7 |
+| 10 | 11 | 5 |
+| 11 | 12 | 5 |
+| 12 | 6, 12 | |
+| 13 | all | 1 to 7 |
