@@ -130,6 +130,7 @@ def _run_cp_with_harness(translate):
         return orig_makedirs(translate(path), *a, **k)
 
     with patch("shutil.copy2", side_effect=t_copy2), \
+         patch("utils.text_generation_engines.engine_binary_executable", return_value=False), \
          patch("shutil.copytree", side_effect=t_copytree), \
          patch.object(ts.os.path, "exists", side_effect=t_exists), \
          patch.object(ts.os, "makedirs", side_effect=t_makedirs):

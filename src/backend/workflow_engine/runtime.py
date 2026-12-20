@@ -38,6 +38,13 @@ _trigger_manager = None
 # started (and on a device where they could not start).
 _stream_lease_keeper = None
 _continuous_manager = None
+# Clips of deployed workflows (deployed-workflow-clip-playback): the
+# ClipRetention that keeps the clip folder within its bound, None until
+# started (and where it could not start), and the ClipUploadReconciler
+# that follows ``workflowClips.upload``, None without a configuration
+# poller (and where it could not be set up).
+_clip_retention = None
+_clip_upload_reconciler = None
 _lock = threading.Lock()
 # The workflow-tuning shadow subscription, made once per process by the
 # first job runner (later runners reuse it through the forwarding proxy).
@@ -54,7 +61,7 @@ def start_workflow_engine() -> Optional[WorkflowWatcher]:
     behave exactly as before.
     """
     global _watcher, _executor_instance, _trigger_manager, _stream_lease_keeper
-    global _continuous_manager
+    global _continuous_manager, _clip_retention
     with _lock:
         if _watcher is not None:
             return _watcher
@@ -154,6 +161,20 @@ def start_workflow_engine() -> Optional[WorkflowWatcher]:
             logger.exception(
                 "Workflow configuration overrides unavailable; runs execute "
                 "the deployed parameters and no workflow is disabled"
+            )
+        # Clips of deployed workflows (deployed-workflow-clip-playback
+        # Requirements 1.2, 7.4, 11.3). Its OWN contained block: it creates
+        # the clip folder's root and starts the housekeeping thread that
+        # keeps the folder within its bound, which takes the bound from the
+        # poller above. Nothing of it runs in a workflow run, and the clip
+        # routes read the folder when they are called, so a failure here
+        # leaves them, and everything else, working.
+        try:
+            _clip_retention = _start_clip_folder(overrides_config)
+        except Exception:  # noqa: BLE001 - feature isolation (11.3)
+            logger.exception(
+                "Clip folder housekeeping could not start; clips are listed "
+                "and played, and the folder is not bounded"
             )
         # Continuous run retention (rtsp-rtmp-stream-cameras Requirement
         # 12). Its own contained block, created before the executor so the
@@ -347,6 +368,94 @@ def _start_overrides_config(listeners=()):
         config.add_listener(listener)
     config.start()
     return config
+
+
+def _start_clip_folder(overrides_config):
+    """Create the clip root and start the clip folder's housekeeping
+    (deployed-workflow-clip-playback Requirements 1.2 and 7.4); returns
+    the ``ClipRetention``.
+
+    The retention is a listener of the configuration poller, so it takes
+    ``workflowClips.retentionBytes`` from every good read, and its first
+    pass waits for the first one (60 s at most): a pass with the default
+    bound would remove clips that a larger configured bound keeps.
+    Without a poller the default bound applies and the first pass does
+    not wait.
+
+    The clip uploader is set up last, in a step of its own
+    (:func:`_start_clip_upload`), so that the housekeeping runs whatever
+    becomes of it."""
+    from workflow_engine.clips.retention import ClipRetention
+    from workflow_engine.clips.store import get_store
+
+    get_store().ensure_root()
+    retention = ClipRetention()
+    if overrides_config is not None:
+        overrides_config.add_listener(retention.on_configuration)
+    retention.start(wait_for_configuration=overrides_config is not None)
+    _start_clip_upload(overrides_config)
+    return retention
+
+
+def _start_clip_upload(overrides_config):
+    """Make the clip uploader follow ``workflowClips.upload``
+    (deployed-workflow-clip-playback Requirement 15); returns the
+    ``ClipUploadReconciler``, or ``None``.
+
+    The reconciler is a second listener of the configuration poller. It
+    starts nothing here: it has no uploader, no thread and no S3 client
+    until a read of the configuration gives it a section that is switched
+    on, complete and valid. Without a poller nothing can switch the
+    upload on, so there is no reconciler. Contained: a failure leaves the
+    clip folder, the list and playback as they are (Requirement 15.3)."""
+    global _clip_upload_reconciler
+    previous, _clip_upload_reconciler = _clip_upload_reconciler, None
+    if previous is not None:
+        try:
+            previous.stop()  # a reconciler of an earlier start uploads no more
+        except Exception:  # noqa: BLE001 - feature isolation (15.3)
+            logger.debug("Stopping the earlier clip uploader failed", exc_info=True)
+    if overrides_config is None:
+        return None
+    try:
+        from workflow_engine.clips.uploader import ClipUploadReconciler
+
+        reconciler = ClipUploadReconciler()
+        overrides_config.add_listener(reconciler.on_configuration)
+        _clip_upload_reconciler = reconciler
+        return reconciler
+    except Exception:  # noqa: BLE001 - feature isolation (15.3)
+        logger.exception(
+            "The clip uploader could not be set up; no clip is uploaded, "
+            "and clips are listed and played as before"
+        )
+        return None
+
+
+def clip_storage() -> dict:
+    """``{limitBytes, usedBytes}`` for the clip list route: the bound on
+    the clip folder in force and the bytes in use as the last
+    housekeeping pass counted them (``None`` before the first pass, and
+    where the housekeeping is not running)."""
+    retention = _clip_retention
+    if retention is None:
+        from workflow_engine.clips import retention as clip_retention
+
+        return {
+            "limitBytes": clip_retention.DEFAULT_RETENTION_BYTES,
+            "usedBytes": None,
+        }
+    return retention.usage()
+
+
+def clip_uploads(clips):
+    """For the clip list route: what the clip uploader says about each
+    of ``clips``, in their order, or ``None`` while the upload is not
+    configured (deployed-workflow-clip-playback Requirement 18.2)."""
+    reconciler = _clip_upload_reconciler
+    if reconciler is None:
+        return None
+    return reconciler.describe(clips)
 
 
 class _InstalledJobRunnerProxy:

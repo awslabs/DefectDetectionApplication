@@ -351,7 +351,7 @@ Every `cdk deploy` goes through the CDK roles. The table lists the calls each st
 |------|---------|------------------------------------|
 | [1.1](#11-configure-cloudwatch-logs-for-api-gateway) API Gateway logging role | Portal | `iam:CreateRole` and `iam:GetRole` on `APIGatewayCloudWatchLogsRole`, `iam:AttachRolePolicy` (only `AmazonAPIGatewayPushToCloudWatchLogs`), `iam:PassRole` to API Gateway; `apigateway:GET` and `apigateway:PATCH` on the account settings |
 | [1.2](#12-deploy-the-portal-with-one-command) preflight checks | Portal | `ssm:GetParameter` on `/cdk-bootstrap/hnb659fds/version`, `/dda-portal/trusted-usecase-account-ids` and `/dda-portal/detector-export-image`; `ssm:PutParameter` on the trusted list; `cloudformation:DescribeStacks` and `cloudformation:GetTemplate` on the `EdgeCVPortal*` stacks and `CDKToolkit`; `s3:ListBucket` and `s3:CreateBucket` on `dda-component-<region>-<account>`; `ecr:DescribeRepositories` and `dynamodb:DescribeTable` on the three retained resources; on a first deploy in the region, `iam:GetRole` on `DDAStationProvisioningRole` and `dda-build-role`, `iam:GetInstanceProfile` on `dda-build-role` and `s3:ListBucket` on `dda-portal-frontend-<account>` (whether another region of the account already uses these names, see [A second region in the same account](#a-second-region-in-the-same-account)) |
-| 1.2 `account-role` step | Portal | `iam:GetRole` on `DDASageMakerExecutionRole` and `iam:GetPolicy` on its boundary; `iam:CreateRole` and `iam:PutRolePolicy` on `DDASageMakerExecutionRole` only while it carries the `dda-sagemaker-execution-boundary` permissions boundary (after a region change, an administrator updates its trust policy); `iam:CreatePolicy` and `iam:GetPolicy` on `DDAPortalComponentAccessPolicy`; for `Greengrass_ServiceRole`: `iam:CreateRole`, `iam:GetRole`, `iam:AttachRolePolicy` (only `AWSGreengrassResourceAccessRolePolicy`) and `iam:PassRole` to Greengrass; `greengrass:GetServiceRoleForAccount` and `greengrass:AssociateServiceRoleToAccount` |
+| 1.2 `account-role` step | Portal | `iam:GetRole` on `DDASageMakerExecutionRole`, and `iam:GetPolicy` and `iam:GetPolicyVersion` on its boundary (the step reports a boundary older than this release, which an administrator updates with `iam/setup-account.sh portal`); `iam:CreateRole` and `iam:PutRolePolicy` on `DDASageMakerExecutionRole` only while it carries the `dda-sagemaker-execution-boundary` permissions boundary (after a region change, an administrator updates its trust policy); `iam:CreatePolicy` and `iam:GetPolicy` on `DDAPortalComponentAccessPolicy`; for `Greengrass_ServiceRole`: `iam:CreateRole`, `iam:GetRole`, `iam:AttachRolePolicy` (only `AWSGreengrassResourceAccessRolePolicy`) and `iam:PassRole` to Greengrass; `greengrass:GetServiceRoleForAccount` and `greengrass:AssociateServiceRoleToAccount` |
 | 1.2 `auth`, `infrastructure` and `frontend` steps, [Step 2](#step-2-redeploy-the-frontend-optional) | Portal | `sts:AssumeRole` on the CDK deploy and publishing roles; `cloudformation:DescribeStackResources` on the `EdgeCVPortal*` stacks (the CDK CLI reads the failed resources when a deploy fails); `lambda:ListFunctions` (reads the deployed `PORTAL_REGISTRY_ENFORCED` value); `cloudformation:DescribeStacks` on `EdgeCVPortalBuildFleetStack` (reads whether the Build Fleet NAT gateway is on); `apigateway:GET` on the API's authorizers; `s3:ListBucket`, `s3:PutObject` and `s3:DeleteObject` on `dda-portal-frontend-<account>` (`dda-portal-frontend-<account><suffix>` in a second region); `cloudfront:CreateInvalidation` |
 | [3.2](#32-create-portal-admin-user) first PortalAdmin | Portal | `cognito-idp:AdminCreateUser`, `cognito-idp:AdminSetUserPassword` and `cognito-idp:AdminGetUser` on the user pool; `dynamodb:PutItem` and `dynamodb:GetItem` on `dda-portal-user-roles`. `backfill_portal_registry.py` also uses `cognito-idp:ListUsers` |
 | [4.1](#41-one-time-setup) build alerts (optional) | Portal | `sns:Subscribe` on `dda-portal-build-alerts` |
@@ -746,15 +746,29 @@ check_pip_constraints:   listed but not installed: panorama==1.0
 - `installed but not listed`: a step installed a package that the list does not name, at its newest version. It is usually a new dependency of a package whose version was changed. Add the printed `name==version` to the list.
 - `listed but not installed`: no step installs the package any more, or its install failed. Delete the line, or look for the failure further up in the build log.
 
-**To change one version**, change the line in every list that holds the package: `requirements-py310.txt` and, when the steps before the vLLM layer install it, `py310-before-vllm.constraints`; `requirements-py311.txt` for the Python 3.11 interpreter. Leave the ten lines named above as they are: `requirements.txt` decides them. A version that `requirements.txt`, `model_conversion_requirements.txt` or a pip command of the Dockerfile names exactly has to change there as well. When the new version contradicts a requirement or another line, the pip step stops and names the packages. The check at the end of the build confirms that the image holds what the lists say. The lists have no baseline of their own; an edit of `Dockerfile.jp6` needs its two baselines (see `.kiro/steering/builds.md`).
+**To change one version**, change the line in every list that holds the package: `requirements-py310.txt` and, when the steps before the vLLM layer install it, `py310-before-vllm.constraints`; `requirements-py311.txt` for the Python 3.11 interpreter. Leave the ten lines named above as they are: `requirements.txt` decides them. A version that `requirements.txt`, `model_conversion_requirements.txt` or a pip command of the Dockerfile names exactly has to change there as well. When the new version contradicts a requirement or another line, the pip step stops and names the packages. The check at the end of the build confirms that the image holds what the lists say. Write the record of the lists anew in the same commit (see "The record of the lists" below). An edit of `Dockerfile.jp6` needs its two baselines as well (see `.kiro/steering/builds.md`).
 
 **To take the newest versions of everything**, make two builds, because only pip can say what the requirements resolve to on a given day:
 
 1. On a branch, delete every `name==version` line from the three lists, so that each holds only its comments, and build JP6. The pip steps install the newest versions that the requirements allow. The check stops the build, and its lines `installed but not listed:` name every installed package of both interpreters as `name==version`, sorted. If an earlier step of that build fails, the newest versions do not fit together, and that has to be solved first, as in any build without lists.
-2. Those lines are the new `requirements-py310.txt` and `requirements-py311.txt`. In `py310-before-vllm.constraints` keep the names, take each version from the new `requirements-py310.txt`, and leave the ten lines named above.
+2. Those lines are the new `requirements-py310.txt` and `requirements-py311.txt`. In `py310-before-vllm.constraints` keep the names, take each version from the new `requirements-py310.txt`, and leave the ten lines named above. Write the record of the lists anew.
 3. Build again with the new lists. The check passes when the image holds what they say. If it reports a package at another version although its line is right, a step before the vLLM layer installs that package, and `py310-before-vllm.constraints` lacks its line.
 
 Verify the second build on a JP6 device before you roll it out, as for any change to what runs on a device.
+
+**The record of the lists.** `test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_jp6.sha256.txt` holds the sha256 of each of the three lists, one line for each, as `sha256sum` prints it. A change of a list is complete only with its record. After you change a list, write the record anew from the repository root and run the suite, which needs pytest and Hypothesis and no image:
+
+```bash
+sha256sum src/backend/pip_constraints/jp6/* > test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_jp6.sha256.txt
+python3 -m pytest test/backend-test/build_save_pkgs -p no:cacheprovider --noconftest -q
+```
+
+Commit the record with the lists, and say in the commit which version changed and why. Two tests of that suite, in `test_pip_constraints_jp6.py`, hold the lists together:
+
+- One fails when a list differs from its line of the record, when a list has no line there, and when the record is missing. The suite never writes the record. So a pull request that changes a list and leaves the record as it is does not pass.
+- The other fails when `py310-before-vllm.constraints` and `requirements-py310.txt` hold a package at two versions, unless it is one of the ten named above, and when one of the ten has the same version in both. It reads the ten from the header of `py310-before-vllm.constraints`.
+
+The suite runs in the check "Run the suites that need no image", which every pull request into `main` has to pass. No build runs it, so a record that does not fit fails that check and not a build.
 
 **What the lists do not hold:**
 
@@ -766,7 +780,15 @@ Verify the second build on a JP6 device before you roll it out, as for any chang
 
 The lists describe the image as the Build Fleet builds it, with the vLLM layer and the GPU ONNX Runtime. A manual build with `VLLM_ENABLE=0`, an empty `VLLM_SPEC` or `ONNXRUNTIME_GPU=0` installs under the same lists, and the check of the interpreter that the switch changes is skipped with a line that says so. A build argument that asks for another version than a list holds, `VLLM_SPEC` for example, stops at pip with a conflict.
 
-**Dependabot.** `requirements-py310.txt` and `requirements-py311.txt` are named so that GitHub's dependency graph lists them. A Dependabot alert can therefore name any of their lines, also a package that no other file of the repository names. A Dependabot pull request against one of them is a notice, not a change to merge as it is: it does not change `py310-before-vllm.constraints`, and a version changes together with a build and a check on a device. `py310-before-vllm.constraints` has a name that the dependency graph does not read, on purpose. Every package it names is in `requirements-py310.txt` as well, and the ten versions that only it holds are not in the finished image, so its alerts would be doubles or would name versions that the JP6 image does not ship.
+**Dependabot.** `requirements-py310.txt` and `requirements-py311.txt` are named so that GitHub's dependency graph lists them. A Dependabot alert can therefore name any of their lines, also a package that no other file of the repository names. `py310-before-vllm.constraints` has a name that the dependency graph does not read, on purpose. Every package it names is in `requirements-py310.txt` as well, and the ten versions that only it holds are not in the finished image, so its alerts would be doubles or would name versions that the JP6 image does not ship.
+
+A Dependabot pull request against a list is a notice, not a change to merge. It changes the package's line in the lists that Dependabot reads and nothing else: not `py310-before-vllm.constraints`, not the record, and not the requirement or the pip command that may hold the version. No build has shown that the image can be built with it. Its check "Run the suites that need no image" therefore fails at the record, and the pull request cannot be merged. That matters here, because pull requests of Dependabot are merged in this repository without a person: a GitHub App, `avm-dependabot-auto-merge`, approves some of them and merges those about seven days after they were opened. No file of this repository configures the app. When the version can be taken, make the change yourself as "To change one version" describes, and Dependabot closes its pull request once `main` holds the version. When it cannot, close the pull request with a comment that says what holds the version.
+
+**What holds a version.** Some lines cannot move to a newer version by a change of the lists alone: the image build would stop at pip. An alert for such a line stands until what holds the version changes. As of December 2026:
+
+- **The backend's interpreter.** The backend of this image runs Python 3.10, because the Jetson wheels of `torch` and `vllm` that the image installs are built for Python 3.10 only. `pillow`, `filelock` and `dnspython` are at their last release for Python 3.10, and every later release needs Python 3.11. `requirements-py311.txt` holds the newer `pillow`.
+- **The vLLM wheel.** `vllm==0.9.3+cu126` requires `xgrammar==0.1.21` exactly and does not work with `transformers` 5, so `Dockerfile.jp6` installs `transformers` below 5. `torch` is the CUDA build of the Jetson index, which the Dockerfile names as `torch==2.8.0`. These lines, and the line of `vllm` itself, move together with the vLLM layer.
+- **Requirements of this repository.** `scikit-learn` is installed from the range `>=1.1.3,<1.2`, which `requirements.txt`, `model_conversion_requirements.txt`, `install_edgemlsdk.sh` and `Dockerfile.jp6` name. `setuptools` is installed below 71 and below 81 by steps of `Dockerfile.jp6`.
 
 ### Step 5: Set Up Accounts
 
@@ -1538,12 +1560,67 @@ or is updated to one.
   ```
 
   The LLM then loads by itself. On a build with the wait, that load starts
-  30 seconds after the backend starts. Restarting the LLM's component or
-  requesting the load again does not help, because both are refused until the
-  backend process is replaced. The container restart interrupts running
-  workflows and also unloads the vision models. Check on the **Deployed
-  models** page that every model returns to READY, and restart the model
-  component of one that does not, or reboot the device.
+  30 seconds after the backend starts. Do not restart the LLM's component to
+  recover: with the LLM loaded, that restart is the case above that is not
+  fixed.
+
+  The container restart interrupts running workflows and unloads the vision
+  models. The new backend does not load them when it starts. Each one reads
+  `UNKNOWN`, which means not loaded, in `GET /feature-configurations` and on
+  the **Deployed models** page until its load is requested:
+
+  - **A workflow run that uses the model requests it,** and waits for the
+    model to be READY before its pipeline starts. A continuous workflow that
+    is running requests the load of its model itself, two minutes after the
+    backend starts at the earliest. The exception is a workflow defined in
+    the device's web UI with a digital input as its trigger: its run
+    requests the load and does not wait for it. By the code that run fails,
+    so for such a workflow, request the load with the start route and wait
+    for READY before the next trigger.
+  - **A call to the device API's start route requests it,** one model per
+    call. The **Deployed models** page has no action for this. On a device
+    with local login and no token authentication the call needs a bearer
+    token (`-H "Authorization: Bearer <token>"`), and answers 401 without
+    one. The API is plaintext there, but a call made on the device, against
+    `http://localhost:5000`, keeps the token off the network. On a device
+    with token authentication the device API listens on port 5443 with TLS
+    and not on port 5000, so the call goes to `https://<device>:5443` and
+    needs the token there. The model name is the ID that page shows:
+
+    ```bash
+    curl -s http://<device>:5000/feature-configurations/models/<model-name>/start
+    ```
+
+  What devices were seen to do, and what is not verified:
+
+  - The wait was checked on a JetPack 6 device with three vision models and
+    a 7B LLM. After a container restart there, the vision models read
+    `UNKNOWN` for as long as they were watched, about 26 minutes at the
+    longest, on builds with and without the wait. In that time no workflow
+    run was started and the start route was not called, and the device's
+    continuous workflow was paused. The vision models were READY again after
+    the next LocalServer restart, which restarts every model component. Both
+    times that restart was a deployment that changed LocalServer's version.
+  - A run's load request was seen on a JetPack 7 device, and the start route
+    on a JetPack 6 device with no LLM deployed.
+  - A continuous workflow's own request was seen after a backend restart on
+    a JetPack 5 device on 2026-09-30, with the backend patched in place. On
+    a JetPack 7 device and an amd64 device on 2026-10-02, continuous
+    workflows waited for their model after a backend restart and resumed
+    about 130 s after it. No JetPack 6 device is on record with either.
+  - The digital-input run that does not wait, and its failure, are known
+    from the code only.
+  - **Not verified:** a run's load request, a continuous workflow's own
+    request and the start route on a JetPack 6 device with an LLM loaded,
+    which is the state this recovery leaves.
+  - **Not verified,** because the check of the wait tried neither:
+    requesting the LLM's load again, and restarting the LLM's component,
+    while the LLM is `FAILED`.
+
+  On a build without the wait, a LocalServer restart ends with the LLM
+  `FAILED` again, so do not use one there to reload the vision models. The
+  code paths and each observation are in
+  [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
 
 ## Remote Device Access (SSH)
 

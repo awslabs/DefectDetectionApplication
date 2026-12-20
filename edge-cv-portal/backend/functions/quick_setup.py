@@ -45,6 +45,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 import rate_limiter
+import iot_policies
 import token_exchange_role
 import token_service
 from session_policy import build_session_policy, build_tes_preparation_policy
@@ -553,13 +554,16 @@ def exchange_credentials(registration, event, now):
            outlive the token (Req 5.1, 5.2, 5.3). Any STS/lookup failure here
            returns an issuance error and leaves the token UNCONSUMED so the
            Setup_Bundle can retry within the remaining lifetime (Req 5.7).
-        3. Prepare the Greengrass token exchange role server-side
-           (:func:`_prepare_token_exchange_role`). The station's session
-           policy carries no IAM write action, so the Lambda writes the
-           role's inline policies itself and, for same-account use cases,
-           first creates the role, its role alias and its access policy when
-           they are missing. A failure discards the minted credentials and
-           leaves the token unconsumed, as in step 2.
+        3. Prepare the Greengrass token exchange role and the shared IoT
+           policies server-side (:func:`_prepare_station_resources`). The
+           station's session policy carries no IAM write action and no IoT
+           policy write, so the Lambda writes the role's inline policies
+           itself and, for same-account use cases, first creates the role,
+           its role alias and its access policy when they are missing, then
+           creates the Thing_Policy and the TES_Certificate_Policy or adds
+           the Shadow_Statement to the Thing_Policy (iot_policies.py). A
+           failure discards the minted credentials and leaves the token
+           unconsumed, as in step 2.
         4. Mint a per-registration ``report_secret`` for status reporting.
         5. Consume the token atomically — the linearization point (Req 5.4,
            5.5): a single conditional ``UpdateItem`` requiring the token hash
@@ -643,17 +647,18 @@ def exchange_credentials(registration, event, now):
                      exc_info=True)
         return create_response(502, {"error": "credential_issuance_failed"})
 
-    # 3. Prepare the token exchange role server-side. The credentials minted
-    #    above are discarded on failure and the token stays unconsumed, so the
-    #    exchange can be retried (Req 5.7).
+    # 3. Prepare the token exchange role and the shared IoT policies
+    #    server-side. The credentials minted above are discarded on failure
+    #    and the token stays unconsumed, so the exchange can be retried
+    #    (Req 5.7).
     try:
-        tes_role_prepared = _prepare_token_exchange_role(
+        tes_role_prepared, iot_policies_prepared = _prepare_station_resources(
             role_arn, external_id, registration_id, region, account_id,
             same_account,
         )
     except (ClientError, BotoCoreError, KeyError):
-        logger.error("Could not prepare the Greengrass token exchange role",
-                     exc_info=True)
+        logger.error("Could not prepare the Greengrass token exchange role "
+                     "or the IoT policies", exc_info=True)
         return create_response(503, {"error": "credential_issuance_failed"})
 
     # 4. Mint the per-registration report secret (Req 6 status reporting).
@@ -700,7 +705,8 @@ def exchange_credentials(registration, event, now):
     # 6. Return the credentials, report secret, and region. Expiration is a
     #    datetime from STS; serialize to ISO-8601 for the JSON body.
     #    tes_role_prepared tells run.sh that setup_station.sh can skip its own
-    #    token exchange role policy updates.
+    #    token exchange role policy updates, and iot_policies_prepared its own
+    #    thing policy check and repair.
     expiration = credentials.get("Expiration")
     return create_response(200, {
         "credentials": {
@@ -712,22 +718,28 @@ def exchange_credentials(registration, event, now):
         "report_secret": report_secret,
         "aws_region": region,
         "tes_role_prepared": tes_role_prepared,
+        "iot_policies_prepared": iot_policies_prepared,
     })
 
 
-def _prepare_token_exchange_role(role_arn, external_id, registration_id,
-                                 region, account_id, same_account):
-    """Prepare the Greengrass token exchange role for this exchange.
+def _prepare_station_resources(role_arn, external_id, registration_id,
+                               region, account_id, same_account):
+    """Prepare the Greengrass token exchange role and the shared IoT policies
+    for this exchange, in one Preparation Session.
 
     Assumes the same role as the station's credentials (with the same
     external id), but narrowed by ``build_tes_preparation_policy`` to the
-    role, its access policy and its role alias. These credentials stay in
-    the Lambda. Same-account use cases get the full preparation; a
-    cross-account DDAPortalAccessRole can only write the role's inline
-    policies (see token_exchange_role.prepare).
+    role, its access policy, its role alias and the two IoT policies. These
+    credentials stay in the Lambda. Same-account use cases get the full
+    preparation; a cross-account DDAPortalAccessRole can only write the
+    role's inline policies (see token_exchange_role.prepare) and holds no IoT
+    policy permission, so a cross-account exchange prepares no IoT policy
+    and the station keeps its own thing policy check.
 
     Returns:
-        True when setup_station.sh can skip its own role policy updates.
+        ``(tes_role_prepared, iot_policies_prepared)``: True when
+        setup_station.sh can skip its own role policy updates, and its own
+        thing policy check and repair.
 
     Raises:
         ClientError, BotoCoreError or KeyError when the session cannot be
@@ -742,12 +754,17 @@ def _prepare_token_exchange_role(role_arn, external_id, registration_id,
     if external_id:
         assume_params["ExternalId"] = external_id
     session = sts.assume_role(**assume_params)["Credentials"]
-    return token_exchange_role.prepare(
+    iot = create_boto3_client("iot", session, region)
+    tes_role_prepared = token_exchange_role.prepare(
         create_boto3_client("iam", session, region),
-        create_boto3_client("iot", session, region),
+        iot,
         account_id,
         create_missing=same_account,
     )
+    if not same_account:
+        return tes_role_prepared, False
+    iot_policies.prepare(iot, region, account_id)
+    return tes_role_prepared, True
 
 
 def _record_target_architecture(device_name, usecase_id, target_architecture, now):

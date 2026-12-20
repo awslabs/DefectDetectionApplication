@@ -108,13 +108,19 @@ class WorkflowWatcher:
         self._plugins_root = plugins_root
         # Camera_Binding resolution (camera-registry-sync Requirements
         # 10.2, 10.4, 11.1). ``binding_store`` is a CameraBindingStore (or
-        # a fake exposing ``bindings_for``/``invalidate``); when None the
-        # feature is unwired and every document registers exactly as
-        # before. ``inventory_provider`` is a zero-argument callable
+        # a fake exposing ``bindings_for``/``invalidate``/``refresh``);
+        # when None the feature is unwired and every document registers
+        # exactly as before. ``inventory_provider`` is a zero-argument callable
         # returning the device-local Camera_Source inventory (the
         # ``build_inventory`` merge) — injectable for tests.
         self.binding_store = binding_store
         self._inventory_provider = inventory_provider
+        # The registration ids the previous scan found (None before the
+        # first scan). A later scan that finds a new artifact set refreshes
+        # the bindings first: the Portal writes a deployment's
+        # Camera_Bindings to the shadow just before it creates the
+        # deployment, so the store's cached read predates them.
+        self._known_registration_ids: Optional[set] = None
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         # registration id -> reason, reported for invalid artifact sets.
@@ -219,6 +225,7 @@ class WorkflowWatcher:
         state. Rows and executions are never deleted.
         """
         artifact_sets = discovery.scan_workflow_root(self._root)
+        self._refresh_bindings_for_new_artifact_sets(artifact_sets)
         touched: List[str] = []
         session = self._session_factory()
         try:
@@ -269,6 +276,26 @@ class WorkflowWatcher:
             session.close()
         self._notify_registrations_listeners()
         return touched
+
+    def _refresh_bindings_for_new_artifact_sets(self, artifact_sets) -> None:
+        """Have the store read the bindings again when this scan finds an
+        artifact set the previous scan did not (a deployment delivered a
+        workflow version), so it resolves against the shadow as it is now
+        and not against a read made before the Portal wrote its bindings.
+        The cached bindings stay in use if that read fails. The first scan
+        only records what it finds: the store has no read to refresh
+        yet."""
+        current = {
+            registration_id_for(s.workflow_id, s.version) for s in artifact_sets
+        }
+        known = self._known_registration_ids
+        self._known_registration_ids = current
+        if known is None or self.binding_store is None or not (current - known):
+            return
+        try:
+            self.binding_store.refresh()
+        except Exception:  # noqa: BLE001 - store isolation (11.2)
+            logger.exception("Could not refresh the camera-binding cache")
 
     def _notify_registrations_listeners(self) -> None:
         """Invoke the additive registration-change listeners, each

@@ -32,7 +32,7 @@ import os
 import zipfile
 import time
 from datetime import datetime
-from fastapi import APIRouter, Depends, Path, HTTPException, Query
+from fastapi import APIRouter, Depends, Path, HTTPException, Query, Request
 from pydantic import BaseModel
 from typing import Optional, List
 from starlette.responses import FileResponse
@@ -51,7 +51,8 @@ from model.workflow import Workflow
 from utils.server_setup import workflow_accessor, inference_result_accessor
 from utils.get_is_triton import get_is_triton
 from workflow_engine import run_artifacts
-from workflow_engine.models import WorkflowExecution
+from workflow_engine.clips import media as clip_media
+from workflow_engine.models import WorkflowExecution, WorkflowRegistration
 
 unauthenticated_router = APIRouter()
 
@@ -297,6 +298,56 @@ def load_workflow_execution_node_image(
             f"Error: 'Image not found'."
         ),
     )
+
+
+@unauthenticated_router.get(
+    "/workflows/registrations/{registration_id}/clips/{clip_id}/media"
+)
+def load_workflow_clip_media(
+    registration_id: str,
+    clip_id: str,
+    request: Request,
+    download: bool = False,
+    token: str = None,
+    db: Session = Depends(get_db),
+):
+    """Serve the media of one clip published for the registration's
+    workflow, with HTTP byte ranges (deployed-workflow-clip-playback
+    Requirements 4 to 6).
+
+    On the unauthenticated_router with token-in-query, as the image routes
+    above: a browser ``<video>`` cannot attach an Authorization header any
+    more than an ``<img>`` can. The token is checked first, so a request
+    without a valid credential reads neither the database nor a file.
+
+    The clip folder is named by the ``workflow_id`` of the registration's
+    database row, and ``clip_id`` is validated by the clip store, which
+    opens the file without following a link. ``download=true`` answers
+    ``Content-Disposition: attachment``. 404 with one message for an
+    unknown registration, a ``clip_id`` that is not a clip id, and a clip
+    that is not published.
+
+    The answer is sent for as long as the browser plays or holds the clip,
+    and a newer FastAPI ends the database dependency only after that. So
+    the session is closed here, as soon as the registration is read: an
+    answer in flight holds no database connection."""
+    validate_token_in_query_param(token)
+
+    registration = db.get(WorkflowRegistration, registration_id)
+    workflow_id = registration.workflow_id if registration is not None else None
+    db.close()
+    response = None
+    if workflow_id is not None:
+        response = clip_media.media_response(
+            workflow_id,
+            clip_id,
+            request.headers.get("range"),
+            request.headers.get("if-range"),
+            download=download,
+        )
+    if response is None:
+        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="Clip not found")
+    return response
 
 
 class RetrainInputImagesRequest(BaseModel):

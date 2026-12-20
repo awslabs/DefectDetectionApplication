@@ -1,8 +1,8 @@
 # Run the LocalServer build gate's test suites that need no built image, the
 # station setup suites, the llama.cpp runtime suites, the access log status
 # test, the vLLM HF cache suites, the amd64Nvidia lifecycle parity test, the
-# build script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
-# suites and the dda_triton suites.
+# workflow clip suites, the build script suites, the vLLM model reload suites,
+# the JP6 vLLM KV cache OOM suites and the dda_triton suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -11,9 +11,9 @@
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
 # interpreter on every target but JP6), then the station setup suites, the
 # llama.cpp runtime suites, the access log status test, the vLLM HF cache
-# suites, the amd64Nvidia lifecycle parity test, the build script suites, the
-# vLLM model reload suites, the JP6 vLLM KV cache OOM suites and the
-# dda_triton suites.
+# suites, the amd64Nvidia lifecycle parity test, the workflow clip suites, the
+# build script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
+# suites and the dda_triton suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -89,7 +89,7 @@ jobs:
       # also ships.
       #
       # requirements-test-venv.txt is for a virtual environment that holds
-      # the backend's FastAPI, uvicorn and httpx as well. Five steps run in
+      # the backend's FastAPI, uvicorn and httpx as well. Six steps run in
       # it. The job's interpreter does not get those packages, so that no
       # other step gains a package that would make its skipped tests run.
       #
@@ -255,6 +255,33 @@ jobs:
         run: |
           python -m pytest --noconftest -p no:cacheprovider -v \
             test/backend-test/deploy_reliability/test_amd64_nvidia_lifecycle_parity.py
+
+      # The tests of the workflow clips, by name pattern: the files
+      # test_clip_*.py of test/backend-test/workflow_engine, which no build
+      # runs. They cover the clip store and its records, the media response
+      # with byte ranges, the bound on the clip folder, the two routes, the
+      # start-up wiring, and the clip uploader against a stand-in for S3. The
+      # directory's other files do not run here. A new file of that name
+      # pattern does, so it must pass without the image.
+      #
+      # The step runs in the virtual environment, as the llama.cpp step
+      # does: a test file that fails collection fails this required check.
+      # The clip modules, the two routes and the backend modules they import
+      # need FastAPI, uvicorn, httpx, pydantic, SQLAlchemy, structlog,
+      # asgi-correlation-id, PyYAML and marshmallow, and of these the job's
+      # interpreter holds PyYAML alone. requirements-test-venv.txt has
+      # SQLAlchemy and its dependency greenlet for this step: the other
+      # steps pass without them. PYTHONPATH is the gate's. Without the
+      # conftest files Hypothesis runs with its own settings: 100 examples
+      # for a property, and on a runner the same examples in every run.
+      - name: Workflow clip suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
+            -p no:cacheprovider -v \
+            test/backend-test/workflow_engine/test_clip_*.py
 
       # The tests in test/backend-test/build_save_pkgs, by directory:
       # build-custom.sh's image save block, the sha256 of

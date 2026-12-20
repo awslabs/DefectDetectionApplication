@@ -58,6 +58,10 @@ import tuning_settings
 # deployments.py: the PUT hook keeps the use case's statements in step with
 # its buckets, DELETE removes them.
 import device_grants
+# Bucket CORS for the portal origin (shared layer), the rule the upload
+# handlers add before they sign a presigned PUT; create_s3_bucket sets it on
+# the bucket it creates, so the labeling tool and uploads work from the start.
+from s3_cors import ensure_bucket_cors
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -1326,7 +1330,9 @@ def create_s3_bucket(event, user):
     too), ABAC is enabled, the tags are read back with the bounded retry and,
     only if S3 did not return them, written once more with the S3 Control
     TagResource API; a bucket whose tags cannot be confirmed is never
-    attached (500 `bucket_tagging_failed`).
+    attached (500 `bucket_tagging_failed`). A created bucket then gets the
+    portal origin's CORS rule (s3_cors.ensure_bucket_cors), reported as
+    `cors` ('configured' or 'failed'; a failure does not fail the request).
     """
     try:
         body = json.loads(event.get('body', '{}'))
@@ -1504,10 +1510,18 @@ def create_s3_bucket(event, user):
             iam_reachable, remedy = _probe(
                 name, s3_client=s3, tagged=True, abac_enabled=abac_enabled, account_kind='portal',
                 scoping=data_plane_scoping(), just_enabled=(abac == 'enabled'))
+        # 8. CORS for the portal origin. A new bucket has no CORS rules, and
+        # without one the browser's preflight is refused: the labeling tool
+        # cannot load the bucket's images and Data Management uploads fail.
+        # The rule is the one the upload handlers add (s3_cors); the UseCases
+        # role holds the CORS actions under the same tag condition, so the
+        # call follows the probe, after ABAC is on. Non-fatal: the upload
+        # handlers add the rule again before they sign a URL.
+        cors = 'configured' if ensure_bucket_cors(s3, name) else 'failed'
         bucket = {'name': name, 'region': region, 'portal_created': True, 'tags': tag_keys,
                   'abac': abac, 'added_to_usecase': added_to_usecase,
                   'tagged': True, 'abac_enabled': abac_enabled,
-                  'iam_reachable': iam_reachable, 'remedy': remedy}
+                  'iam_reachable': iam_reachable, 'remedy': remedy, 'cors': cors}
         if add_error is not None:
             bucket['add_error'] = add_error
         return create_response(201, {'bucket': bucket})

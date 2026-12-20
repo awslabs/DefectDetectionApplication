@@ -127,6 +127,7 @@ def _patched_cp_call(dda_triton_exists, resources_exist):
         copytree_calls.append((src, dst, dirs_exist_ok))
 
     with patch("shutil.copy2", side_effect=lambda s, d: copy2_calls.append((s, d))), \
+         patch("utils.text_generation_engines.engine_binary_executable", return_value=False), \
          patch("shutil.copytree", side_effect=fake_copytree), \
          patch.object(ts.os, "makedirs", side_effect=lambda p: makedirs_calls.append(p)), \
          patch.object(ts.os.path, "exists", side_effect=fake_exists):
