@@ -47,7 +47,7 @@ name: Build gate suites
 
 on:
   push:
-    branches: [main]
+    branches: [main, docs/sign-in-model-loading]
   pull_request:
 
 permissions:
