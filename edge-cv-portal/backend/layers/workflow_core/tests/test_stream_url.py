@@ -10,6 +10,7 @@ Requirements: 1.3, 2.1, 2.2, 6.1, 6.3, 10.6.
 """
 
 import re
+import time
 
 import pytest
 
@@ -278,6 +279,104 @@ def test_redaction_is_total():
     assert redact("") == ""
     assert redact(None) is None
     assert redact(7) == 7
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        # A scheme begins at the first letter of its run of scheme characters;
+        # digits, '+', '.' and '-' before that letter stay as they are.
+        ("1rtsp://user:pw@host/live", "1rtsp://***@host/live"),
+        ("10.0.0.5.rtsp://user:pw@host", "10.0.0.5.rtsp://***@host"),
+        ("-rtsp://user:pw@host/live", "-rtsp://***@host/live"),
+        ("9-9.9+a://user@host", "9-9.9+a://***@host"),
+        # A URL glued to the text before it.
+        ("url=rtsp://user:pw@host/live", "url=rtsp://***@host/live"),
+        ("xrtsp://user:pw@host/live", "xrtsp://***@host/live"),
+        ("see_rtsp://user:pw@host", "see_rtsp://***@host"),
+        # Schemes that hold '+', '.', '-' and digits.
+        ("svn+ssh://user@host/repo", "svn+ssh://***@host/repo"),
+        ("a.b-c+d1://u@h", "a.b-c+d1://***@h"),
+        # Two URLs, the second right behind the first one's '@'.
+        ("rtsp://a@rtsp://b@host/live", "rtsp://***@rtsp://***@host/live"),
+        ("a://b://c@d", "a://b://***@d"),
+        # User information that is '@' itself.
+        ("rtsp://@@host", "rtsp://***@host"),
+        # No letter before '://' is no scheme, and nothing is masked.
+        ("123://user@host", "123://user@host"),
+        ("+.-://user@host", "+.-://user@host"),
+        ("://user@host", "://user@host"),
+    ],
+)
+def test_redaction_finds_the_scheme_at_the_first_letter_of_its_run(text, expected):
+    assert redact(text) == expected
+
+
+#: Length of the long texts below, in characters.
+_LONG = 32000
+
+#: CPU seconds that one ``redact`` of such a text may take. The rule for
+#: URL user information reads a run of scheme characters a fixed number
+#: of times; when it tried a scheme from every letter of a run, its time
+#: grew with the square of the run's length. The bound lies well above
+#: the one and well below the other. The time is the calling thread's CPU
+#: time, which does not grow while the thread waits for a busy machine.
+_CPU_SECONDS_ALLOWED = 0.25
+
+_RUN = "A" * _LONG
+_HALF_RUN = "A" * (_LONG // 2)
+
+_LONG_TEXTS = [
+    ("a run of letters", _RUN, _RUN),
+    (
+        "a run of letters, digits, '+', '.' and '-'",
+        "aB3+.-" * (_LONG // 6),
+        "aB3+.-" * (_LONG // 6),
+    ),
+    (
+        "a run of hexadecimal digits",
+        "0123456789abcdef" * (_LONG // 16),
+        "0123456789abcdef" * (_LONG // 16),
+    ),
+    (
+        "a run that ends in '://', before an authority without '@'",
+        _HALF_RUN + "://" + _HALF_RUN,
+        _HALF_RUN + "://" + _HALF_RUN,
+    ),
+    (
+        "a run, then a URL with user information",
+        _RUN + " rtsp://admin:s3cr3tpw@cam.local:554/live",
+        _RUN + " rtsp://***@cam.local:554/live",
+    ),
+    (
+        "a run that is the scheme of a URL with user information",
+        _RUN + "://admin:s3cr3tpw@cam.local/live",
+        _RUN + "://***@cam.local/live",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [(text, expected) for _name, text, expected in _LONG_TEXTS],
+    ids=[name for name, _text, _expected in _LONG_TEXTS],
+)
+def test_redaction_of_a_long_text_stays_within_the_cpu_time_bound(text, expected):
+    """``redact`` masks a long text as it masks a short one, and stays
+    within the bound on its CPU time.
+
+    Up to three tries, so that one slow try (a garbage collection inside
+    the call, say) does not fail the test; the fastest one counts.
+    """
+    measured = []
+    for _try in range(3):
+        began = time.thread_time()
+        result = redact(text)
+        measured.append(time.thread_time() - began)
+        assert result == expected
+        if measured[-1] < _CPU_SECONDS_ALLOWED:
+            break
+    assert min(measured) < _CPU_SECONDS_ALLOWED, measured
 
 
 # ---------------------------------------------------------------------------
