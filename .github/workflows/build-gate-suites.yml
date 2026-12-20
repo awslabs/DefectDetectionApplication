@@ -47,7 +47,7 @@ name: Build gate suites
 
 on:
   push:
-    branches: [main, fix-sdk-builder-six]
+    branches: [main]
   pull_request:
 
 permissions:
