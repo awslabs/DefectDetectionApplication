@@ -1,6 +1,53 @@
 ARG OS
-FROM public.ecr.aws/ubuntu/ubuntu:${OS}
+# The base image. For Ubuntu 22.04 it is named by digest: the tag 22.04 moves
+# to a newer image every few weeks, and apt cannot install from a snapshot
+# that is older than the base image's own packages. Any other value of OS
+# gives that release's tag, as before. The substitution needs the Dockerfile
+# syntax 1.7 (Docker Engine 26 or later).
+FROM public.ecr.aws/ubuntu/ubuntu:${OS/22.04/22.04@sha256:bea3e9ce454d8bbd1fc005efd77dd06e9ac3bcdeceb3efd9d2e0c7d6fc1a11e7}
 ENV DEBIAN_FRONTEND=noninteractive
+# ── Pinned system packages ──────────────────────────────────────────────────
+# This file builds two images: the amd64 component on Ubuntu 22.04, which the
+# Build Fleet builds, and the generic arm64 component. The system packages of
+# the first are held; the second installs as it always did.
+# An apt step installs what Ubuntu's archive offers on the day of the build.
+# In a build for amd64 on Ubuntu 22.04, apt_snapshot/use_apt_snapshot.sh
+# points this image's apt sources at Ubuntu's snapshot service instead, at the
+# timestamps of apt_snapshot/amd64/snapshots: every apt step below, the apt
+# calls inside the install scripts included, then installs what it installed
+# for the image that apt_snapshot/amd64/dpkg-packages.list describes. The file
+# names one timestamp for each group of apt steps: `early` for the steps down
+# to `COPY requirements.txt`, `main` for the steps from `COPY edgeagent` on,
+# and `late` from the apt step after the application code on. In a build for
+# another architecture or another Ubuntu release the script says so and
+# changes nothing, and each step that exists for the snapshot is skipped.
+#   * The script runs before the first apt step, and again after the line
+#     that adds the toolchain PPA, before apt reads the new source.
+#   * After the last step that installs a system package the script puts the
+#     sources back (`restore`), and check_dpkg_packages.py fails the build
+#     when the image holds anything other than what the list names (see the
+#     end of this file).
+#   * This base image has no CA certificates, and the snapshot service
+#     answers over https only. So the script's first call makes one fetch
+#     without the check of the server's TLS certificate: one `apt-get update`
+#     that reads the `main` indexes of the snapshot and nothing else, and one
+#     `apt-get install` of `ca-certificates`, which brings `openssl` with it.
+#     The check is off for these two commands and for the host of the
+#     snapshot service only, and no apt configuration is written. What still
+#     vouches for the two packages is what vouches for every package of this
+#     image: apt checks the signature of Ubuntu's archive key on each index,
+#     with the key that the base image holds, and the SHA256 of each package
+#     against that index. Neither check is switched off. Every apt command
+#     after the fetch checks the certificate. use_apt_snapshot.sh says more
+#     at its head.
+# test/backend-test/build_save_pkgs/test_apt_snapshot.py fails when an apt
+# step stands before the script or a source is added without it. How a
+# timestamp changes: README.md, section 4.9.
+# The script and the timestamps are copied here, before the first apt step:
+# a changed timestamp reruns every step below.
+COPY apt_snapshot/use_apt_snapshot.sh /apt_snapshot/use_apt_snapshot.sh
+COPY apt_snapshot/amd64/snapshots /apt_snapshot/amd64/snapshots
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64/snapshots early
 RUN apt-get update && apt-get install -y software-properties-common wget build-essential cmake libffi-dev zlib1g-dev libssl-dev libsqlite3-dev gdb
 RUN apt-get update
 RUN wget https://www.python.org/ftp/python/3.11.9/Python-3.11.9.tgz
@@ -14,6 +61,7 @@ RUN update-alternatives --install /usr/local/bin/python3 python3 /usr/local/bin/
     && update-alternatives --set python3 /usr/local/bin/python3.11
 
 RUN add-apt-repository ppa:ubuntu-toolchain-r/test -y && \
+    sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64/snapshots early && \
     apt-get update && \
     apt install gcc-11 g++-11 -y && \
     rm /usr/bin/gcc && \
@@ -29,6 +77,9 @@ COPY dda_triton/model_conversion_requirements.txt ./model_conversion_requirement
 
 COPY edge_ml1_p_camera_management ./edge_ml1_p_camera_management
 COPY edgeagent ./edgeagent
+# From here on the apt steps read the snapshot of the group `main` (see
+# "Pinned system packages" above).
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64/snapshots main
 # Pre-install the PINNED awscrt==0.36.1 (the exact transitive dep of
 # awsiotsdk==1.31.0) from its official manylinux wheel. The old JetPack-4-era
 # awscrt==0.14.7 source-build (with the libcrypto.a shuffle to dodge the
@@ -136,6 +187,9 @@ COPY lyra_anomalies_mask_utils ./lyra_anomalies_mask_utils
 COPY lyra_science_processing_utils ./lyra_science_processing_utils
 CMD ["python3.11", "app.py"]
 
+# The apt step below, and every apt step after it, read the snapshot of the
+# group `late` (see "Pinned system packages" above).
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64/snapshots late
 # Temporary to fix CVE-2024-24806 and CVE-2024-0553 until slim-buster base image is fixed
 RUN apt-get update \
     # Install build tools (if needed for compiling)
@@ -149,7 +203,37 @@ RUN apt-get update \
 ## TODO: Remove copy edgemlsdk files here. Change to direct build in Docker
 # To test and build - Copy artifacts file to /src/backend/edgemlsdk
 COPY edgemlsdk ./edgemlsdk
+# The SDK builder hands over one Ubuntu package as a file, liborc-0.4-0, which
+# it took from the live archive on the day it was built, and
+# install_edgemlsdk.sh installs that file with dpkg. In a build that uses the
+# snapshot, put the snapshot's package in its place, so that the image keeps
+# the version that apt installed above (see "Pinned system packages").
+RUN if sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64/snapshots applies; then \
+        apt-get update && cd /tmp && apt-get download liborc-0.4-0 && \
+        mv /tmp/liborc-0.4-0_*.deb /edgemlsdk/liborc-0.4-0.deb && rm -rf /var/lib/apt/lists/*; \
+    fi
 RUN ./edge_ml1_p_camera_management/install_edgemlsdk.sh
+# The step above is the last one that installs a system package (see "Pinned
+# system packages" above). The apt sources become those of the base image
+# again, so the image that ships reads the live archive as it always did.
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64/snapshots restore
+# The pinned-package check: check_dpkg_packages.py compares dpkg's status
+# file with apt_snapshot/amd64/dpkg-packages.list and fails the build on any
+# difference: another version, another status, a package that the list does
+# not name, a listed package that is missing. Every check of this step runs
+# before the step fails, so one build reports every difference. The list
+# describes the image for amd64 on Ubuntu 22.04; any other build skips the
+# check and says so. The list is copied here, not with the timestamps, so
+# that a corrected list does not rerun the installs.
+COPY apt_snapshot/amd64/dpkg-packages.list /apt_snapshot/amd64/dpkg-packages.list
+COPY check_dpkg_packages.py ./
+RUN rc=0; \
+    if sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64/snapshots applies; then \
+        python3.11 check_dpkg_packages.py /apt_snapshot/amd64/dpkg-packages.list || rc=1; \
+    else \
+        echo "check_dpkg_packages: skipped: the list describes the image for amd64 on Ubuntu 22.04, which this build is not"; \
+    fi; \
+    exit $rc
 COPY dlr_disable_phone_home.py ./
 RUN python3.11 dlr_disable_phone_home.py
 
