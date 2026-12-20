@@ -13,6 +13,33 @@ RUN if [ -f /usr/bin/py3compile ]; then mv /usr/bin/py3compile /usr/bin/py3compi
     if [ -f /usr/bin/py3clean ]; then mv /usr/bin/py3clean /usr/bin/py3clean.bak && \
     echo '#!/bin/sh' > /usr/bin/py3clean && chmod +x /usr/bin/py3clean; fi
 
+# ── Pinned system packages ──────────────────────────────────────────────────
+# An apt step installs what Ubuntu's archive offers on the day of the build.
+# apt_snapshot/use_apt_snapshot.sh points this image's apt sources at Ubuntu's
+# snapshot service instead, at the timestamps of apt_snapshot/jp5/snapshots:
+# every apt step below, the apt calls inside the install scripts included,
+# then installs what it installed for the image that
+# apt_snapshot/jp5/dpkg-packages.list describes. The file names one timestamp
+# for each group of apt steps: `early` for the steps down to
+# `COPY requirements.txt`, `main` for the steps from `COPY edgeagent` on, and
+# `onnxruntime` from the ONNX Runtime step on.
+#   * The script runs before the first apt step, and again after the line
+#     that adds the toolchain PPA, before apt reads the new source.
+#   * After the last step that installs a system package the script puts the
+#     sources back (`restore`), and check_dpkg_packages.py fails the build
+#     when the image holds anything other than what the list names (see near
+#     the end of this file).
+#   * The base image is named by digest above. NVIDIA's packages come with
+#     it, and the check holds them.
+# test/backend-test/build_save_pkgs/test_apt_snapshot.py fails when an apt
+# step stands before the script or a source is added without it. How a
+# timestamp changes: README.md, section 4.9.
+# The script and the timestamps are copied here, before the first apt step:
+# a changed timestamp reruns every step below.
+COPY apt_snapshot/use_apt_snapshot.sh /apt_snapshot/use_apt_snapshot.sh
+COPY apt_snapshot/jp5/snapshots /apt_snapshot/jp5/snapshots
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp5/snapshots early
+
 # Purge the base image's half-configured python3 apt packages, then install the
 # toolchain + the dev libraries needed to compile CPython 3.11 from source later
 # (focal/arm64 has no apt python3.11). python3 stays the distro python through the
@@ -30,6 +57,7 @@ RUN apt-get update
 # Add toolchain PPA directly to avoid add-apt-repository Python issues
 RUN echo "deb https://ppa.launchpadcontent.net/ubuntu-toolchain-r/test/ubuntu focal main" > /etc/apt/sources.list.d/ubuntu-toolchain-r-test.list && \
     apt-key adv --keyserver keyserver.ubuntu.com --recv-keys 1E9377A2BA9EF27F && \
+    sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp5/snapshots early && \
     apt-get update && \
     apt install gcc-11 g++-11 -y && \
     rm /usr/bin/gcc && \
@@ -44,6 +72,10 @@ COPY requirements.txt ./
 
 COPY edge_ml1_p_camera_management ./edge_ml1_p_camera_management
 COPY edgeagent ./edgeagent
+
+# From here on the apt steps read the snapshot of the group `main` (see
+# "Pinned system packages" above).
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp5/snapshots main
 
 # Run apt installs from prereqs while python3 is still 3.8 (avoids py3compile segfault)
 RUN apt-get update -y && \
@@ -147,6 +179,10 @@ RUN pip install --no-cache-dir 'setuptools<81'
 # unaffected (engines are imported lazily per-runner).
 ARG ONNXRUNTIME_SPEC=onnxruntime==1.16.3
 ARG ONNXRUNTIME_GPU=0
+# The apt calls of install_onnxruntime_gpu.sh, and every apt step after it,
+# read the snapshot of the group `onnxruntime` (see "Pinned system packages"
+# above).
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp5/snapshots onnxruntime
 RUN if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
         JETPACK_MAJOR=5 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
     else \
@@ -247,7 +283,35 @@ CMD ["python3.11", "app.py"]
 ## TODO: Remove copy edgemlsdk files here. Change to direct build in Docker
 # To test and build - Copy artifacts file to /src/backend/edgemlsdk
 COPY edgemlsdk ./edgemlsdk
+# The SDK builder hands over one Ubuntu package as a file, liborc-0.4-0, which
+# it took from the live archive on the day it was built, and
+# install_edgemlsdk.sh installs that file with dpkg. Put the snapshot's
+# package in its place, so that the image keeps the version that apt
+# installed above (see "Pinned system packages").
+RUN apt-get update && cd /tmp && apt-get download liborc-0.4-0 && \
+    mv /tmp/liborc-0.4-0_*.deb /edgemlsdk/liborc-0.4-0.deb && rm -rf /var/lib/apt/lists/*
 RUN ./edge_ml1_p_camera_management/install_edgemlsdk.sh
+# The step above is the last one that installs a system package (see "Pinned
+# system packages" above). The apt sources become those of the base image
+# again, so the image that ships reads the live archive as it always did.
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp5/snapshots restore
+# The pinned-package check: check_dpkg_packages.py compares dpkg's status
+# file with apt_snapshot/jp5/dpkg-packages.list and fails the build on any
+# difference: another version, another status, a package that the list does
+# not name, a listed package that is missing. Every check of this step runs
+# before the step fails, so one build reports every difference. The list
+# describes the image with the GPU onnxruntime and without a vLLM layer; any
+# other build skips the check and says so. The list is copied here, not with
+# the timestamps, so that a corrected list does not rerun the installs.
+COPY apt_snapshot/jp5/dpkg-packages.list /apt_snapshot/jp5/dpkg-packages.list
+COPY check_dpkg_packages.py ./
+RUN rc=0; \
+    if [ "$ONNXRUNTIME_GPU" = "1" ] && [ "$VLLM_ENABLE" != "1" ]; then \
+        python${PYTHON_VERSION} check_dpkg_packages.py /apt_snapshot/jp5/dpkg-packages.list || rc=1; \
+    else \
+        echo "check_dpkg_packages: skipped (ONNXRUNTIME_GPU=${ONNXRUNTIME_GPU}, VLLM_ENABLE=${VLLM_ENABLE}): the list describes the image with the GPU onnxruntime and without a vLLM layer"; \
+    fi; \
+    exit $rc
 COPY dlr_disable_phone_home.py ./
 RUN python${PYTHON_VERSION} dlr_disable_phone_home.py
 
