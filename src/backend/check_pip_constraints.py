@@ -78,7 +78,7 @@ _LINE = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)==([A-Za-z0-9][
 WHAT_TO_DO = (
     "The lists in src/backend/pip_constraints fix every Python package that pip installs into",
     "this image, and the image build stops when the image holds anything else. If the change",
-    'is wanted, change the lists: README.md, "Pinned Python packages in the JetPack 6 image".',
+    "is wanted, change the lists: README.md, section 4.8.",
     "If it is not, look for a pip step that names no list or the wrong one, and for a package",
     "that no list names: pip installs the newest version of such a package.",
 )
