@@ -33,7 +33,7 @@ urllib3==2.8.0
 # shows whether the suites pass with it.
 certifi==2026.11.20
 charset-normalizer==3.5.3
-hypothesis==6.176.1
+hypothesis==6.177.1
 idna==3.22
 iniconfig==2.3.1
 packaging==26.4
