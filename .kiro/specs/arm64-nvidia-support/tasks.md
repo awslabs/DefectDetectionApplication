@@ -8,7 +8,7 @@ Feature floors and the vLLM flag are changed after the validation, in a separate
 
 ## Tasks
 
-- [ ] 1. Spike on the Reference_Device (go or no-go)
+- [ ] 1. Spike on the Reference_Device (go or no-go). 1.1, 1.2 and 1.4 done on 2026-12-22: go, with D1 amended (see `verification-notes.md`); 1.3 open
   - [ ] 1.1 Check the host under WSL2
     - Run `nvidia-smi`, `systemctl is-system-running`, `docker info` and `docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-devel-ubuntu24.04 nvidia-smi`
     - Record the Windows and WSL versions, the WSL settings in use, the NVIDIA driver version, where `nvidia-smi` lives, whether it is on root's PATH under `sudo`, and the kernel release string
@@ -34,9 +34,17 @@ Feature floors and the vLLM flag are changed after the validation, in a separate
     - Source the helper and check every row of the table, including names that contain `arm64Nvidia`, `amd64Nvidia`, and generated strings with and without each token
     - **Validates: Requirements 1.1, 1.2, 1.3, 13.2**
   - [ ] 2.3 Update `build-custom.sh`
-    - The Ubuntu 22.04 pin for aarch64 names does not apply to the new flag; the staged ONNX Runtime wheel does; log the new flag with the others
+    - The Ubuntu 22.04 pin for aarch64 names does not apply to the new flag; the staged ONNX Runtime wheel does, from the `arm64nvidia` key; pass `ORT_CUDA_ARCHITECTURES` to the backend build; log the new flag with the others
     - Re-baseline `test/backend-test/build_save_pkgs/baselines/build_custom_save_masked.txt` by the existing protocol if the edit moves it
     - _Requirements: 1.4, 2.1, 2.2, 2.3, 2.4, 2.5_
+  - [ ] 2.4 Build ONNX Runtime for compute capability 12.1 (amended D1)
+    - `Dockerfile.jp7`: the `ORT_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_onnxruntime_gpu.sh` as `CUDA_ARCHITECTURES`; a gate that fails the build when the target's CUDA provider lacks `sm_121` code
+    - `install_onnxruntime_gpu.sh`, `onnxruntime_wheel_manifest.sh`, `onnxruntime-wheels.manifest`: the `arm64nvidia` line, selected by `ORT_WHEEL_LINE`, staged under `onnxruntime-wheels/arm64nvidia/`; its row is filled after the first source build
+    - Re-capture the JP7 Dockerfile baselines by the existing protocol; the JP7 image's contents do not change
+    - _Requirements: 2.4, 2.6, 2.7, 13.1_
+  - [ ] 2.5 Write tests of the ONNX Runtime selection
+    - The manifest row chosen for JetPack 7 and for `arm64nvidia`, the staging keys, and the default `CUDA_ARCHITECTURES` of JetPack 7 when `ORT_CUDA_ARCHITECTURES` is empty
+    - _Requirements: 2.4, 2.7_
 
 - [ ] 3. Build entry points
   - [ ] 3.1 Add the target to `portal-build.sh`

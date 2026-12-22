@@ -51,8 +51,10 @@ Whether the JP7 image runs on the reference device's GPU under WSL2 has not been
 1. WHEN the Build_Script builds the ARM64_NVIDIA_Component, THE Build_Script SHALL build the edgemlsdk and backend images from the JP7_Image_Inputs, passing the build arguments it passes for the JetPack 7 target.
 2. THE Build_System SHALL NOT add a copy of `src/backend/Dockerfile.jp7` or `src/edgemlsdk/Dockerfile.jp7` for this target.
 3. WHEN the Build_Script builds the ARM64_NVIDIA_Component, THE Build_Script SHALL take the base-image Ubuntu release from the build host, as for the JetPack 7 target, and SHALL NOT apply the Ubuntu 22.04 pin it applies to arm64 component names without a JetPack token.
-4. WHEN the Build_Script builds the ARM64_NVIDIA_Component, THE Build_Script SHALL enable the GPU ONNX Runtime build by default, SHALL honor the existing `ONNXRUNTIME_GPU=0` opt-out, and SHALL stage and verify the JetPack-line 7 wheel of `onnxruntime-wheels.manifest` exactly as it does for the JetPack 7 target.
+4. WHEN the Build_Script builds the ARM64_NVIDIA_Component, THE Build_Script SHALL enable the GPU ONNX Runtime build by default, SHALL honor the existing `ONNXRUNTIME_GPU=0` opt-out, SHALL build ONNX Runtime with GPU code for compute capability 12.1, and SHALL stage and verify a wheel that `onnxruntime-wheels.manifest` lists for the ARM64 NVIDIA target, distinct from the JetPack 7 wheel.
 5. WHEN the ARM64_NVIDIA_Component build completes, THE Build_Script SHALL produce the archive `aws.edgeml.dda.LocalServer.arm64Nvidia-aarch64.zip` containing the backend image tar, the frontend image tar, `docker-compose.yaml` and the staged host scripts, with the integrity verification it applies to the other targets.
+6. IF the ONNX Runtime CUDA provider in the ARM64_NVIDIA_Component's backend image contains no GPU code for compute capability 12.1, THEN THE image build SHALL fail with a message naming the missing architecture.
+7. WHEN the JetPack 7 target is built after this change, THE Build_System SHALL build its ONNX Runtime for the same CUDA architectures and stage the same wheel as before this change.
 
 ### Requirement 3: Greengrass Recipe and Device Lifecycle
 

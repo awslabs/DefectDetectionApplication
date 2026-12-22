@@ -13,7 +13,7 @@ Everything else is identity: a component name, a recipe, a build target, an arch
 
 ### Key design decisions
 
-- **D1. No new Dockerfile.** The target builds from `src/backend/Dockerfile.jp7` and `src/edgemlsdk/Dockerfile.jp7`. A copy would have to be kept in step with JP7's pinned CUDA, cuDNN, TensorRT, ONNX Runtime and vLLM versions by hand. The Derivation_Helper selects the JP7 inputs for the new component name.
+- **D1. No new Dockerfile, but its own ONNX Runtime build (amended after the spike).** The target builds from `src/backend/Dockerfile.jp7` and `src/edgemlsdk/Dockerfile.jp7`. A copy would have to be kept in step with JP7's pinned CUDA, cuDNN, TensorRT, ONNX Runtime and vLLM versions by hand. The Derivation_Helper selects the JP7 inputs for the new component name. The spike showed that the JP7 image's ONNX Runtime CUDA provider contains GPU code for Thor (compute capability 11.0) only, so on a 12.1 GPU every model fails at its first inference. The target therefore passes a CUDA architecture list for 12.1 to the ONNX Runtime build that `Dockerfile.jp7` runs, and uses its own wheel. The JetPack 7 build keeps its architecture and its wheel.
 - **D2. Lifecycle from `recipe-amd64-nvidia.yaml`, configuration from `recipe-arm64-jp7.yaml`.** The x86 GPU recipe hard-codes `--profile generic_nvidia` and runs no Jetson service. The JP7 recipe's configuration matches the image. `TextGenerationGpus` is not carried over: it configures the llama.cpp GPU engine, which `Dockerfile.x86_64_nvidia` installs (`install_llamacpp_gpu.sh`) and `Dockerfile.jp7` does not.
 - **D3. `src/docker-compose.yaml` is not changed.** `backend_generic_nvidia` has no `platform:` pin and no `build:` section; it runs the `flask-app` image the build produced. If the device spike shows that the JP7 image needs something the service lacks, the change must keep `amd64Nvidia` behavior (Requirement 3.7).
 - **D4. Derivation precedence.** `arm64Nvidia` contains the token `Nvidia`, which today selects the x86 GPU target. The new case is tested before `*Nvidia*`.
@@ -41,24 +41,25 @@ Read or run on `main` at `d35d7952` from an arm64 build host. Line numbers are o
 | The Portal's build targets are `JP5`, `JP6`, `JP7`, `AMD64`, `AMD64_NVIDIA`; `JP7` alone requires Ubuntu 24.04 | `edge-cv-portal/backend/functions/build_domain.py` |
 | `DDA_LOCAL_SERVER_COMPONENTS` in `shared_components.py` has no `arm64JP7` entry | `git grep` |
 
-### Assumptions to verify on the Reference_Device
+### Assumptions tested on the Reference_Device
 
-None of these has been tested. Task 1 is the spike that tests them before the bulk of the work.
+Task 1 (the spike) tested these on 2026-12-22. The evidence is in `verification-notes.md`.
 
-| Id | Assumption | If false |
+| Id | Assumption | Result |
 |---|---|---|
-| A1 | The GPU is visible in the WSL2 distribution (`nvidia-smi`) and its driver supports CUDA 13.0 | No GPU target is possible under WSL2; the device runs `arm64` (CPU) or boots Ubuntu natively |
-| A2 | Docker in the distribution can start a container with `--gpus all`, and `nvidia-smi` runs in it | The GPU check of Requirement 6 and the `generic_nvidia` service need another mechanism |
-| A3 | The JP7 backend image starts under `backend_generic_nvidia`: without the host's `/usr/local/cuda` mounted over the image's, and with that service's `LD_LIBRARY_PATH` and `PYTHONPATH` | The service, or a new arm64 GPU service, sets what the image needs (D3) |
-| A4 | The cuDNN, TensorRT and ONNX Runtime builds in the JP7 image run on this GPU | The image needs different pins, which breaks D1 |
-| A5 | Under WSL2, systemd can run Greengrass as a service, and privileged containers with host networking behave as on bare metal | The documentation lists what differs; Requirement 12.2 may need extra host steps |
-| A6 | WSL2 exposes `nvidia-smi` at `/usr/lib/wsl/lib/nvidia-smi`, and the kernel release contains `microsoft` | The WSL probe and the WSL wording of the systemd message use what the device shows |
+| A1 | The GPU is visible in the WSL2 distribution (`nvidia-smi`) and its driver supports CUDA 13.0 | Holds: RTX Spark N1X, compute capability 12.1, driver 617.74 (CUDA 13.4) |
+| A2 | Docker in the distribution can start a container with `--gpus all`, and `nvidia-smi` runs in it | Holds, with Docker CE 29.10.2 and NVIDIA Container Toolkit 1.20.3 |
+| A3 | The JP7 backend image starts under `backend_generic_nvidia`: without the host's `/usr/local/cuda` mounted over the image's, and with that service's `LD_LIBRARY_PATH` and `PYTHONPATH` | Holds for the GPU libraries; the full application under Greengrass was not started |
+| A4 | The cuDNN, TensorRT and ONNX Runtime builds in the JP7 image run on this GPU | cuBLAS, cuDNN, TensorRT and PyTorch: hold. ONNX Runtime's CUDA provider: fails (`cudaErrorSymbolNotFound`), which amends D1 |
+| A5 | Under WSL2, systemd can run Greengrass as a service, and privileged containers with host networking behave as on bare metal | Partly tested: systemd services (the SSM agent, Docker) run and survive the laptop's sleep. Greengrass not installed yet. Once, WSL stopped the distribution while the laptop was idle (cause not known) |
+| A6 | WSL2 exposes `nvidia-smi` at `/usr/lib/wsl/lib/nvidia-smi`, and the kernel release contains `microsoft` | Holds; that `nvidia-smi` is not on root's PATH |
 
 Cameras under WSL2 (USB passthrough, GigE discovery) and reaching the LocalServer UI from the LAN are not assumptions of the design. They are observed and documented (Requirement 12.5).
 
 ### Out of scope
 
-- A llama.cpp GPU engine for arm64, and any change to what the JP7 image contains.
+- A llama.cpp GPU engine for arm64, and any change to what the JP7 image contains. `Dockerfile.jp7` gains the `ORT_CUDA_ARCHITECTURES` argument, whose default leaves the JP7 image as it is; its baselines are re-captured by the existing protocol.
+- DDA's GPU-fallback visibility treats a session that lists the CUDA provider as running on the GPU. The spike found a case where such a session fails every inference instead (verification notes, finding 3). Reporting that case is a separate change.
 - CSI cameras and other Jetson hardware interfaces.
 - A SageMaker Neo compilation target (the JP7 target has none either).
 - The missing `arm64JP7` entry in `shared_components.py`. It is reported to the owner as a separate finding.
@@ -111,15 +112,25 @@ Add `IS_ARM64_NVIDIA` (initialized to 0) and one case before `*Nvidia*`:
       IS_ARM64_NVIDIA=1
       JETPACK_ARG="7"          # the CUDA 13 / Ubuntu 24.04 image line
       export BACKEND_DOCKERFILE="Dockerfile.jp7"
+      export ORT_CUDA_ARCHITECTURES="121"
+      export ORT_WHEEL_LINE="arm64nvidia"
       ;;
 ```
 
-`JETPACK_ARG` selects the edgemlsdk Dockerfile (`build.sh -j 7`) and the ONNX Runtime manifest row, which is why it is "7" although the device has no JetPack. `resolve_onnxruntime_gpu` gives the new flag the GPU default it gives the JetPack flags. The header's derivation table gets the new row.
+`JETPACK_ARG` selects the edgemlsdk Dockerfile (`build.sh -j 7`) and the ONNX Runtime version line, which is why it is "7" although the device has no JetPack. `resolve_onnxruntime_gpu` gives the new flag the GPU default it gives the JetPack flags. The header's derivation table gets the new row.
+
+The ONNX Runtime build (amended D1):
+
+- **Architectures.** `Dockerfile.jp7` gets a build argument, `ORT_CUDA_ARCHITECTURES`, empty by default, which it passes to `install_onnxruntime_gpu.sh` as `CUDA_ARCHITECTURES`. The script already defaults an empty value to `110` for JetPack 7, so the JP7 build is unchanged. With `110` the JP7 build contains GPU code and no PTX, so a value of `121` is not expected to carry PTX either: the kernels then run on 12.1 GPUs only.
+- **Wheel.** `onnxruntime-wheels.manifest` gets a row for the line `arm64nvidia`: the same ONNX Runtime version and release commit as line 7, and the sha256 of the wheel built for 12.1. `install_onnxruntime_gpu.sh` and `onnxruntime_wheel_manifest.sh` select the row by `ORT_WHEEL_LINE` when it is set, and by `JETPACK_MAJOR` otherwise.
+- **Staging key.** The 12.1 wheel has the same file name as JP7's (`onnxruntime_gpu-1.23.2-cp311-cp311-linux_aarch64.whl`), so its key in the component bucket includes the line: `onnxruntime-wheels/arm64nvidia/<file>`. JP7's key does not change.
+- **First build.** Until the row exists, the first ARM64 NVIDIA build compiles ONNX Runtime from source, which the JP7 notes put at 1 to 2 hours. Its wheel then fills the row, by the procedure of README "ONNX Runtime wheels for the Jetson images".
+- **Gate.** The image build's ONNX Runtime checks gain one for this target: the CUDA provider library contains code for 12.1 (`cuobjdump --list-elf` lists `sm_121`). A wheel built for Thor then fails the build instead of every inference on the device.
 
 ### 2. `build-custom.sh`
 
 - Line 99: the Ubuntu 22.04 pin for aarch64 names tests the JetPack flags. Add `IS_ARM64_NVIDIA` to that test, so the new target keeps the build host's release.
-- Line 229: the staged ONNX Runtime wheel is used for the JetPack flags. Add `IS_ARM64_NVIDIA`.
+- Line 229: the staged ONNX Runtime wheel is used for the JetPack flags. Add `IS_ARM64_NVIDIA`, staging the `arm64nvidia` row's wheel from its own key (component 1), and pass `ORT_CUDA_ARCHITECTURES` to the backend image build.
 - Log `arm64 NVIDIA: $IS_ARM64_NVIDIA` with the other flags.
 - `test/backend-test/build_save_pkgs/baselines/build_custom_save_masked.txt` is a baseline of this script. If the edit moves it, re-baseline by the existing protocol.
 
@@ -292,6 +303,8 @@ For any workflow feature with no `arm64_nvidia` floor entry, packaging for `arm6
 3. **Publish target names (D6).** Are `arm64-cuda` and `onnx-arm64-cuda` the names to use?
 4. **WSL2 support level (D8).** Is WSL2 a supported host for this target, or a validated reference configuration that the documentation describes?
 5. **`arm64JP7` sharing.** `shared_components.py` has no `arm64JP7` entry. Should it be added with this work or separately?
+6. **One ONNX Runtime wheel or two.** The design keeps JP7's wheel and adds one for 12.1. One wheel built for `110;121` would serve both targets, at the cost of a longer build and a changed JP7 wheel. Which?
+7. **vLLM in the image.** `Dockerfile.jp7` builds vLLM for Thor, which adds build time and stays off for this target (D7). Should the ARM64 NVIDIA build skip it?
 
 ## Requirements Traceability
 
