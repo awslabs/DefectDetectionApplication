@@ -943,7 +943,9 @@ or at an update to one.
     login nor token authentication, like the device in the check of the
     wait, a vision model component's Startup calls it, so a restart of
     that component loads the model, and a LocalServer restart restarts
-    every model component.
+    every model component. With either setting that call does not load
+    the model: see "Not fixed: vision models on a device with local
+    login or token authentication" below.
 - **What is on record for the vision models:**
   - **The check of the wait,** on a JetPack 6 device with three vision
     models and a 7B vLLM model. The three reported `UNKNOWN` in every
@@ -1003,8 +1005,63 @@ or at an update to one.
   LocalServer, then add the component back. The model is then loaded
   once, by its component's Startup.
 
+**Not fixed: vision models on a device with local login or token
+authentication.** On such a device a vision model is not loaded when
+its model component starts: not at a LocalServer restart or update,
+not at a reboot, and not at the model's first deployment. The
+component's Startup (`src/backend/dda_triton/model_convertor.py`)
+publishes the model's repository entries and then calls the start
+route at `http://localhost:5000` without a credential, and the route
+is behind the device API's authorization
+(`src/backend/endpoints/route/access_log_router.py`).
+
+- **With local login and no token authentication** the API answers
+  the call 401 (`src/backend/utils/auth.py`), and the Startup gives up
+  after three attempts.
+- **With token authentication** the API listens on port 5443 with TLS
+  and not on port 5000 (`src/backend/app.py`). The Startup finds no
+  listener on port 5000 and sends no request.
+- **In both cases** the Startup records its reason and exits 0, so
+  neither the component nor the deployment reports a failure, and the
+  model stays `UNKNOWN`. The model's entry in
+  `GET /feature-configurations` carries the reason in
+  `defaultConfiguration.loadOutcome`: `last start answer HTTP 401`
+  with local login, `LocalServer backend was not reachable` with
+  token authentication.
+- **What loads the model there:** the three requests listed above. A
+  run's and a continuous workflow's are calls inside the backend
+  process and not calls to the device API. The start route loads the
+  model when the call carries a credential, and the Edge MCP server's
+  `edge_model_start` is such a call.
+- **A new version of a model component** replaces the model's files
+  and not the loaded model. The component's Shutdown
+  (`src/backend/dda_triton/convert_model_cleanup.py`) reads the
+  model's state from the device API in the same way, gets none, and
+  removes the repository entries without an unload. The Startup of
+  the new version publishes its entries, and its call fails as above.
+  A model that was READY keeps reporting READY from its earlier load.
+  By the code, a stop of the model
+  (`GET /feature-configurations/models/{modelName}/stop`) and a start,
+  each with a credential, load the new version. That was not run.
+- **The load of a vLLM model is not affected.**
+- **On record on devices** is the outcome with local login
+  (`.kiro/specs/mcp-servers/tasks.md`, task 28.2). On 2026-11-02, on a
+  JetPack 5 device and a JetPack 6 device, an Operator, signed in with
+  local login, restarted LocalServer with the Edge MCP server's
+  `edge_system_restart_dda`. The models came back `UNKNOWN` and did
+  not load on their own. Started with `edge_model_start`, they were
+  READY again 591 s and 268 s after the restart call. The record holds
+  no log of a Startup, so it shows the outcome and not the 401.
+- **Not on record on a device:** the 401, a device with token
+  authentication, and with either setting a LocalServer update, a
+  reboot, a first deployment, a run's or a continuous workflow's load
+  request, a new version of a model component, and the load of a vLLM
+  model.
+
 The steps for an operator are in the README, under
-[LLMs and LocalServer restarts](../README.md#llms-and-localserver-restarts).
+[LLMs and LocalServer restarts](../README.md#llms-and-localserver-restarts)
+and
+[Model Loading with Local Login or Token Authentication](../README.md#model-loading-with-local-login-or-token-authentication).
 
 ## 24. RF-DETR-Seg (instance and semantic modes)
 

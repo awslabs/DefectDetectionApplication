@@ -1,8 +1,9 @@
 # Run the LocalServer build gate's test suites that need no built image, the
-# station setup suites, the llama.cpp runtime suites, the vLLM HF cache suites,
-# the amd64Nvidia lifecycle parity test, the workflow clip suites, the build
-# script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
-# suites and the dda_triton suites.
+# station setup suites, the llama.cpp runtime suites, the access log status
+# test, the vLLM HF cache suites, the amd64Nvidia lifecycle parity test, the
+# workflow clip suites, the build script suites, the vLLM model reload suites,
+# the JP6 vLLM KV cache OOM suites, the dda_triton suites, the Stream URL rule
+# suites and the vendored workflow_core mirror test.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -10,10 +11,11 @@
 # whose sha256 the IAM preservation baseline pins, and every check passed. This
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
 # interpreter on every target but JP6), then the station setup suites, the
-# llama.cpp runtime suites, the vLLM HF cache suites, the amd64Nvidia
-# lifecycle parity test, the workflow clip suites, the build script suites,
-# the vLLM model reload suites, the JP6 vLLM KV cache OOM suites and the
-# dda_triton suites.
+# llama.cpp runtime suites, the access log status test, the vLLM HF cache
+# suites, the amd64Nvidia lifecycle parity test, the workflow clip suites, the
+# build script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
+# suites, the dda_triton suites, the Stream URL rule suites and the vendored
+# workflow_core mirror test.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -89,7 +91,7 @@ jobs:
       # also ships.
       #
       # requirements-test-venv.txt is for a virtual environment that holds
-      # the backend's FastAPI, uvicorn and httpx as well. Five steps run in
+      # the backend's FastAPI, uvicorn and httpx as well. Six steps run in
       # it. The job's interpreter does not get those packages, so that no
       # other step gains a package that would make its skipped tests run.
       #
@@ -120,8 +122,9 @@ jobs:
 
       # The two backend unit-test files of the gate that need no image, with
       # the PYTHONPATH the gate exports. test/backend-test/conftest.py needs
-      # the backend's packages, hence --noconftest here and below, the
-      # dda_triton suites excepted; these files use none of its fixtures.
+      # the backend's packages, hence --noconftest here and in each step
+      # below that runs tests of test/backend-test, the dda_triton suites
+      # excepted; these files use none of its fixtures.
       - name: Backend unit tests that need no image
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -209,6 +212,29 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
             -p no:cacheprovider -v test/backend-test/llamacpp_runtime
+
+      # test/backend-test/api-endpoints/test_access_log_status.py, which no
+      # build runs: the access line of a LocalServer request names the status
+      # the client receives. The route class writes the line before the
+      # exception handler answers, and takes the status from the exception.
+      # The file has cases for each exception handler that src/backend/app.py
+      # registers, and fails when a handler is registered without one.
+      #
+      # The step runs in the virtual environment, as the llama.cpp step does.
+      # The route class, the handlers and the backend modules they import
+      # need FastAPI, uvicorn, httpx, pydantic, structlog,
+      # asgi-correlation-id, PyYAML, marshmallow and grpcio, and of these the
+      # job's interpreter holds PyYAML alone. requirements-test-venv.txt has
+      # grpcio for this step: the other steps pass without it. PYTHONPATH is
+      # the gate's.
+      - name: Access log status test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
+            -p no:cacheprovider -v \
+            test/backend-test/api-endpoints/test_access_log_status.py
 
       # The tests in test/backend-test/vllm_hf_cache, by directory: HF_HOME in
       # the backend Compose services, the Compose structure outside HF_HOME,
@@ -314,8 +340,9 @@ jobs:
       # AWS IoT SDK for it.
       #
       # This step loads test/backend-test/conftest.py, which every other
-      # step leaves out with --noconftest: test_vllm_load_failure_log.py uses
-      # its caplog fixture. The conftest imports sarge. It also sets
+      # step that runs tests of test/backend-test leaves out with
+      # --noconftest: test_vllm_load_failure_log.py uses its caplog
+      # fixture. The conftest imports sarge. It also sets
       # PYTHONHOME for the test process, as it does in an image, so a test
       # that starts a Python child must take that variable out of the child's
       # environment. pytest puts test/backend-test on sys.path when it loads
@@ -334,3 +361,44 @@ jobs:
             test/backend-test/dda_triton \
             --ignore=test/backend-test/dda_triton/test_eml_triton.py \
             --ignore=test/backend-test/dda_triton/test_triton_edge_client.py
+
+      # Three test files of the Portal's workflow_core layer, by file, which
+      # no build runs: the unit tests and the two files of properties of
+      # workflow_core/stream_url.py, the Stream_URL checker, normalizer and
+      # redactor that the Portal and the LocalServer share. The layer's
+      # other test files do not run here. One test holds redact() of a long
+      # text to a bound on CPU time. It reads the CPU time of its own
+      # thread, not the clock, so a busy runner does not fail it.
+      #
+      # The module imports the standard library alone, and the tests need
+      # pytest and Hypothesis, so the step runs in the job's interpreter.
+      # The files are not under test/backend-test, so its conftest does not
+      # load and the step has no --noconftest. The conftest of their own
+      # folder loads: it puts the layer's python/ folder at the end of
+      # sys.path, behind the job's packages, because that folder also holds
+      # the layer's third-party packages. The properties ask for 100
+      # examples each, and on a runner Hypothesis draws the same examples in
+      # every run and sets no deadline.
+      - name: Stream URL rule suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          python -m pytest -p no:cacheprovider -v \
+            edge-cv-portal/backend/layers/workflow_core/tests/test_stream_url.py \
+            edge-cv-portal/backend/layers/workflow_core/tests/test_property_stream_url_redaction.py \
+            edge-cv-portal/backend/layers/workflow_core/tests/test_property_stream_url_rules.py
+
+      # test/backend-test/workflow_engine/test_vendored_catalog_mirror.py,
+      # by file, which no build runs: for each file that the test lists, the
+      # LocalServer's vendored copy of the layer's workflow_core package
+      # (src/backend/workflow_engine/vendor/workflow_core) is byte for byte
+      # the layer's file. stream_url.py is one of them, so what the step
+      # above shows of the layer's file holds for the file that the
+      # LocalServer imports. A change to one copy alone fails here. The
+      # vendored copy is made from the layer's package by
+      # src/backend/workflow_engine/vendor/re_vendor.sh. The test imports
+      # pytest and the standard library alone.
+      - name: Vendored workflow_core mirror test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -v \
+            test/backend-test/workflow_engine/test_vendored_catalog_mirror.py
