@@ -95,7 +95,7 @@ What differs from a JP7 build: the names, the recipe, the ONNX Runtime wheel lin
 | Compose service | `backend_tegra_gpu_enabled` (profile from `$DOCKER_PROFILE`) | `backend_generic_nvidia` (profile `generic_nvidia`, fixed in the recipe) |
 | GPU access | `runtime: nvidia`, Jetson CSV injection, host `/usr/local/cuda` and Tegra driver directory mounted | `deploy.resources.reservations.devices` with `driver: nvidia`, through the NVIDIA Container Toolkit; the image's own CUDA 13.0 |
 | Install step | Loads images, installs the CSI camera service | Loads images |
-| Detection | L4T release R38, or R39 on Thor | No L4T signal, NVIDIA GPU detectable |
+| Detection | L4T release R38, or R39 on Thor | No L4T signal, and every NVIDIA GPU that `nvidia-smi` lists reports a supported compute capability (D9) |
 
 ### Portal vocabulary
 
@@ -241,7 +241,8 @@ The block is tested by `station_install/quick_setup/tests/setup_station_host_pre
 - `shared_components.py`: an `arm64Nvidia` entry in `DDA_LOCAL_SERVER_COMPONENTS` with the platform `linux/arm64`, so the component is copied into a use case account once the portal account holds a version of it. `share_component_to_usecase` derives the platform key it records from the component name; it tests `arm64nvidia` before `arm64`, as it tests `amd64nvidia` before `amd64`. Without that test the component would be recorded under the key of the CPU build.
 - `telemetry/health.py` (`variant_hint`) and `workflow_debug/views.py` (`variant_notice`) are not changed. Each returns one text, for devices recorded as `x86_64_nvidia`, about the `mqttproxy:2` statement of the `amd64Nvidia` recipe. `recipe-arm64-nvidia.yaml` carries that statement, so neither text applies to `arm64_nvidia`, and a test pins that both return nothing for it. `workflow_debug/__init__.py` names the notice in its docstring only. The frontend's `components/telemetry/HealthPanel.tsx`, `components/debug/DebugSessionsTable.tsx` and `pages/debug/DebugSessions.tsx` were read for a label or a variant map of their own and hold none: they show a recorded architecture as it is, and the one notice of `DebugSessionsTable.tsx` is for devices recorded as `x86_64_nvidia`. They are not changed, and a frontend test pins that the notice is not shown for `arm64_nvidia`.
 - Labels: `arm64_nvidia (NVIDIA GPU, Ubuntu 24.04)` on the device page, `ARM64 · NVIDIA GPU` in the workflow toolbar, `arm64 (NVIDIA GPU)` in the Node Designer and in the deployment screen (the label of `catalog/platforms.py`), and `ARM64_NVIDIA` with `arm64 with NVIDIA GPU, Ubuntu 24.04` on the Builds page.
-- Documentation: `README.md` (build targets, device prerequisites, quick setup), `station_install/quick_setup/README.md`, `docs/user-guide/11-components.md`, `12-builds.md`, `15-devices.md`, `18-build-fleet.md`, `19-settings.md`, and `edge-cv-portal/CHANGELOG.md`.
+- Documentation. `README.md`: the target in 4.1, 4.2, 4.4, 4.5 and the feature table; the target's wheel line and the two gates in 4.6; the host prerequisites and what the setup checks in 7.1 and 7.3; and a new section 7.7, "ARM64 NVIDIA Devices", which holds every point of Requirement 12.5 and the statements of Requirement 5.6. The headings of 4.5 and 4.6 keep their names: other documents link to them, and the header of the target's wheel manifest names 4.6. `station_install/quick_setup/README.md`: the detection rule, the statements of Requirement 5.6 and the host prerequisite checks. The user guide pages that list targets or architectures: `docs/user-guide/07-models.md`, `08-workflows.md`, `10-node-designer.md`, `11-components.md`, `12-builds.md`, `13-deployments.md`, `15-devices.md`, `18-build-fleet.md` and `19-settings.md`. `edge-cv-portal/CHANGELOG.md`: an "Added" entry under `[Unreleased]`. `README_main.md`, the legacy manual guide, is not changed: a preservation baseline pins its prose.
+- What the documentation leaves open. It says that no build of the target has run on a device, and it marks as not tested or not verified: the scheduled task that starts the WSL distribution when the Windows account logs on, a Windows restart, a larger `[wsl2] memory` for vLLM's memory check, which camera sources work, and how the UI is reached from the Windows host. Task 16.8 replaces these marks with what the validation observed.
 
 ## Data Models
 
@@ -369,7 +370,7 @@ The owner decided the design's open questions on 2026-12-23.
 
 Still open:
 
-- How the WSL distribution is started after Windows restarts. Not tested.
+- How the WSL distribution is started after Windows restarts. README 7.7 gives a scheduled task that starts it when the Windows account that owns it logs on, with the limits of that approach. Neither the task nor a Windows restart has been tested (task 16).
 
 ## Requirements Traceability
 

@@ -53,6 +53,8 @@ The image's ONNX Runtime exposes the TensorRT and CUDA execution providers, but 
 
 Consequence for the design (pending the run on the device): D1 holds for the Dockerfile and the pinned GPU libraries, but the ARM64 NVIDIA target needs its own ONNX Runtime build with CUDA architecture 121, and therefore its own wheel in `onnxruntime-wheels.manifest`. vLLM, built for `sm_110a`, stays off for this target.
 
+Note of 2026-12-23, as built: the target's wheel is listed in a manifest of its own, `scripts/onnxruntime-wheels-arm64nvidia.manifest`, and not in `onnxruntime-wheels.manifest` (design, component 1). vLLM ships for the target, built for compute capability 12.1 (task 1.5, below).
+
 A scan of all 34 libraries in the image that carry GPU code (`fatbin-scan.out`) found 23 with code for compute capability 12.x. Of the 11 others, the ones DDA's model inference uses are ONNX Runtime's CUDA provider only. vLLM's `_C` and `_moe_C` carry sm_110 code plus PTX for sm_89 and sm_90, which the driver could compile for 12.1; not tested.
 
 ## Task 1.1, continued: GPU access from containers (2026-12-22)
@@ -99,7 +101,7 @@ Decision (task 1.4): go, with an amended D1. The target builds from `Dockerfile.
 | `conv` | OK, 0 | OK, 9.8e-03 |
 | `classifier` | OK, 1.4e-06; first run 8.9 s, then 0.9 ms | OK, 1.9e-04; session creation 19.0 s |
 
-The amended D1 works on the Reference_Device. Whether the new wheel also runs on a Thor was not tested, so the design keeps the two wheels apart (Open Question 6).
+The amended D1 works on the Reference_Device. Whether the new wheel also runs on a Thor was not tested, so the design keeps the two wheels apart (design, "Decisions").
 
 ## WSL lifecycle (2026-12-22)
 
@@ -110,6 +112,7 @@ The amended D1 works on the Reference_Device. Whether the new wheel also runs on
 - 00:33 UTC: the owner closed every terminal window on Windows (Ubuntu, PowerShell, Command Prompt), but the session stayed: `login` and an idle `-bash`, unused since 16:35:52 local, environment without `TERM`, no child processes. At 00:35:13 UTC I ended it with `loginctl terminate-session`. WSL's `/init` (PID 2) still held the terminal's master side afterwards.
 - From 00:35 to 00:46 UTC, with no process on any terminal, the distribution kept running: the logger kept writing and the SSM agent kept checking in. Before the setting the owner saw the distribution stop when the windows closed.
 - Not settled: because `/init` still held the old terminal, it is possible that Windows still counted a connection. A Windows restart after which the distribution starts without a terminal would settle it, and would also answer how a device starts the distribution after a restart.
+- 2026-12-23: the README (7.7) documents a scheduled task that starts the distribution when the Windows account that owns it logs on, and a check of that task that needs no Windows restart (`wsl --shutdown`, start the task, wait 90 seconds, `wsl -l -v`). The owner asked for these steps. They have not been run on the device, and no Windows restart has been tested.
 
 ## Task 1.5: vLLM for the device's GPU (2026-12-23)
 
