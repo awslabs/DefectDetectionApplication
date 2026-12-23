@@ -87,7 +87,23 @@ Findings:
 
 Decision (task 1.4): go, with an amended D1. The target builds from `Dockerfile.jp7` with its pinned base and GPU libraries, and with its own ONNX Runtime build for compute capability 12.1.
 
+### The amended D1, tried (2026-12-22)
+
+- **Build.** `install_onnxruntime_gpu.sh` from `main`, run in the JP7 image on the arm64 build host (48 cores, no GPU) with `JETPACK_MAJOR=7 CUDA_ARCHITECTURES=121 ORT_BUILD_JOBS=24`: ONNX Runtime v1.23.2 at commit `a83fc4d5`, the JP7 row's version and commit. It built in 1067 s with no change to the script. Wheel `onnxruntime_gpu-1.23.2-cp311-cp311-linux_aarch64.whl`, sha256 `a1def2c2352a74c02f5c321e248875d1bbf6f8a0b5cda0ad71a25cbd24b1a153`. Its `libonnxruntime_providers_cuda.so` (131 MB) contains sm_121 code and no PTX.
+- **Device test.** The same container settings and `gpu_test.py`, with that wheel installed over the image's (`pip install --no-deps --force-reinstall`); output `gpu-test-121.out`. All four models run under both provider lists:
+
+| Model | CUDA, CPU (DDA's default) | TensorRT, CUDA, CPU |
+|---|---|---|
+| `sigmoid` | OK, max difference from CPU 1.2e-07 | OK, 1.2e-07 |
+| `matmul` | OK, 2.7e-02 | OK, 2.7e-02 |
+| `conv` | OK, 0 | OK, 9.8e-03 |
+| `classifier` | OK, 1.4e-06; first run 8.9 s, then 0.9 ms | OK, 1.9e-04; session creation 19.0 s |
+
+The amended D1 works on the Reference_Device. Whether the new wheel also runs on a Thor was not tested, so the design keeps the two wheels apart (Open Question 6).
+
 ## WSL lifecycle (2026-12-22)
 
 - The device lost its SSM connection twice. First at 20:18 UTC: the journal shows that boot ending at 20:24 UTC and the next one starting at 20:50 UTC, when the owner woke the laptop. Second at 21:40 UTC: the same boot continued afterwards, so the distribution was suspended, not stopped, and the download resumed after it.
 - The cause of the first stop is not known. The owner then set Windows not to sleep while plugged in.
+- The owner observes that the distribution stops when no terminal window is open. Microsoft's `.wslconfig` reference (learn.microsoft.com/windows/wsl/wsl-config, read 2026-12-22) documents `[general] instanceIdleTimeout`: "The number of milliseconds that a distro is idle, before it is shut down. Set to -1 to disable auto shutdown", default 15000. It also documents `[wsl2] vmIdleTimeout` (default 60000, the VM) and `[wsl2] memory` (default 50% of Windows memory; the distribution sees 25 GB). Not yet tested with `instanceIdleTimeout=-1`.
+- 22:35 UTC: the owner set `instanceIdleTimeout=-1` and restarted WSL. A logger on the device (`start-idle-log.sh`) records the attached terminals every 30 seconds. Up to 00:26 UTC one login session (`/bin/login -f` on `pts/1`, opened at the restart) stayed attached, so the distribution was never without a terminal and the test has not run yet.
