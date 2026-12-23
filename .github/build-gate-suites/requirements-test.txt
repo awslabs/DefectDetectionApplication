@@ -1,6 +1,6 @@
 # Python packages of the job "Run the suites that need no image"
 # (.github/workflows/build-gate-suites.yml), for the job's interpreter. The
-# job's pytest steps run with them. The four steps that run in the job's
+# job's pytest steps run with them. The six steps that run in the job's
 # virtual environment have them too: requirements-test-venv.txt adds its own
 # packages to these.
 #

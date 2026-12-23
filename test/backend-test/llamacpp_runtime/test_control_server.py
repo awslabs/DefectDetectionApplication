@@ -16,15 +16,16 @@
 The app of ``control_server.create_app`` under FastAPI's ``TestClient``,
 over the real manager on ``llamacpp_fakes.RuntimeHarness``: every route and
 status, the 422 for a name that is no model name, both 409 answers of the
-load route, and a load that answers 202 without waiting for the load to
-finish. And ``ControlServer`` itself, on a loopback port: its start, its
+load route, a load that answers 202 without waiting for the load to
+finish, and the 500 of an unload whose engine is still running after
+``SIGKILL``. And ``ControlServer`` itself, on a loopback port: its start, its
 stop, a port that is taken, and an unload that does not hold up the other
 routes.
 
 Runs under ``--noconftest`` and needs pytest, FastAPI, uvicorn, Requests
 and httpx.
 
-**Validates: Requirements 3.3, 3.4, 3.6, 3.7**
+**Validates: Requirements 3.3, 3.4, 3.6, 3.7, 3.11**
 
 Run (finite, non-watch):
     PYTHONPATH=src/backend:test/backend-test python3 -m pytest \
@@ -32,6 +33,7 @@ Run (finite, non-watch):
         -q -p no:cacheprovider --noconftest
 """
 import os
+import shutil
 import signal
 import socket
 import threading
@@ -48,8 +50,10 @@ from llamacpp_fakes import (
     free_port_range,
     wait_until,
 )
-from llamacpp_runtime import constants, control_server
+from llamacpp_runtime import constants, control_server, engine_process
 from llamacpp_runtime.control_server import ControlServer, create_app
+from llamacpp_runtime.manager import EngineStopFailed
+from vllm_runtime.manager import ModelState, ModelStatus
 
 MODEL = "model-a"
 LOAD = "/v2/repository/models/{0}/load"
@@ -194,6 +198,77 @@ def test_an_unload_answers_200_and_is_idempotent(runtime, client):
         response = client.post(UNLOAD.format(name))
         assert response.status_code == 200
         assert response.json() == {"name": name, "unloaded": False}
+
+
+def test_an_unload_whose_engine_does_not_exit_answers_500(
+        tmp_path, monkeypatch):
+    """The engine is still running after ``SIGKILL`` and the wait. The
+    unload stands and is answered with an error, again at every later
+    unload while the process runs, and the other routes report the
+    process."""
+    # A device waits 5 s after SIGKILL.
+    monkeypatch.setattr(engine_process, "KILL_WAIT_S", 0.1)
+    runtime = RuntimeHarness(tmp_path, popen=FakePopen(default=ChildScript(
+        ignore_sigterm=True, survive_sigkill=True)))
+    runtime.engine_options["stop_grace_s"] = 0.05
+    client = TestClient(create_app(runtime.manager))
+    try:
+        runtime.stage(MODEL)
+        assert runtime.load(MODEL).state.value == "READY"
+        child = runtime.child(MODEL)
+        answer = {
+            "name": MODEL, "state": "UNLOADED",
+            "reason": "the engine was still running after SIGKILL (process "
+                      "id {0}), and the memory of its GPU may still be in "
+                      "use".format(child.pid)}
+
+        response = client.post(UNLOAD.format(MODEL))
+
+        assert response.status_code == 500
+        assert response.json() == answer
+        assert child.received(signal.SIGKILL) and child.returncode is None
+        # The unload was recorded, and the name reports the process.
+        assert os.path.exists(os.path.join(
+            runtime.model_dir, MODEL, ".dda_explicit_unload"))
+        response = client.get(READY.format(MODEL))
+        assert (response.status_code, response.json()) == (409, answer)
+        assert client.get(INDEX).json() == [answer]
+
+        # What a component's cleanup does next changes none of it.
+        shutil.rmtree(os.path.join(runtime.model_dir, MODEL))
+        response = client.post(UNLOAD.format(MODEL))
+        assert (response.status_code, response.json()) == (500, answer)
+        assert client.get(INDEX).json() == [answer]
+
+        # Once the process has exited, the unload answers as for any name.
+        child.exit(-signal.SIGKILL)
+        assert wait_until(lambda: not runtime.processes[0].is_running)
+        response = client.post(UNLOAD.format(MODEL))
+        assert response.status_code == 200
+        assert response.json() == {"name": MODEL, "unloaded": False}
+        assert client.get(INDEX).json() == []
+    finally:
+        runtime.popen.close()
+        runtime.close()
+
+
+def test_the_500_has_the_state_the_manager_reports_and_the_errors_reason():
+    """The state is read after the unload, and the reason is the one of
+    the error, whatever reason the state has."""
+    class Manager:
+        def unload(self, model_name):
+            raise EngineStopFailed(model_name, [7, 8])
+
+        def state(self, model_name):
+            return ModelStatus(ModelState.LOADING, "starting engine")
+
+    response = TestClient(create_app(Manager())).post(UNLOAD.format(MODEL))
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "name": MODEL, "state": "LOADING",
+        "reason": "the engine was still running after SIGKILL (process ids "
+                  "7, 8), and the memory of its GPU may still be in use"}
 
 
 def test_the_index_lists_every_known_model_with_state_and_reason(

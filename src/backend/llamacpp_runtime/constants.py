@@ -20,7 +20,9 @@ imported:
 
 * a path override is used when it is not empty;
 * a port or time-limit override that is not a positive number is ignored:
-  the default is used and one warning is logged.
+  the default is used and one warning is logged. The override of
+  ``RELOAD_START_DELAY_S`` must also be greater than
+  ``RELOAD_MIN_START_DELAY_S``.
 
 No override reaches an engine process, whose environment is built from an
 allow-list (``engine_process.build_env``).
@@ -55,30 +57,36 @@ def _path(name: str, default: str) -> str:
 
 def _positive(name: str, default: _Number,
               convert: Callable[[str], _Number],
-              maximum: _Number = math.inf) -> _Number:
+              maximum: _Number = math.inf,
+              above: _Number = 0) -> _Number:
     """The override ``name`` as a positive number of at most ``maximum``.
-    A value that is set and is not one gives ``default`` and one warning."""
+    With the lower bound ``above`` it must be greater than that as well.
+    A value that is set and is not one gives ``default`` and one warning,
+    which names the bound."""
     raw = os.environ.get(name)
     if raw is None:
         return default
     try:
         value = convert(raw.strip())
-        valid = 0 < value <= maximum and math.isfinite(value)
+        valid = above < value <= maximum and math.isfinite(value)
     except (ValueError, OverflowError):
         valid = False
     if not valid:
         logger.warning(
-            "Ignoring the environment override %s=%.60r: not a positive "
-            "number%s; using the default %s", name, raw,
+            "Ignoring the environment override %s=%.60r: not a %s%s; using "
+            "the default %s", name, raw,
+            "number greater than {0}".format(above) if above
+            else "positive number",
             "" if maximum == math.inf else " of at most {0}".format(maximum),
             default)
         return default
     return value
 
 
-def _seconds(name: str, default: float) -> float:
-    """A time limit in seconds."""
-    return float(_positive(name, default, float))
+def _seconds(name: str, default: float, above: float = 0) -> float:
+    """A time limit in seconds, greater than ``above`` when that is
+    given."""
+    return float(_positive(name, default, float, above=above))
 
 
 def _port(name: str, default: int) -> int:
@@ -116,18 +124,24 @@ LLAMA_SERVER_BIN = text_generation_engines.LLAMA_SERVER_BIN
 LLAMACPP_MODEL_DIR = _path(
     "LLAMACPP_MODEL_DIR", "/aws_dda/dda_triton/llamacpp_model_repo")
 
+#: The runtime's own directory. It holds the three directories below,
+#: unless one of them has an override of its own. A load sets the owners
+#: and modes of what it finds there (``ownership``).
+LLAMACPP_ROOT_DIR = _path("LLAMACPP_ROOT_DIR", "/aws_dda/llamacpp")
+
 #: The store of model weight files.
 LLAMACPP_WEIGHTS_DIR = _path(
-    "LLAMACPP_WEIGHTS_DIR", "/aws_dda/llamacpp/weights")
+    "LLAMACPP_WEIGHTS_DIR", os.path.join(LLAMACPP_ROOT_DIR, "weights"))
 
 #: Mode 0700, owned by the user the engine runs as. It holds the API key
 #: files and is the engine's ``HOME``.
-LLAMACPP_STATE_DIR = _path("LLAMACPP_STATE_DIR", "/aws_dda/llamacpp/run")
+LLAMACPP_STATE_DIR = _path(
+    "LLAMACPP_STATE_DIR", os.path.join(LLAMACPP_ROOT_DIR, "run"))
 
 #: Mode 0700, owned by the user the engine runs as: the engine's CUDA
 #: kernel cache.
 LLAMACPP_CUDA_CACHE_DIR = _path(
-    "LLAMACPP_CUDA_CACHE_DIR", "/aws_dda/llamacpp/cuda_cache")
+    "LLAMACPP_CUDA_CACHE_DIR", os.path.join(LLAMACPP_ROOT_DIR, "cuda_cache"))
 
 # --- ports -----------------------------------------------------------------
 
@@ -174,7 +188,50 @@ ENGINE_HEALTH_CONNECT_TIMEOUT_S = _seconds(
 ENGINE_HEALTH_READ_TIMEOUT_S = _seconds(
     "LLAMACPP_ENGINE_HEALTH_READ_TIMEOUT_S", 10.0)
 
+# --- the reload of staged models after a backend start -----------------------
+
+#: The longest pause between two attempts of a model component's cleanup to
+#: reach the Control_Server: ``wait_for_server`` of
+#: ``dda_triton.model_autostart_utils`` pauses 3, 6, 12 and 24 s between
+#: its five probes. A literal with no override. A test holds it equal to
+#: the pause it computes from that function's own defaults.
+RELOAD_MIN_START_DELAY_S = 24
+
+
+def _reload_start_delay() -> float:
+    """``RELOAD_START_DELAY_S``: 30 s, or the override
+    ``LLAMACPP_RELOAD_START_DELAY_S`` when that is a number greater than
+    ``RELOAD_MIN_START_DELAY_S``. Any other value gives 30 s and one
+    warning that names the bound, so no setting makes the wait shorter
+    than the pause it has to outlast."""
+    return _seconds("LLAMACPP_RELOAD_START_DELAY_S", 30.0,
+                    above=RELOAD_MIN_START_DELAY_S)
+
+
+#: How long the reload waits, from the moment the Control_Server's port is
+#: open, before it requests its first load. When the LocalServer restarts,
+#: Greengrass restarts every model component with it, and a component's
+#: cleanup is already probing the port when the backend starts. The wait is
+#: longer than the cleanup's longest pause between two probes, so the
+#: cleanup removes the staged repository before the reload looks for it,
+#: and the component's Startup makes the model's one load.
+RELOAD_START_DELAY_S = _reload_start_delay()
+
+#: The waits between the passes of the reload. A load that the preflight
+#: refused is repeated after each, so a model gets at most four attempts.
+#: A literal: the value of the vLLM runtime's reload schedule, which this
+#: package does not import.
+RELOAD_RETRY_BACKOFF_SECONDS = (30, 120, 480)
+
 # --- names and values without an override ------------------------------------
+
+#: The user id and the group id every engine process runs as: a user of
+#: the engine's own, which owns nothing but the state directory and the
+#: CUDA cache directory. Two literals with no override, so that no setting
+#: of a device can change who the engine is. The ids need no account:
+#: a process is started with them as numbers.
+ENGINE_UID = 71000
+ENGINE_GID = 71000
 
 #: A model name, which is also the name of its staged directory. Match a
 #: whole string against it (``re.fullmatch``): ``$`` alone also matches

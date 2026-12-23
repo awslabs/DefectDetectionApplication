@@ -30,11 +30,19 @@ listing and component configuration. No engine runs and no GPU is touched.
 * The shutdown: every engine is signalled before the first wait, and all
   of them have one deadline.
 * Names the manager does not track, and names that are not model names.
+* The repair of the runtime's directory: its two runs in a load, what a
+  refusal and a failure of each give, its one line, and what a manager
+  has that is given no repair and no user for the engine.
+
+The harness gives its manager a repair that changes nothing. The cases of
+the repair pass one whose answers the test sets, and one case passes the
+real repair on the harness's temporary directory. None runs the repair
+of a device, which works on that device's own directory.
 
 Runs under ``--noconftest`` and needs pytest, Requests and httpx.
 
 **Validates: Requirements 3.3, 3.4, 3.5, 3.6, 3.10, 5.1, 5.2, 5.3, 5.4,
-5.5, 5.8, 5.9, 19.1, 19.2**
+5.5, 5.8, 5.9, 17.2, 17.10, 19.1, 19.2**
 
 Run (finite, non-watch):
     PYTHONPATH=src/backend:test/backend-test python3 -m pytest \
@@ -42,6 +50,7 @@ Run (finite, non-watch):
         -q -p no:cacheprovider --noconftest
 """
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -57,11 +66,16 @@ from llamacpp_fakes import (
     ChildScript,
     FakePopen,
     RuntimeHarness,
+    bound_ensure_files,
+    no_repair,
     repository_document,
     wait_until,
     weights_directory,
+    weights_source,
 )
+from llamacpp_runtime import constants, ownership, weights
 from llamacpp_runtime import manager as manager_module
+from llamacpp_runtime.constants import ENGINE_GID, ENGINE_UID
 from llamacpp_runtime.engine_process import (
     EngineProcess,
     EngineStartCancelled,
@@ -70,12 +84,15 @@ from llamacpp_runtime.gpu import Gpu, GpuListingError
 from llamacpp_runtime.manager import (
     PROGRESS_ENGINE,
     PROGRESS_QUEUED,
+    PROGRESS_REPAIR,
     UNKNOWN_STATUS,
+    LlamaCppRuntimeManager,
 )
 from llamacpp_runtime.repository import (
     EngineConfiguration,
     RepositoryFile,
     RepositorySpec,
+    parse_document,
 )
 from vllm_runtime.manager import ModelState, ModelStatus
 
@@ -83,6 +100,12 @@ LOGGER = "llamacpp_runtime.manager"
 MODEL = "model-a"
 OTHER = "model-b"
 MARKER = ".dda_explicit_unload"
+
+#: The one WARNING of a load whose repository carries no sizing values,
+#: as the repositories of this file do.
+UNVERIFIED = (
+    "llama.cpp model model-a: the repository carries no sizing values; the "
+    "memory check ran unverified")
 
 #: Made-up GPU UUIDs of the valid shape.
 ABSENT_GPU = "GPU-00000000-0000-0000-0000-0000000000aa"
@@ -481,16 +504,17 @@ def test_the_engine_is_started_on_the_weights_of_the_store_layout(runtime):
 
 
 def test_a_weights_file_that_is_missing_fails_the_load(runtime):
+    """The weights step asks its source for the file, and the source of
+    the harness answers 404."""
     document = runtime.stage(MODEL, weights=False)
 
     status = runtime.load(MODEL)
 
     path = os.path.join(
         weights_directory(runtime.weights_dir, document), "model-a.gguf")
-    assert status == ModelStatus(
-        ModelState.FAILED,
-        "weights-unavailable: the file {0} is not in the weights "
-        "store".format(path))
+    assert status.state is ModelState.FAILED
+    assert status.reason.startswith("weights-unavailable: ")
+    assert path in status.reason and "HTTP 404" in status.reason
     assert runtime.popen.calls == []
 
 
@@ -503,10 +527,11 @@ def test_a_weights_file_of_another_size_fails_the_load(runtime):
 
     status = runtime.load(MODEL)
 
-    assert status == ModelStatus(
-        ModelState.FAILED,
-        "weights-unavailable: the file {0} has 8 bytes, and 7 are "
-        "registered".format(path))
+    # The file of 8 bytes is discarded, and its download fails.
+    assert status.state is ModelState.FAILED
+    assert status.reason.startswith("weights-unavailable: ")
+    assert path in status.reason and "HTTP 404" in status.reason
+    assert not os.path.exists(path)
     assert runtime.popen.calls == []
 
     # With the registered size the next request loads the model.
@@ -834,9 +859,10 @@ def test_a_reasoning_setting_that_cannot_be_read_never_fails_a_load(
         runtime.close()
 
     assert len(setting.calls) == 1
+    # The setting's line, and then the one line of the load's preflight.
     assert messages(caplog, logging.WARNING) == [
         "llama.cpp runtime: the device reasoning setting could not be read "
-        "before a load"]
+        "before a load", UNVERIFIED]
 
 
 # ---------------------------------------------------------------------------
@@ -1154,7 +1180,9 @@ def test_an_unload_writes_no_marker_without_a_staged_repository(
     assert os.listdir(runtime.model_dir) == ["empty-directory"]
     assert runtime.manager.state(MODEL) == UNKNOWN_STATUS
     assert runtime.child(MODEL).returncode is not None
-    assert messages(caplog, logging.WARNING) == []
+    # The two unloads warn of nothing. The one line is of the model's
+    # load.
+    assert messages(caplog, logging.WARNING) == [UNVERIFIED]
 
 
 def test_an_unload_kills_an_engine_that_ignores_the_signal(runtime, caplog):
@@ -1184,17 +1212,29 @@ def test_a_load_requested_during_an_unload_loads_the_model_again(
     A load request of that time finds the model ``UNLOADED`` and loads it,
     and the unload that is still under way leaves the new load alone."""
     caplog.set_level(logging.INFO, logger=LOGGER)
+
+    def logged(count):
+        """Wait until the log holds ``count`` transitions; True when it
+        did in time. The manager logs a transition after it has set the
+        state, on the thread that set it: a state is visible before its
+        line is in the log, and a step that followed at once could log
+        its own line ahead of that one."""
+        return wait_until(lambda: sum(
+            " -> " in message for message in messages(caplog)) >= count)
+
     runtime = RuntimeHarness(
         tmp_path, popen=FakePopen(default=ChildScript(ignore_sigterm=True)))
     runtime.engine_options["stop_grace_s"] = 0.3
     try:
         runtime.stage(MODEL)
         assert runtime.load(MODEL) == ModelStatus(ModelState.READY)
+        assert logged(2)
         first = runtime.child(MODEL)
         unload = threading.Thread(
             target=runtime.manager.unload, args=(MODEL,))
         unload.start()
         assert runtime.wait_for_state(MODEL, "UNLOADED")
+        assert logged(3)
         assert first.returncode is None
 
         runtime.popen = FakePopen()
@@ -1208,6 +1248,7 @@ def test_a_load_requested_during_an_unload_loads_the_model_again(
         assert runtime.child(MODEL).signals == []
         # The unload wrote no marker over the load that followed it.
         assert not os.path.exists(marker_of(runtime))
+        assert logged(5)
         assert [message.split(": ", 2)[1] for message in messages(caplog)
                 if " -> " in message] == [
             "STAGED -> LOADING", "LOADING -> READY", "READY -> UNLOADED",
@@ -1438,3 +1479,511 @@ def test_a_name_that_is_no_model_name_never_reaches_the_file_system(
     assert runtime.popen.calls == []
     for directory in planted + [os.path.join(runtime.model_dir, MODEL)]:
         assert os.listdir(directory) == ["model.json"]
+
+
+# ---------------------------------------------------------------------------
+# The repair of the runtime's directory
+# ---------------------------------------------------------------------------
+
+ENGINE_USER = (ENGINE_UID, ENGINE_GID)
+CHANGED_NOTHING = (
+    "llama.cpp model model-a: the repair of the runtime's directory changed "
+    "nothing")
+CHANGED = (
+    "llama.cpp model model-a: the repair of the runtime's directory changed "
+    "{0} entries: {1}")
+
+
+class RepairDouble:
+    """Stands in for the repair of the runtime's directory. ``answers``
+    are what its next runs do, in order: the entries a run returns as
+    changed, or an exception it raises. A run beyond them changes
+    nothing. ``calls`` holds each run as ``(model name, engine user,
+    model_files_only)``. With a ``hold``, a run waits for it."""
+
+    def __init__(self, events, answers=()):
+        self.events, self.answers = events, list(answers)
+        self.calls = []
+        self.entered, self.hold = threading.Event(), None
+
+    def __call__(self, spec, engine_user, model_files_only=False):
+        self.calls.append((spec.model_name, engine_user, model_files_only))
+        self.events.append(
+            "repair of the model's files" if model_files_only else "repair")
+        self.entered.set()
+        if self.hold is not None:
+            assert self.hold.wait(5.0)
+        answer = self.answers.pop(0) if self.answers else []
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+class Steps:
+    """A harness whose loads record their steps in ``events``, in order:
+    the runs of the repair, the weights step, the GPU listing of the
+    preflight, and the making of the engine process."""
+
+    def __init__(self, root, answers=(), **manager_options):
+        self.events = []
+        self.repair = RepairDouble(self.events, answers)
+        weights_step = bound_ensure_files(weights_source())
+
+        def ensure_files(spec, weights_dir, progress, cancel):
+            self.events.append("weights")
+            return weights_step(spec, weights_dir, progress, cancel)
+
+        def gpus():
+            self.events.append("preflight")
+            return THREE_GPUS
+
+        def engine(spec, weights_dir, gpu_uuid, on_exit, **options):
+            self.events.append("engine")
+            return EngineProcess(
+                spec, weights_dir, gpu_uuid, on_exit, **options)
+
+        self.runtime = RuntimeHarness(
+            root, repair=self.repair, ensure_files=ensure_files,
+            **manager_options)
+        self.runtime.gpus = gpus
+        self.runtime.engine_class = engine
+
+
+@pytest.fixture
+def steps(tmp_path):
+    steps = Steps(tmp_path)
+    yield steps
+    steps.runtime.close()
+
+
+def test_a_load_repairs_the_directory_first_and_again_before_the_engine(
+        steps, caplog):
+    """The first run is the load's first step, for everything the load
+    uses. The second is the first thing of the engine start, after the
+    preflight, for the model's files alone: the weights step can have put
+    a file in place since the first."""
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    runtime = steps.runtime
+    runtime.stage(MODEL)
+
+    assert runtime.load(MODEL) == ModelStatus(ModelState.READY)
+
+    assert steps.events == [
+        "repair", "weights", "preflight", "repair of the model's files",
+        "engine"]
+    # Both runs are for the model that is loaded, with the engine's user
+    # of a device, as which its engine then runs.
+    assert steps.repair.calls == [
+        (MODEL, ENGINE_USER, False), (MODEL, ENGINE_USER, True)]
+    options = runtime.child(MODEL).kwargs
+    assert (options["user"], options["group"]) == ENGINE_USER
+    # The steps say where the load is, the repair first.
+    phrases = ["llama.cpp model model-a: " + phrase for phrase in (
+        "preparing the runtime's directory", "locating weights",
+        "choosing a GPU", "starting engine")]
+    assert [message for message in messages(caplog, logging.INFO)
+            if message in phrases] == phrases
+    # A run that changed nothing says so at DEBUG and warns of nothing.
+    assert messages(caplog, logging.DEBUG).count(CHANGED_NOTHING) == 2
+    assert messages(caplog, logging.WARNING) == [UNVERIFIED]
+
+
+def test_during_the_first_run_the_model_reports_the_repairs_phrase(steps):
+    assert PROGRESS_REPAIR == "preparing the runtime's directory"
+    runtime = steps.runtime
+    steps.repair.hold = threading.Event()
+    runtime.stage(MODEL)
+
+    runtime.manager.request_load(MODEL)
+    assert steps.repair.entered.wait(5.0)
+
+    status = ModelStatus(ModelState.LOADING, PROGRESS_REPAIR)
+    assert runtime.manager.state(MODEL) == status
+    assert runtime.manager.list_models() == {MODEL: status}
+    assert steps.events == ["repair"]
+    steps.repair.hold.set()
+    assert runtime.wait_for_state(MODEL, "READY")
+
+
+def test_an_unload_during_the_first_run_ends_the_load_before_the_weights(
+        steps):
+    runtime = steps.runtime
+    steps.repair.hold = threading.Event()
+    runtime.stage(MODEL)
+    runtime.manager.request_load(MODEL)
+    assert steps.repair.entered.wait(5.0)
+
+    unload = threading.Thread(target=runtime.manager.unload, args=(MODEL,))
+    unload.start()
+    assert runtime.wait_for_state(MODEL, "UNLOADED")
+    steps.repair.hold.set()
+    unload.join(5.0)
+
+    assert not unload.is_alive()
+    assert steps.events == ["repair"]
+    assert runtime.popen.calls == []
+    assert runtime.manager.state(MODEL) == ModelStatus(ModelState.UNLOADED)
+
+
+def refused(entry):
+    return ownership.RepairRefused(
+        entry, ownership.Found(ownership.KIND_LINK, 0, 0, 0o777, 1),
+        "the engine's state directory must be a directory, and a symbolic "
+        "link is not followed")
+
+
+def denied(entry):
+    return PermissionError(13, "Permission denied", entry)
+
+
+#: A run of the repair that refuses an entry, and one whose call fails,
+#: each with the reason the load then has.
+REPAIR_FAILURES = [
+    (refused,
+     "engine-start-failed: the repair of the runtime's directory refused "
+     "an entry: {0} is a symbolic link (owner 0, group 0, mode 0777, 1 "
+     "link): the engine's state directory must be a directory, and a "
+     "symbolic link is not followed"),
+    (denied,
+     "engine-start-failed: the repair of the runtime's directory failed: "
+     "PermissionError: [Errno 13] Permission denied: '{0}'"),
+]
+
+
+@pytest.mark.parametrize("failure, reason", REPAIR_FAILURES,
+                         ids=["refused", "failed"])
+def test_a_first_run_that_refuses_or_fails_ends_the_load_before_the_weights(
+        tmp_path, failure, reason):
+    entry = str(tmp_path / "run")
+    steps = Steps(tmp_path, answers=[failure(entry)])
+    runtime = steps.runtime
+    try:
+        runtime.stage(MODEL)
+        runtime.stage(OTHER)
+
+        status = runtime.load(MODEL)
+
+        # The reason names the entry and what was found.
+        assert status == ModelStatus(ModelState.FAILED, reason.format(entry))
+        # Nothing of the load came after the run: no weights step, no
+        # preflight and no engine.
+        assert steps.events == ["repair"]
+        assert runtime.processes == [] and runtime.popen.calls == []
+        # Only this model failed, and a later request loads it.
+        assert runtime.load(OTHER) == ModelStatus(ModelState.READY)
+        assert runtime.manager.state(MODEL) == status
+        assert runtime.load(MODEL) == ModelStatus(ModelState.READY)
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("failure, reason", REPAIR_FAILURES,
+                         ids=["refused", "failed"])
+def test_a_second_run_that_refuses_or_fails_ends_the_load_before_the_engine(
+        tmp_path, failure, reason):
+    entry = str(tmp_path / "weights" / "org--model-a" / ("a" * 40)
+                / "model-a.gguf")
+    steps = Steps(tmp_path, answers=[[], failure(entry)])
+    runtime = steps.runtime
+    try:
+        runtime.stage(MODEL)
+
+        status = runtime.load(MODEL)
+
+        assert status == ModelStatus(ModelState.FAILED, reason.format(entry))
+        # The run came after the preflight, and no engine process was
+        # made, let alone started.
+        assert steps.events == [
+            "repair", "weights", "preflight", "repair of the model's files"]
+        assert steps.repair.calls[-1] == (MODEL, ENGINE_USER, True)
+        assert runtime.processes == [] and runtime.popen.calls == []
+        assert os.listdir(runtime.state_dir) == []
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("answers, events", [
+    ([RuntimeError("the walk broke")], ["repair"]),
+    ([[], RuntimeError("the walk broke")],
+     ["repair", "weights", "preflight", "repair of the model's files"]),
+], ids=["first run", "second run"])
+def test_a_run_that_fails_unexpectedly_fails_the_load_as_an_engine_start(
+        tmp_path, answers, events):
+    """Neither a refusal nor a failed call: the model is not left
+    ``LOADING``, and its reason has the category of the repair's step."""
+    steps = Steps(tmp_path, answers=answers)
+    runtime = steps.runtime
+    try:
+        runtime.stage(MODEL)
+
+        assert runtime.load(MODEL) == ModelStatus(
+            ModelState.FAILED,
+            "engine-start-failed: the load failed unexpectedly: "
+            "RuntimeError: the walk broke")
+        assert steps.events == events
+        assert runtime.processes == []
+    finally:
+        runtime.close()
+
+
+def test_a_run_that_changed_something_is_logged_with_one_warning(
+        tmp_path, caplog):
+    """With the model, the number of entries and the entries, each with
+    what it had and what it has now. Beyond twenty the line names the
+    first twenty."""
+    root = str(tmp_path)
+    directory = ownership.KIND_DIRECTORY
+    first = [
+        ownership.Change(
+            root, ownership.Found(directory, 2001, 2002, 0o770, 6),
+            ownership.Found(directory, 0, 0, 0o755, 6)),
+        ownership.Change(
+            os.path.join(root, "run"), None,
+            ownership.Found(directory, ENGINE_UID, ENGINE_GID, 0o700, 2)),
+        ownership.Change(
+            os.path.join(root, "run", "link"),
+            ownership.Found(ownership.KIND_LINK, 0, 0, 0o777, 1), None),
+    ]
+    # Whatever a repair returns for an entry is written as its text.
+    second = ["entry {0} (had -> has)".format(number)
+              for number in range(25)]
+    steps = Steps(tmp_path, answers=[first, second])
+    runtime = steps.runtime
+    try:
+        runtime.stage(MODEL)
+        with caplog.at_level(logging.DEBUG, logger=LOGGER):
+            assert runtime.load(MODEL) == ModelStatus(ModelState.READY)
+    finally:
+        runtime.close()
+
+    assert messages(caplog, logging.WARNING) == [
+        CHANGED.format(3, (
+            "{0} (directory, owner 2001, group 2002, mode 0770, 6 links -> "
+            "owner 0, group 0, mode 0755); {0}/run (missing -> directory, "
+            "owner 71000, group 71000, mode 0700, 2 links); {0}/run/link "
+            "(symbolic link, owner 0, group 0, mode 0777, 1 link -> "
+            "removed)").format(root)),
+        UNVERIFIED,
+        CHANGED.format(25, "; ".join(second[:20])),
+    ]
+    assert CHANGED_NOTHING not in messages(caplog, logging.DEBUG)
+
+
+@pytest.mark.parametrize("failure", [refused, denied],
+                         ids=["refused", "failed"])
+def test_a_run_that_fails_is_logged_with_what_it_had_changed_before(
+        tmp_path, caplog, failure):
+    error = failure(str(tmp_path / "run"))
+    error.changes = ("the root (had -> has)", "the store (had -> has)")
+    steps = Steps(tmp_path, answers=[error])
+    runtime = steps.runtime
+    try:
+        runtime.stage(MODEL)
+        assert runtime.load(MODEL).state is ModelState.FAILED
+    finally:
+        runtime.close()
+
+    assert messages(caplog, logging.WARNING) == [CHANGED.format(
+        2, "the root (had -> has); the store (had -> has)")]
+
+
+def test_the_repair_gets_the_engine_user_that_the_manager_was_given(
+        tmp_path):
+    steps = Steps(tmp_path, engine_user=[1000, 1001])
+    runtime = steps.runtime
+    try:
+        runtime.stage(MODEL)
+        assert runtime.load(MODEL) == ModelStatus(ModelState.READY)
+    finally:
+        runtime.close()
+
+    assert steps.repair.calls == [
+        (MODEL, (1000, 1001), False), (MODEL, (1000, 1001), True)]
+
+
+def test_a_manager_that_is_given_no_repair_and_no_engine_user_has_the_devices(
+        tmp_path, monkeypatch):
+    """``app.py`` passes neither. The manager then repairs the directory
+    of the constants, with the user the backend runs as, and its engine
+    processes get the user the repair gets: one source for the ids. The
+    walk is replaced here, and no load is requested: the repair of a
+    device works on that device's own directory."""
+    walks = []
+
+    def walk(*arguments, **options):
+        walks.append((arguments, options))
+        return ["a change"]
+
+    monkeypatch.setattr(ownership, "repair_runtime_directory", walk)
+    parameters = inspect.signature(
+        LlamaCppRuntimeManager.__init__).parameters
+    for name in ("repair", "engine_user"):
+        assert parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameters[name].default is None
+
+    manager = LlamaCppRuntimeManager(
+        model_dir=str(tmp_path / "model_repo"),
+        weights_dir=str(tmp_path / "weights"))
+    other = LlamaCppRuntimeManager(
+        model_dir=str(tmp_path / "model_repo"),
+        weights_dir=str(tmp_path / "weights"), engine_user=(1000, 1001),
+        repair=no_repair)
+    try:
+        assert manager._engine_user == ENGINE_USER == (71000, 71000)
+        assert manager._engine_factory.func is EngineProcess
+        assert manager._engine_factory.args == ()
+        assert manager._engine_factory.keywords == {
+            "engine_user": (71000, 71000)}
+        assert other._engine_factory.keywords == {
+            "engine_user": (1000, 1001)}
+        assert other._repair is no_repair
+        assert manager._repair == manager._default_repair
+
+        document = repository_document(MODEL)
+        spec = parse_document(document, MODEL)
+        assert manager._repair(spec, (1000, 1001)) == ["a change"]
+        assert manager._repair(
+            spec, ENGINE_USER, model_files_only=True) == ["a change"]
+    finally:
+        manager.shutdown()
+        other.shutdown()
+
+    directory = weights_directory(manager.weights_dir, document)
+    files = [os.path.join(directory, "model-a.gguf"),
+             os.path.join(directory, "mmproj-model-a.gguf")]
+    backend = (os.geteuid(), os.getegid())
+    directories = (
+        constants.LLAMACPP_ROOT_DIR, manager.weights_dir,
+        constants.LLAMACPP_STATE_DIR, constants.LLAMACPP_CUDA_CACHE_DIR)
+    assert walks == [
+        (directories + (files, backend, (1000, 1001), False), {}),
+        (directories + (files, backend, ENGINE_USER, True), {})]
+
+
+def test_with_the_devices_repair_a_file_outside_the_store_is_not_examined(
+        tmp_path, monkeypatch):
+    """The parser rejects such a repository. Should one reach the load
+    all the same, the repair of a device builds the paths of the model's
+    files as the weights step does, confined to the store: the load fails
+    as it does without a repair, and nothing is walked. The walk is
+    replaced here, so that nothing of the host could be."""
+    walks = []
+    monkeypatch.setattr(
+        ownership, "repair_runtime_directory",
+        lambda *arguments, **options: walks.append(arguments) or [])
+    spec = RepositorySpec(
+        model_name=MODEL, huggingface_repo="org/model-a", revision="a" * 40,
+        files=(RepositoryFile("model", "../../outside.gguf", 11, "0" * 64),),
+        engine_configuration=EngineConfiguration(4096, 1024, None, 0, None))
+    monkeypatch.setattr(manager_module.repository, "parse_repository",
+                        lambda directory: spec)
+    runtime = RuntimeHarness(tmp_path, repair=None)
+    try:
+        runtime.stage(MODEL)
+
+        status = runtime.load(MODEL)
+
+        assert status.state is ModelState.FAILED
+        assert status.reason.startswith(
+            "weights-unavailable: the file ../../outside.gguf is not below ")
+        assert walks == []
+        assert runtime.popen.calls == []
+    finally:
+        runtime.close()
+
+
+def test_a_verified_partial_file_with_two_links_is_refused_before_the_engine(
+        tmp_path, caplog):
+    """The real repair, on the harness's temporary directory, with an
+    engine's user other than the test's, and with the two calls recorded
+    that no test may make for another user.
+
+    The model's file is not in the store, and a complete partial file is:
+    a hard link to a file of mode 0600 that an operator keeps elsewhere.
+    The first run of the repair finds no model file to examine. The
+    weights step verifies the partial file and, because it has a second
+    name, renames it as it is. The second run examines the file that is
+    there now and refuses it, with its path, owner, group, mode and link
+    count: the engine's user could not read it, and opening it up would
+    change the operator's file. No engine is started on it."""
+    engine_user = (os.geteuid() + 1, os.getegid() + 1)
+    backend = (os.geteuid(), os.getegid())
+    root = str(tmp_path / "llamacpp")
+    recorded = []
+
+    def fchown(descriptor, owner, group):
+        recorded.append(("fchown", os.fstat(descriptor).st_ino, owner, group))
+
+    def fchmod(descriptor, mode):
+        recorded.append(("fchmod", os.fstat(descriptor).st_ino, mode))
+
+    def repair(spec, user, model_files_only=False):
+        files = [weights.local_path(runtime.weights_dir, spec.huggingface_repo,
+                                    spec.revision, entry.path)
+                 for entry in spec.files]
+        return ownership.repair_runtime_directory(
+            root, runtime.weights_dir, runtime.state_dir,
+            runtime.cuda_cache_dir, files, backend, user, model_files_only,
+            fchown=fchown, fchmod=fchmod)
+
+    runtime = RuntimeHarness(root, repair=repair, engine_user=engine_user)
+    try:
+        document = runtime.stage(MODEL)
+        directory = weights_directory(runtime.weights_dir, document)
+        model = os.path.join(directory, "model-a.gguf")
+        # The directories of the backend's user have their mode.
+        for path in (root, runtime.weights_dir, os.path.dirname(directory),
+                     directory):
+            os.chmod(path, 0o755)
+        original = str(tmp_path / "operator" / "model-a.gguf")
+        os.makedirs(os.path.dirname(original))
+        os.rename(model, original)
+        os.chmod(original, 0o600)
+        os.link(original, model + ".part")
+        inode = os.stat(original).st_ino
+
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            status = runtime.load(MODEL)
+
+        assert status == ModelStatus(
+            ModelState.FAILED,
+            "engine-start-failed: the repair of the runtime's directory "
+            "refused an entry: {0} is a regular file (owner {1}, group {2}, "
+            "mode 0600, 2 links): the engine's user, uid {3} and gid {4}, "
+            "cannot read it, and a file with more than one link is not "
+            "changed, because the change would reach the file under its "
+            "other names".format(model, backend[0], backend[1],
+                                 engine_user[0], engine_user[1]))
+        # No engine process was made, let alone started.
+        assert runtime.processes == [] and runtime.popen.calls == []
+        # The weights step renamed the partial file as it was, without a
+        # request, and the file is the operator's still.
+        assert runtime.weights_source.requests == []
+        assert not os.path.lexists(model + ".part")
+        found = os.stat(original)
+        assert os.stat(model).st_ino == found.st_ino == inode
+        assert (found.st_nlink, found.st_mode & 0o7777) == (2, 0o600)
+        # The first run gave the engine's two directories to the engine's
+        # user, and no run made a call for the model's file.
+        assert recorded == [
+            ("fchown", os.stat(runtime.state_dir).st_ino) + engine_user,
+            ("fchown", os.stat(runtime.cuda_cache_dir).st_ino) + engine_user]
+        handed_over = (
+            "{0} (directory, owner {1}, group {2}, mode 0700, {3} -> owner "
+            "{4}, group {5}, mode 0700)")
+        assert messages(caplog, logging.WARNING) == [
+            CHANGED.format(2, "; ".join(
+                handed_over.format(
+                    path, backend[0], backend[1], links_of(path),
+                    engine_user[0], engine_user[1])
+                for path in (runtime.state_dir, runtime.cuda_cache_dir))),
+            UNVERIFIED]
+    finally:
+        runtime.close()
+
+
+def links_of(path):
+    """The link count of an entry as a change names it. That of a
+    directory differs between file systems."""
+    count = os.stat(path).st_nlink
+    return "{0} link{1}".format(count, "" if count == 1 else "s")

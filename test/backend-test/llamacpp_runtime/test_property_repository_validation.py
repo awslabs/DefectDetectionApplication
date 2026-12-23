@@ -19,17 +19,21 @@
 
 The device half of the property: ``parse_repository`` accepts a document
 exactly when every rule holds, a rejection names the first violated field,
-and a document whose repository ID or file path contains ``..`` is always
-rejected.
+a document whose repository ID or file path contains ``..`` is always
+rejected, and a document with one model file whose name has the form of a
+shard is accepted exactly when that name is shard ``00001`` of ``00001``.
+The other half, that the model preparation script gives the same verdict,
+is in ``test_model_prep.py``, which generates its documents with the
+strategies of this file.
 
 How the two directions are generated. A valid document is built rule by
-rule, over the whole accepted range: one model file or a split set, with or
-without a projector, with or without ``sizing``, null and integer settings,
-and keys the rules ignore. An invalid document is a valid one with one to
-three faults, each of which breaks one known rule and none that is checked
-before it. The faults are applied from the last-checked rule to the
-first-checked one, so the expected field is that of the fault whose rule is
-checked first.
+rule, over the whole accepted range: one model file with a plain name, one
+that is shard 1 of 1, or a split set, with or without a projector, with or
+without ``sizing``, null and integer settings, and keys the rules ignore.
+An invalid document is a valid one with one to three faults, each of which
+breaks one known rule and none that is checked before it. The faults are
+applied from the last-checked rule to the first-checked one, so the
+expected field is that of the fault whose rule is checked first.
 
 Runs under ``--noconftest`` and needs only pytest and Hypothesis.
 
@@ -116,17 +120,38 @@ directories = st.lists(segments, max_size=2).map(
 stems = segments.filter(lambda text: not text.endswith("."))
 
 
+def shard_path(stem, index, total):
+    """The name of shard ``index`` of ``total`` of the model ``stem``."""
+    return "{0}-{1:05d}-of-{2:05d}.gguf".format(stem, index, total)
+
+
 @st.composite
 def model_paths(draw):
-    """The paths of a model's files: one file, or the shards of a split
-    set with shard 00001 first and the others in any order."""
+    """The paths of a model's files: one file with a plain name, or the
+    shards of a split set with shard 00001 first and the others in any
+    order. A split set of one shard is one file, named as shard 00001 of
+    00001."""
     stem = draw(directories) + draw(stems)
-    shards = draw(st.integers(1, 6))
-    if shards == 1:
+    shards = draw(st.integers(0, 6))
+    if shards == 0:
         return [stem + ".gguf"]
-    paths = ["{0}-{1:05d}-of-{2:05d}.gguf".format(stem, index, shards)
+    paths = [shard_path(stem, index, shards)
              for index in range(1, shards + 1)]
     return [paths[0]] + draw(st.permutations(paths[1:]))
+
+
+#: The index and the total of a shard's name: any number of five digits,
+#: the ends of the range and the numbers around 1 more often.
+shard_numbers = st.one_of(
+    st.sampled_from([0, 1, 2, 99999]), st.integers(0, 99999))
+
+#: The names a single model file can have in the form of a shard, except
+#: the one that is accepted, shard 00001 of 00001.
+lone_shard_paths = st.builds(
+    shard_path, st.builds(lambda directory, stem: directory + stem,
+                          directories, stems),
+    shard_numbers, shard_numbers).filter(
+        lambda path: not path.endswith("-00001-of-00001.gguf"))
 
 
 @st.composite
@@ -395,6 +420,11 @@ static_faults = st.one_of(
     st.sampled_from(BROKEN_FILE_SETS).map(
         lambda files: Fault((9,), "source.files",
                             _set(("source", "files"), copy.deepcopy(files)))),
+    # one model file that is a shard of a split model, for every index and
+    # total but shard 00001 of 00001
+    lone_shard_paths.map(
+        lambda path: Fault((9,), "source.files",
+                           _set(("source", "files"), _models(path)))),
     _fault((10,), "engine_configuration", ("engine_configuration",),
            [MISSING] + NOT_AN_OBJECT),
     st.sampled_from(["enable_thinking", "n_gpu_layers", "", "CTX_SIZE",
@@ -538,6 +568,41 @@ def test_a_rejection_names_the_first_violated_field(document, faults):
     assert len(error.reason) < 400
 
 
+@settings(deadline=None)
+@given(document=valid_documents(), index=shard_numbers, total=shard_numbers,
+       stem=st.builds(lambda directory, stem: directory + stem,
+                      directories, stems),
+       data=st.data())
+def test_a_single_model_file_named_as_a_shard_must_be_shard_1_of_1(
+        document, index, total, stem, data):
+    """**Feature: llamacpp-engine-support, Property 2: Repository validation exactness**
+
+    **Validates: Requirements 3.4, 6.4**
+
+    For any valid document and any index and total, the document with its
+    model files replaced by one file whose name has the form of a shard is
+    accepted exactly when that name is shard ``00001`` of ``00001``, and a
+    rejection names ``source.files``. The engine is given the first model
+    file and looks for every shard that its name counts, so shard 1 of 3
+    alone, or shard 2 alone, could not be loaded.
+    """
+    path = shard_path(stem, index, total)
+    files = [entry for entry in document["source"]["files"]
+             if entry["role"] != "model"]
+    files.insert(data.draw(st.integers(0, len(files)), label="position"),
+                 _entry("model", path))
+    document["source"]["files"] = files
+
+    if (index, total) == (1, 1):
+        spec = parse_staged(document, document["model_name"])
+        assert [entry.path for entry in spec.model_files] == [path]
+    else:
+        with pytest.raises(RepositoryInvalid) as raised:
+            parse_staged(document, document["model_name"])
+        assert raised.value.field == "source.files"
+        assert repr(path) in raised.value.reason
+
+
 def _with_dot_dot(valid_value):
     """Texts that contain ``..``: the valid value with ``..`` put in at any
     place, which the field's pattern may still allow, and any text."""
@@ -679,16 +744,63 @@ def test_the_trailing_separator_of_the_directory_is_ignored():
                 == parse_repository(staged))
 
 
-def test_a_single_model_file_needs_no_split_name():
-    """The split-set rule is for several model files: one file with a
-    shard-like name is a model of one file."""
+@pytest.mark.parametrize("path", [
+    "a-00001-of-00003.gguf",     # the first shard of three, alone
+    "a-00002-of-00003.gguf",     # another shard, alone
+    "a-00003-of-00003.gguf",
+    "a-00002-of-00002.gguf",
+    "a-00002-of-00001.gguf",     # more than the name's total
+    "a-00000-of-00001.gguf",     # shards count from 1
+    "a-00001-of-00000.gguf",
+    "a-00000-of-00000.gguf",
+    "a-00001-of-99999.gguf",
+    "x/a-00001-of-00002.gguf",   # in a directory of the repository
+])
+def test_a_single_model_file_that_is_a_shard_of_a_split_model_is_rejected(
+        path):
+    """One model file whose name has the form of a shard is held to the
+    split rule: the engine would look for the shards its name counts."""
     document = copy.deepcopy(EXAMPLE)
-    document["source"]["files"] = [_entry("model", "a-00002-of-00003.gguf")]
+    document["source"]["files"] = [_entry("model", path),
+                                   _entry("mmproj", "mmproj.gguf")]
+
+    with pytest.raises(RepositoryInvalid) as raised:
+        parse_staged(document, document["model_name"])
+
+    assert raised.value.field == "source.files"
+    assert repr(path) in raised.value.reason
+    assert "\"model\" files" not in raised.value.reason
+
+
+def test_a_single_model_file_named_as_shard_1_of_1_is_accepted():
+    document = copy.deepcopy(EXAMPLE)
+    document["source"]["files"] = [_entry("model", "a-00001-of-00001.gguf")]
 
     spec = parse_staged(document, document["model_name"])
 
     assert [entry.path for entry in spec.model_files] == [
-        "a-00002-of-00003.gguf"]
+        "a-00001-of-00001.gguf"]
+
+
+@pytest.mark.parametrize("path", [
+    "model.gguf",
+    "a-0001-of-0003.gguf",        # four digits
+    "a-000001-of-000003.gguf",    # six digits
+    "a-00001-of-00003-q4.gguf",   # the counts are not the end of the name
+    "a_00002-of-00003.gguf",      # no hyphen before the index
+    "00002-of-00003.gguf",
+    "a-00002_of_00003.gguf",
+    "a-00002-OF-00003.gguf",
+])
+def test_a_single_model_file_with_a_plain_name_is_a_model_of_one_file(path):
+    """A name that does not have the form of a shard is a plain name,
+    whatever digits it holds."""
+    document = copy.deepcopy(EXAMPLE)
+    document["source"]["files"] = [_entry("model", path)]
+
+    spec = parse_staged(document, document["model_name"])
+
+    assert [entry.path for entry in spec.model_files] == [path]
 
 
 def test_without_a_projector_the_context_may_be_below_the_image_rule():

@@ -13,8 +13,8 @@
 # limitations under the License.
 """Static rules for the llama.cpp runtime package (llamacpp-engine-support).
 
-Five rules, each read from the syntax tree of the source files. Nothing of
-the backend is imported.
+Seven rules. The first six are read from the syntax tree of the source
+files and the seventh from their text. Nothing of the backend is imported.
 
 1. No module of ``src/backend/llamacpp_runtime/`` imports ``torch``,
    ``pynvml`` or ``ctypes``. The backend process never initializes CUDA or
@@ -34,6 +34,15 @@ the backend is imported.
    image runs them under Python 3.10. Under a later interpreter this refuses
    what ``feature_version`` refuses, exception groups among it; under
    Python 3.10 it is exact.
+6. No module of the package calls ``os.chmod``, ``os.chown`` or
+   ``os.lchown``, or imports one of the three by name. The owner and the
+   mode of an entry that exists change only through ``os.fchown`` and
+   ``os.fchmod``, on the descriptor of the entry that was examined: a path
+   can lead to another entry by the time a call is made with it.
+7. No module of the package holds the text ``DDA_SYSTEM_USER_ID`` or
+   ``DDA_SYSTEM_GROUP_ID``. The user an engine runs as comes from the two
+   literals of ``constants.py`` alone, and from no variable of the
+   backend's environment.
 
 How the rules read a file:
 
@@ -59,13 +68,17 @@ How the rules read a file:
   passed by position, it has no ``shell`` keyword other than the literal
   ``False``, and every ``**`` argument is a dictionary whose keys the
   function shows, ``shell`` not among them.
+* A use of ``chmod``, ``chown`` or ``lchown`` is an attribute of that name
+  on any object, so ``shutil.chown`` and the ``chmod`` of a path object
+  count as well; an import of the name from any module, or of every name
+  of ``os``; and a ``getattr`` with the name as a string literal.
 
 The second half of the file gives each rule sources that break it and
 sources that keep it.
 
 Runs under ``--noconftest`` and needs only pytest.
 
-**Validates: Requirements 5.6, 15.2, 17.5**
+**Validates: Requirements 5.6, 15.2, 17.2, 17.5, 17.10**
 
 Run (finite, non-watch):
     PYTHONPATH=src/backend:test/backend-test python3 -m pytest \
@@ -87,6 +100,10 @@ PACKAGE_NAME = "llamacpp_runtime"
 GPU_LIBRARIES = frozenset({"torch", "pynvml", "ctypes"})
 DATABASE_MODULES = frozenset({"sqlalchemy", "dao", "stream_ingest"})
 PYTHON_3_10 = (3, 10)
+#: The calls that set an owner or a mode by a path.
+BY_PATH = frozenset({"chmod", "chown", "lchown"})
+#: The backend's variables that hold the ids of the DDA system user.
+SYSTEM_USER_VARIABLES = ("DDA_SYSTEM_USER_ID", "DDA_SYSTEM_GROUP_ID")
 
 LAUNCHERS = frozenset({"Popen", "run", "call", "check_call", "check_output"})
 SHELL_LAUNCHERS = frozenset({"getoutput", "getstatusoutput"})
@@ -501,8 +518,40 @@ def python_3_10_error(source):
     return None
 
 
+def by_path_uses(tree):
+    """Rule 6: the uses of ``chmod``, ``chown`` and ``lchown``."""
+    problems = []
+
+    def problem(node, text):
+        problems.append((node.lineno, text))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in BY_PATH:
+            problem(node, "uses " + ast.unparse(node))
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in BY_PATH:
+                    problem(node, "imports {0} from {1}".format(
+                        alias.name, node.module))
+                elif alias.name == "*" and node.module == "os":
+                    problem(node, "imports every name of os")
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id == "getattr" and len(node.args) > 1
+              and isinstance(node.args[1], ast.Constant)
+              and node.args[1].value in BY_PATH):
+            problem(node, "reaches {0} through getattr".format(
+                node.args[1].value))
+    return by_line(problems)
+
+
+def system_user_variables(source):
+    """Rule 7: the variables of the DDA system user that the source
+    names, in code, in a comment or in a docstring."""
+    return [name for name in SYSTEM_USER_VARIABLES if name in source]
+
+
 # ---------------------------------------------------------------------------
-# The five rules on the repository
+# The seven rules on the repository
 # ---------------------------------------------------------------------------
 
 
@@ -548,6 +597,29 @@ def test_the_package_and_the_fakes_parse_as_python_3_10():
     assert broken_files(
         package_modules() + [FAKES],
         lambda path: python_3_10_error(source_of(path))) == {}
+
+
+def test_no_module_of_the_package_sets_an_owner_or_a_mode_by_a_path():
+    assert broken_files(
+        package_modules(),
+        lambda path: by_path_uses(tree_of(path))) == {}
+    # The scan holds the three modules that do set an owner or a mode:
+    # each through a descriptor.
+    for module in ("ownership.py", "weights.py", "engine_process.py"):
+        calls = {ast.unparse(node) for node in ast.walk(
+            tree_of(PACKAGE / module)) if isinstance(node, ast.Attribute)}
+        assert "os.fchown" in calls, module
+
+
+def test_no_module_of_the_package_names_the_dda_system_users_variables():
+    assert broken_files(
+        package_modules(),
+        lambda path: system_user_variables(source_of(path))) == {}
+    # The engine's ids are two literals of the constants.
+    constants = ast.parse(source_of(PACKAGE / "constants.py"))
+    assert {ast.unparse(node) for node in constants.body
+            if isinstance(node, ast.Assign)} >= {
+        "ENGINE_UID = 71000", "ENGINE_GID = 71000"}
 
 
 # ---------------------------------------------------------------------------
@@ -820,3 +892,80 @@ def test_rule_5_reports_syntax_that_python_3_10_does_not_have():
     assert python_3_10_error(
         "match level:\n    case 'off':\n        pass\n") is None
     assert python_3_10_error("level: str | None = None\n") is None
+
+
+@pytest.mark.parametrize("source", [
+    "import os\nos.chown(path, 1000, 1000)\n",
+    "import os\nos.chmod(path, 0o700)\n",
+    "import os\nos.lchown(path, 1000, 1000)\n",
+    "import os\nos.chown(path, uid, gid, follow_symlinks=False)\n",
+    "import os as system\nsystem.chmod(path, 0o700)\n",
+    "from os import chown\n",
+    "from os import chmod as set_mode\nset_mode(path, 0o700)\n",
+    "from os import *\n",
+    "import shutil\nshutil.chown(path, 'user')\n",
+    "from shutil import chown\n",
+    "from pathlib import Path\nPath(directory).chmod(0o700)\n",
+    "import os\nset_owner = os.chown\n",
+    "import os\ndef start(chown=os.chown):\n    pass\n",
+    "import os\ngetattr(os, 'lchown')(path, 1000, 1000)\n",
+    """
+    import os
+
+    class Engine:
+        def prepare(self):
+            os.makedirs(self.state_dir, mode=0o700, exist_ok=True)
+            os.chmod(self.state_dir, 0o700)
+    """,
+])
+def test_rule_6_reports_an_owner_or_a_mode_that_is_set_by_a_path(source):
+    assert by_path_uses(tree(source))
+
+
+@pytest.mark.parametrize("source", [
+    "import os\nos.fchown(descriptor, 0, 0)\nos.fchmod(descriptor, 0o600)\n",
+    "import os\nfchown = os.fchown\nfchmod = os.fchmod\n",
+    "import os\ndef write(key, fchown=os.fchown):\n"
+    "    fchown(descriptor, 71000, 71000)\n",
+    "import os\nos.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)\n"
+    "os.mkdir(name, 0o755, dir_fd=parent)\n",
+    "class Engine:\n    def start(self):\n"
+    "        self._fchown(descriptor, 0, 0)\n",
+    "'''No module calls os.chmod, os.chown or os.lchown.'''\n"
+    "# os.chown(path, 0, 0)\n",
+    "CALLS = ('chmod', 'chown', 'lchown')\n",
+])
+def test_rule_6_accepts_an_owner_and_a_mode_set_through_a_descriptor(source):
+    assert by_path_uses(tree(source)) == []
+
+
+def test_rule_6_reports_each_use_with_its_line():
+    assert by_path_uses(tree("""
+        import os
+        from os import lchown
+
+        def prepare(path):
+            os.chmod(path, 0o700)
+            getattr(os, 'chown')(path, 0, 0)
+        """)) == [
+        "line 3: imports lchown from os",
+        "line 6: uses os.chmod",
+        "line 7: reaches chown through getattr",
+    ]
+
+
+@pytest.mark.parametrize("source", [
+    "RUN_AS_USER_VARIABLE = 'DDA_SYSTEM_USER_ID'\n",
+    "import os\ngroup = os.environ.get('DDA_SYSTEM_GROUP_ID')\n",
+    "# The engine runs as DDA_SYSTEM_USER_ID.\n",
+    "'''The ids come from DDA_SYSTEM_USER_ID and DDA_SYSTEM_GROUP_ID.'''\n",
+])
+def test_rule_7_reports_the_variables_wherever_a_source_names_them(source):
+    assert system_user_variables(source)
+
+
+def test_rule_7_accepts_a_source_that_names_neither():
+    assert system_user_variables(
+        "ENGINE_UID = 71000\nENGINE_GID = 71000\n"
+        "# The DDA system user is not the engine's user.\n"
+        "ADMIN = 'DDA_ADMIN_USER_ID'\n") == []

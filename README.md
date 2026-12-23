@@ -189,12 +189,12 @@ Portal Account          UseCase Account         Data Account (Optional)
 
 - AWS CLI configured, with a region: a default region (`aws configure`) or `AWS_REGION` (`deploy-portal.sh` also takes `--region <region>`)
 - Credentials for an IAM role with the DDA installer permissions. An administrator user is not needed: see [IAM Permissions for Installation](#iam-permissions-for-installation)
-- Node.js 18+, Python 3.11+
+- Node.js 20.19 or a later 20.x, or 22.12 or later (what the frontend's build tool, vite, runs on), and Python 3.11+
 - AWS CDK: `npm install -g aws-cdk`
-- Docker, with its daemon running and reachable by your user (see [Docker](#docker) below)
+- Docker, with its daemon running and reachable by your user, and on an arm64 host able to build `linux/amd64` images (see [Docker](#docker) below)
 - [AWS Marketplace subscription](https://aws.amazon.com/marketplace/pp/prodview-j72hhmlt6avp6) (in UseCase Account — see below)
 
-> `deploy-portal.sh` (Step 1.2) checks the AWS CLI, your credentials, the region, Node.js, CDK and Docker before it changes anything, and stops when the account/region is not bootstrapped (or its bootstrap version is below 21), naming the administrator setup `iam/setup-account.sh` (see [IAM Permissions for Installation](#iam-permissions-for-installation)). With `--allow-admin-bootstrap` it runs a plain `cdk bootstrap` instead, which gives the CloudFormation execution role `AdministratorAccess`. It takes the region from `--region`, else `AWS_REGION` / `AWS_DEFAULT_REGION`, else the CLI's default region, and every step deploys to that region. For the `single-account` topology it also creates the Greengrass component artifact bucket if it is absent (see [Component artifact bucket](#component-artifact-bucket)) and stops if a previous failed deploy left a retained resource behind that would collide on create. It does not check the Marketplace subscription or the API Gateway CloudWatch Logs role from Step 1.1.
+> `deploy-portal.sh` (Step 1.2) checks the AWS CLI, your credentials, the region, Node.js and its version, CDK and Docker before it changes anything, as well as `linux/amd64` image builds when the Docker daemon is not x86_64, and stops when the account/region is not bootstrapped (or its bootstrap version is below 21), naming the administrator setup `iam/setup-account.sh` (see [IAM Permissions for Installation](#iam-permissions-for-installation)). With `--allow-admin-bootstrap` it runs a plain `cdk bootstrap` instead, which gives the CloudFormation execution role `AdministratorAccess`. It takes the region from `--region`, else `AWS_REGION` / `AWS_DEFAULT_REGION`, else the CLI's default region, and every step deploys to that region. For the `single-account` topology it also creates the Greengrass component artifact bucket if it is absent (see [Component artifact bucket](#component-artifact-bucket)) and stops if a previous failed deploy left a retained resource behind that would collide on create. It does not check the Marketplace subscription or the API Gateway CloudWatch Logs role from Step 1.1.
 
 #### Docker
 
@@ -234,6 +234,16 @@ Group membership only applies to a **new** login session, so start a fresh shell
 If you build with another container runtime through CDK's `CDK_DOCKER` variable (for example `CDK_DOCKER=finch`), `deploy-portal.sh` checks that command instead of `docker`.
 
 `./deploy-portal.sh --install-docker` performs the install above automatically (from the Ubuntu or the Debian repository, whichever matches the host). It needs root or `sudo` and a recognized distribution, and it is opt-in by design — the default is to stop with instructions rather than install system packages on your host unasked.
+
+**On an arm64 host** (AWS Graviton, Windows on Arm under WSL2, Apple silicon) Docker also has to build `linux/amd64` images. The portal's Lambdas are x86_64, and the Grounded-SAM worker is a container image that `cdk deploy` builds on your machine, so its build steps run through an emulator. Docker Desktop has one built in. With Docker Engine, register QEMU's:
+
+```bash
+docker run --privileged --rm tonistiigi/binfmt --install amd64
+```
+
+The registration lasts until the next reboot (under WSL2, until WSL restarts), so repeat it then. `deploy-portal.sh` builds a one-step `linux/amd64` image before it changes anything, and stops with these instructions when that fails with `exec format error`; `deploy-infrastructure.sh` run on its own does not check. Under emulation the first build of the worker image is slow (about 19 minutes on an AWS Graviton instance); later deploys reuse the image in ECR until `backend/grounded-sam-worker/` changes. To deploy without the image, set `"deployGroundedSamWorker": false` in `infrastructure/cdk.json`: Grounded-SAM pre-labeling and the prompt-tuning preview then report failures, and a worker that is already deployed is deleted.
+
+The Lambda layers need no emulator. Their wheels are downloaded for x86_64 on any host, by the host's `pip` or, without one, by `pip` in the bundling image.
 
 #### Component artifact bucket
 
@@ -1764,7 +1774,14 @@ or is updated to one.
     `http://localhost:5000`, keeps the token off the network. On a device
     with token authentication the device API listens on port 5443 with TLS
     and not on port 5000, so the call goes to `https://<device>:5443` and
-    needs the token there. The model name is the ID that page shows:
+    needs the token there. That listener serves the device's own
+    certificate, which no public authority issued
+    ([Connect to the device](docs/edge-mcp-server.md#connect-to-the-device)).
+    A `curl` that does not trust that certificate stops before it sends the
+    request, and `-s` hides its error. With `-k` it does not check the
+    certificate, and the token goes to whichever host answers at that
+    address. The model name is the ID that the **Deployed models** page
+    shows:
 
     ```bash
     curl -s http://<device>:5000/feature-configurations/models/<model-name>/start
@@ -1780,6 +1797,9 @@ or is updated to one.
     continuous workflow was paused. The vision models were READY again after
     the next LocalServer restart, which restarts every model component. Both
     times that restart was a deployment that changed LocalServer's version.
+    That device had neither local login nor token authentication. With
+    either, a LocalServer restart does not load the vision models
+    ([Model Loading with Local Login or Token Authentication](#model-loading-with-local-login-or-token-authentication)).
   - A run's load request was seen on a JetPack 7 device, and the start route
     on a JetPack 6 device with no LLM deployed.
   - A continuous workflow's own request was seen after a backend restart on
@@ -1797,8 +1817,11 @@ or is updated to one.
     while the LLM is `FAILED`.
 
   On a build without the wait, a LocalServer restart ends with the LLM
-  `FAILED` again, so do not use one there to reload the vision models. The
-  code paths and each observation are in
+  `FAILED` again, so do not use one there to reload the vision models. On a
+  device with local login or token authentication, a LocalServer restart
+  does not reload them on any build
+  ([Model Loading with Local Login or Token Authentication](#model-loading-with-local-login-or-token-authentication)).
+  The code paths and each observation are in
   [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
 
 ## Remote Device Access (SSH)
@@ -1974,6 +1997,10 @@ cdk bootstrap aws://YOUR_ACCOUNT_ID/YOUR_REGION
 From `edge-cv-portal/infrastructure/` the CLI synthesizes the portal app before it bootstraps, which fails until `npm ci` has run there and the trusted UseCase account list is set.
 
 **`ComputeStack requires a non-empty trustedUseCaseAccountIds list`** (from `deploy-auth.sh`, `deploy-infrastructure.sh` or a `cdk` command you run in `infrastructure/`): no trusted UseCase account list is set. Run `./deploy-portal.sh single-account`, which creates the SSM parameter on a first deploy, or set the list first: `aws ssm put-parameter --name /dda-portal/trusted-usecase-account-ids --type String --value <ACCOUNT_ID> --region <REGION>` (comma-separated for several accounts), or, for one run only, `export TRUSTED_USECASE_ACCOUNT_IDS=<ACCOUNT_ID>`. See [Trusted UseCase accounts](#12-deploy-the-portal-with-one-command).
+
+**`exec /bin/sh: exec format error`** while `cdk deploy` builds a container image: the Docker daemon is not x86_64 and has no emulator for `linux/amd64`. See [Docker](#docker), "On an arm64 host". `deploy-portal.sh` checks this before it changes anything.
+
+**The frontend build fails with `ERR_REQUIRE_ESM`** (`require() of ES Module .../std-env/dist/index.mjs`): Node.js is older than the build needs, see [Prerequisites](#prerequisites). `deploy-portal.sh` checks the version before it changes anything; `deploy-frontend.sh` run on its own does not. The stacks are deployed by then, so install a newer Node.js and run `./deploy-frontend.sh`.
 
 **CloudWatch Logs Error** (`CloudWatch Logs role ARN must be set`):
 Follow the API Gateway CloudWatch setup in Step 1.1.
@@ -2173,6 +2200,45 @@ error (often a Python syntax error in the model's `model.py`) before deploying
 or running the pipeline — a model that fails to load in Triton will crash the
 GStreamer inference pipeline (commonly with a `SIGSEGV`).
 
+### Model Loading with Local Login or Token Authentication
+
+**Known limitation, not fixed.** On a device with local login or token
+authentication, a vision model is not loaded when its model component starts.
+After a LocalServer restart or update, a reboot of the device, or the model's
+first deployment, the model reads `UNKNOWN`, which means not loaded, in
+`GET /feature-configurations` and on the device's **Deployed models** page
+until its load is requested. The component's Startup still exits 0, so neither
+the component nor the deployment reports a failure. The load of an LLM is not
+affected.
+
+- **Cause.** A vision model component's Startup asks the device API to load
+  the model. It sends that request to `http://localhost:5000` without a
+  credential. With local login and no token authentication the API answers it
+  401. With token authentication the API listens on port 5443 with TLS and not
+  on port 5000, so the Startup finds no listener and sends no request.
+- **What loads the model.** A workflow run that uses it, a continuous workflow
+  that is running, or a call to the device API's start route with a bearer
+  token. [LLMs and LocalServer restarts](#llms-and-localserver-restarts)
+  describes the three and shows the call. On a device with local login, the
+  Edge MCP server's `edge_model_start` makes that call with the caller's
+  credential, for a caller who may use the server's mutating tools
+  ([Role gating](docs/edge-mcp-server.md#role-gating)).
+- **A new version of a model component** replaces the model's files and not
+  the loaded model: a model that was READY keeps reading READY from its
+  earlier load. To load the new version, stop the model with
+  `GET /feature-configurations/models/<model-name>/stop` and start it again
+  with the start route, each with a credential. That the start then loads the
+  new version follows from the code and was not run.
+
+On record on devices is the outcome with local login: on a JetPack 5 device
+and a JetPack 6 device, the models read `UNKNOWN` after a LocalServer restart
+and were READY again after `edge_model_start`. Not on record on a device: the
+401 itself, a device with token authentication, and with either setting a
+LocalServer update, a reboot, a first deployment, a workflow's load request,
+a new version of a model component and the load of an LLM. The code paths and
+the record are in
+[docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
+
 ### GStreamer / Triton Inference Pipeline
 
 DDA uses GStreamer pipelines for video processing and ML inference. The custom
@@ -2215,7 +2281,7 @@ gst-launch-1.0 filesrc blocksize=-1 location="/aws_dda/bd-classification/test-an
 **Debugging pipeline crashes (SIGSEGV)** — work from the simplest case up:
 
 ```bash
-# 1. Verify the model loads in Triton first (see Model Loading above).
+# 1. Verify the model loads in Triton first (see "Model Loading (Triton Server)" above).
 cd /opt/tritonserver/bin
 ./tritonserver --model-repository /aws_dda/dda_triton/triton_model_repo/
 
