@@ -189,12 +189,12 @@ Portal Account          UseCase Account         Data Account (Optional)
 
 - AWS CLI configured, with a region: a default region (`aws configure`) or `AWS_REGION` (`deploy-portal.sh` also takes `--region <region>`)
 - Credentials for an IAM role with the DDA installer permissions. An administrator user is not needed: see [IAM Permissions for Installation](#iam-permissions-for-installation)
-- Node.js 18+, Python 3.11+
+- Node.js 20.19 or a later 20.x, or 22.12 or later (what the frontend's build tool, vite, runs on), and Python 3.11+
 - AWS CDK: `npm install -g aws-cdk`
-- Docker, with its daemon running and reachable by your user (see [Docker](#docker) below)
+- Docker, with its daemon running and reachable by your user, and on an arm64 host able to build `linux/amd64` images (see [Docker](#docker) below)
 - [AWS Marketplace subscription](https://aws.amazon.com/marketplace/pp/prodview-j72hhmlt6avp6) (in UseCase Account — see below)
 
-> `deploy-portal.sh` (Step 1.2) checks the AWS CLI, your credentials, the region, Node.js, CDK and Docker before it changes anything, and stops when the account/region is not bootstrapped (or its bootstrap version is below 21), naming the administrator setup `iam/setup-account.sh` (see [IAM Permissions for Installation](#iam-permissions-for-installation)). With `--allow-admin-bootstrap` it runs a plain `cdk bootstrap` instead, which gives the CloudFormation execution role `AdministratorAccess`. It takes the region from `--region`, else `AWS_REGION` / `AWS_DEFAULT_REGION`, else the CLI's default region, and every step deploys to that region. For the `single-account` topology it also creates the Greengrass component artifact bucket if it is absent (see [Component artifact bucket](#component-artifact-bucket)) and stops if a previous failed deploy left a retained resource behind that would collide on create. It does not check the Marketplace subscription or the API Gateway CloudWatch Logs role from Step 1.1.
+> `deploy-portal.sh` (Step 1.2) checks the AWS CLI, your credentials, the region, Node.js and its version, CDK and Docker before it changes anything, as well as `linux/amd64` image builds when the Docker daemon is not x86_64, and stops when the account/region is not bootstrapped (or its bootstrap version is below 21), naming the administrator setup `iam/setup-account.sh` (see [IAM Permissions for Installation](#iam-permissions-for-installation)). With `--allow-admin-bootstrap` it runs a plain `cdk bootstrap` instead, which gives the CloudFormation execution role `AdministratorAccess`. It takes the region from `--region`, else `AWS_REGION` / `AWS_DEFAULT_REGION`, else the CLI's default region, and every step deploys to that region. For the `single-account` topology it also creates the Greengrass component artifact bucket if it is absent (see [Component artifact bucket](#component-artifact-bucket)) and stops if a previous failed deploy left a retained resource behind that would collide on create. It does not check the Marketplace subscription or the API Gateway CloudWatch Logs role from Step 1.1.
 
 #### Docker
 
@@ -234,6 +234,16 @@ Group membership only applies to a **new** login session, so start a fresh shell
 If you build with another container runtime through CDK's `CDK_DOCKER` variable (for example `CDK_DOCKER=finch`), `deploy-portal.sh` checks that command instead of `docker`.
 
 `./deploy-portal.sh --install-docker` performs the install above automatically (from the Ubuntu or the Debian repository, whichever matches the host). It needs root or `sudo` and a recognized distribution, and it is opt-in by design — the default is to stop with instructions rather than install system packages on your host unasked.
+
+**On an arm64 host** (AWS Graviton, Windows on Arm under WSL2, Apple silicon) Docker also has to build `linux/amd64` images. The portal's Lambdas are x86_64, and the Grounded-SAM worker is a container image that `cdk deploy` builds on your machine, so its build steps run through an emulator. Docker Desktop has one built in. With Docker Engine, register QEMU's:
+
+```bash
+docker run --privileged --rm tonistiigi/binfmt --install amd64
+```
+
+The registration lasts until the next reboot (under WSL2, until WSL restarts), so repeat it then. `deploy-portal.sh` builds a one-step `linux/amd64` image before it changes anything, and stops with these instructions when that fails with `exec format error`; `deploy-infrastructure.sh` run on its own does not check. Under emulation the first build of the worker image is slow (about 19 minutes on an AWS Graviton instance); later deploys reuse the image in ECR until `backend/grounded-sam-worker/` changes. To deploy without the image, set `"deployGroundedSamWorker": false` in `infrastructure/cdk.json`: Grounded-SAM pre-labeling and the prompt-tuning preview then report failures, and a worker that is already deployed is deleted.
+
+The Lambda layers need no emulator. Their wheels are downloaded for x86_64 on any host, by the host's `pip` or, without one, by `pip` in the bundling image.
 
 #### Component artifact bucket
 
@@ -1808,6 +1818,10 @@ cdk bootstrap aws://YOUR_ACCOUNT_ID/YOUR_REGION
 From `edge-cv-portal/infrastructure/` the CLI synthesizes the portal app before it bootstraps, which fails until `npm ci` has run there and the trusted UseCase account list is set.
 
 **`ComputeStack requires a non-empty trustedUseCaseAccountIds list`** (from `deploy-auth.sh`, `deploy-infrastructure.sh` or a `cdk` command you run in `infrastructure/`): no trusted UseCase account list is set. Run `./deploy-portal.sh single-account`, which creates the SSM parameter on a first deploy, or set the list first: `aws ssm put-parameter --name /dda-portal/trusted-usecase-account-ids --type String --value <ACCOUNT_ID> --region <REGION>` (comma-separated for several accounts), or, for one run only, `export TRUSTED_USECASE_ACCOUNT_IDS=<ACCOUNT_ID>`. See [Trusted UseCase accounts](#12-deploy-the-portal-with-one-command).
+
+**`exec /bin/sh: exec format error`** while `cdk deploy` builds a container image: the Docker daemon is not x86_64 and has no emulator for `linux/amd64`. See [Docker](#docker), "On an arm64 host". `deploy-portal.sh` checks this before it changes anything.
+
+**The frontend build fails with `ERR_REQUIRE_ESM`** (`require() of ES Module .../std-env/dist/index.mjs`): Node.js is older than the build needs, see [Prerequisites](#prerequisites). `deploy-portal.sh` checks the version before it changes anything; `deploy-frontend.sh` run on its own does not. The stacks are deployed by then, so install a newer Node.js and run `./deploy-frontend.sh`.
 
 **CloudWatch Logs Error** (`CloudWatch Logs role ARN must be set`):
 Follow the API Gateway CloudWatch setup in Step 1.1.

@@ -230,7 +230,12 @@ describe("the Triggers panel", () => {
         within(panel()).getByRole("checkbox", { name: "Triggers" }),
       ).not.toBeChecked(),
     );
-    expect(within(panel()).queryByText(message)).toBeNull();
+    // React renders the device's answer in two steps, in either order: the
+    // switch from the query cache, the message from the panel's own state.
+    // So the test waits for each.
+    await waitFor(() =>
+      expect(within(panel()).queryByText(message)).toBeNull(),
+    );
   });
 
   it("warns when the component configuration disables the workflow", async () => {

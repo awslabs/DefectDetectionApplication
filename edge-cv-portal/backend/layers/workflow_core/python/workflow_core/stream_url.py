@@ -400,7 +400,19 @@ def normalize_stream_url(url: Any) -> str:
 #: whitespace, so the rule never reaches into a path, a query or the
 #: following word. An empty user information part is secret-free and is
 #: left alone.
-_USER_INFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)([^\s/?#]+@)")
+#:
+#: A match begins only at the first character of a run of scheme
+#: characters (letters, digits, '+', '.' and '-'): the lookbehind
+#: rejects every later position of the run. A scheme begins with a
+#: letter, so group 1 first takes the digits, '+', '.' and '-' that may
+#: stand before the run's first letter, and they are written back
+#: unchanged. The rule so masks what it masked when a match was tried
+#: from every letter of a run, and it reads a run a fixed number of
+#: times. Tried from every letter, it read the rest of the run again
+#: each time, and its time grew with the square of the run's length.
+_USER_INFO_RE = re.compile(
+    r"(?<![A-Za-z0-9+.\-])([0-9+.\-]*[A-Za-z][A-Za-z0-9+.\-]*://)([^\s/?#]+@)"
+)
 
 #: ``<secret-name>=<value>``: the assignment form a Secret_Query_Parameter
 #: takes, in a URL query or in a log line that quotes one. The name must
@@ -471,6 +483,11 @@ def redact(text: Any, secrets: Iterable[str] = ()) -> str:
     ``redact`` is idempotent, preserves secret-free text, and is total:
     a non-string is returned unchanged so that a logging filter can pass
     arbitrary record arguments through it.
+
+    The time ``redact`` takes grows in proportion to the length of
+    ``text``, for a given ``secrets``: no rule reads a part of the text
+    more than a fixed number of times, and the rules are applied at most
+    ``_MAX_REDACTION_PASSES`` times.
 
     The rules are applied until the text stops changing, because masking
     one kind of secret can expose another (a credential glued onto a

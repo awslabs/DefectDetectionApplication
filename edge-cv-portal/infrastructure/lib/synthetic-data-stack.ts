@@ -206,6 +206,10 @@ export class SyntheticDataStack extends cdk.Stack {
     // the same manylinux wheel targeting as build.sh (fast, no Docker
     // needed); if it fails, CDK falls back to the Docker bundling image.
     // build.sh remains valid for manual/standalone layer builds.
+    //
+    // The Docker fallback names the same wheels as the local step (see the
+    // ComputeStack's ImagingLayer, whose bundling options these mirror:
+    // without the target flags an arm64 build host bundled aarch64 Pillow).
     const imagingLayerSourceDir = path.join(__dirname, '../../backend/layers/imaging');
     const imagingLayer = new lambda.LayerVersion(this, 'SyntheticImagingLayer', {
       code: lambda.Code.fromAsset(imagingLayerSourceDir, {
@@ -214,7 +218,9 @@ export class SyntheticDataStack extends cdk.Stack {
           command: [
             'bash',
             '-c',
-            'pip install -r requirements.txt -t /asset-output/python',
+            'pip install -r requirements.txt -t /asset-output/python ' +
+              '--platform manylinux_2_28_x86_64 --implementation cp ' +
+              '--python-version 3.12 --only-binary=:all:',
           ],
           local: {
             tryBundle(outputDir: string): boolean {
@@ -236,7 +242,9 @@ export class SyntheticDataStack extends cdk.Stack {
                     '--python-version 3.12',
                     '--only-binary=:all:',
                   ].join(' '),
-                  { stdio: ['ignore', 'pipe', 'pipe'] }
+                  // env passed explicitly: the current process.env, also
+                  // under jest.
+                  { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }
                 );
                 return true;
               } catch {
