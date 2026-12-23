@@ -86,8 +86,10 @@ print_step() {
 
 # Usage: ./gdk-component-build-and-publish.sh [ARCH] [TARGET]
 #   ARCH:    x86_64 or aarch64 (default: auto-detect from host)
-#   TARGET:  cpu, 5, 6, or 7 (required for aarch64 builds; cpu = generic
-#            non-Jetson arm64 host, 5/6/7 = JetPack generation)
+#   TARGET:  cpu, 5, 6, 7, or nvidia (required for aarch64 builds; cpu =
+#            generic non-Jetson arm64 host, 5/6/7 = JetPack generation,
+#            nvidia = arm64 host with an NVIDIA GPU and no Jetson Linux;
+#            nvidia is an aarch64 target only)
 #
 # Supported configurations:
 #   x86_64           -> aws.edgeml.dda.LocalServer.amd64      (Ubuntu 20.04)
@@ -95,6 +97,7 @@ print_step() {
 #   aarch64 + JP5    -> aws.edgeml.dda.LocalServer.arm64JP5   (Ubuntu 20.04, L4T r35.x)
 #   aarch64 + JP6    -> aws.edgeml.dda.LocalServer.arm64JP6   (Ubuntu 22.04, L4T r36.x)
 #   aarch64 + JP7    -> aws.edgeml.dda.LocalServer.arm64JP7   (Ubuntu 24.04, L4T r38.x)
+#   aarch64 + nvidia -> aws.edgeml.dda.LocalServer.arm64Nvidia (Ubuntu 24.04, NVIDIA GPU, no Jetson Linux)
 # JetPack 4 is no longer supported.
 #
 # Examples:
@@ -103,6 +106,7 @@ print_step() {
 #   ./gdk-component-build-and-publish.sh aarch64 5       # ARM64 JetPack 5
 #   ./gdk-component-build-and-publish.sh aarch64 6       # ARM64 JetPack 6
 #   ./gdk-component-build-and-publish.sh aarch64 7       # ARM64 JetPack 7
+#   ./gdk-component-build-and-publish.sh aarch64 nvidia  # ARM64 + NVIDIA GPU, no Jetson Linux
 #
 # Environment variables:
 #   SKIP_BUILD=1    Publish-only: re-publish existing greengrass-build/ artifacts
@@ -116,7 +120,8 @@ print_step() {
 #   SKIP_BUILD=1   ./gdk-component-build-and-publish.sh aarch64 6   # publish only
 #
 # Argument parsing is order-independent and accepts the positional target
-# (cpu|5|6|7) and the --cpu/--jp5/--jp6/--jp7 flags (kept as backward-compatible aliases).
+# (cpu|5|6|7|nvidia) and the --cpu/--jp5/--jp6/--jp7/--nvidia flags (kept as
+# backward-compatible aliases).
 ARCH=""
 JETPACK=""
 for arg in "$@"; do
@@ -127,14 +132,15 @@ for arg in "$@"; do
         5|jp5|JP5|--jp5)     JETPACK="5" ;;
         6|jp6|JP6|--jp6)     JETPACK="6" ;;
         7|jp7|JP7|--jp7)     JETPACK="7" ;;
+        nvidia|NVIDIA|--nvidia) JETPACK="nvidia" ;;
         4|jp4|JP4|--jp4)
             echo "ERROR: JetPack 4 is no longer supported."
-            echo "Usage: $0 [x86_64|aarch64] [cpu|5|6|7]"
+            echo "Usage: $0 [x86_64|aarch64] [cpu|5|6|7|nvidia]"
             exit 1
             ;;
         *)
             echo "Unknown argument: $arg"
-            echo "Usage: $0 [x86_64|aarch64] [cpu|5|6|7]"
+            echo "Usage: $0 [x86_64|aarch64] [cpu|5|6|7|nvidia]"
             exit 1
             ;;
     esac
@@ -143,6 +149,15 @@ done
 # Default ARCH to the host architecture when not supplied.
 if [ -z "$ARCH" ]; then
     ARCH=$(uname -m)
+fi
+
+# The target nvidia is the arm64 NVIDIA component and exists for aarch64 only.
+# The x86 branch below does not read the target, so without this check
+# `x86_64 nvidia` would build the x86 CPU component.
+if [ "$JETPACK" = "nvidia" ] && [ "$ARCH" != "aarch64" ]; then
+    echo "ERROR: The target 'nvidia' is for aarch64 builds only (architecture: $ARCH)."
+    echo "Usage: $0 [x86_64|aarch64] [cpu|5|6|7|nvidia]"
+    exit 1
 fi
 
 # Determine recipe file and component name.
@@ -157,16 +172,23 @@ case $ARCH in
         # aws.edgeml.dda.LocalServer.arm64 even when JP5 was intended).
         if [ -z "$JETPACK" ]; then
             echo "ERROR: A target (cpu or JetPack version) is required for aarch64 builds."
-            echo "Usage: $0 aarch64 <cpu|5|6|7>"
+            echo "Usage: $0 aarch64 <cpu|5|6|7|nvidia>"
             echo "  cpu = generic arm64 CPU (non-Jetson)      -> aws.edgeml.dda.LocalServer.arm64"
             echo "  5   = JetPack 5 (Ubuntu 20.04, L4T r35.x) -> aws.edgeml.dda.LocalServer.arm64JP5"
             echo "  6   = JetPack 6 (Ubuntu 22.04, L4T r36.x) -> aws.edgeml.dda.LocalServer.arm64JP6"
             echo "  7   = JetPack 7 (Ubuntu 24.04, L4T r38.x) -> aws.edgeml.dda.LocalServer.arm64JP7"
+            echo "  nvidia = NVIDIA GPU, no Jetson Linux (Ubuntu 24.04) -> aws.edgeml.dda.LocalServer.arm64Nvidia"
             exit 1
         fi
         if [ "$JETPACK" = "7" ]; then
             RECIPE_FILE="recipe-arm64-jp7.yaml"
             COMPONENT_NAME="aws.edgeml.dda.LocalServer.arm64JP7"
+        elif [ "$JETPACK" = "nvidia" ]; then
+            # arm64 host with an NVIDIA GPU and no Jetson Linux: the JetPack 7
+            # image inputs (src/backend/Dockerfile.jp7) with GPU code for the
+            # target's compute capabilities.
+            RECIPE_FILE="recipe-arm64-nvidia.yaml"
+            COMPONENT_NAME="aws.edgeml.dda.LocalServer.arm64Nvidia"
         elif [ "$JETPACK" = "6" ]; then
             RECIPE_FILE="recipe-arm64-jp6.yaml"
             COMPONENT_NAME="aws.edgeml.dda.LocalServer.arm64JP6"
