@@ -51,7 +51,8 @@ TABLE = "test-training-jobs-dci-packaging"
 BUCKET = "test-dci-packaging-bucket"
 _FUNCTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "functions")
 PPE_NAMES = ["helmet", "human", "no-helmet", "vest"]
-TARGETS = ["jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "x86_64-cpu"]
+TARGETS = ["jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "arm64-cuda",
+           "x86_64-cpu"]
 
 
 def _load(filename, alias):

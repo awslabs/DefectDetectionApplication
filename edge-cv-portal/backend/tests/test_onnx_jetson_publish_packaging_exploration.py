@@ -29,13 +29,15 @@ MUST keep passing after the fix — it is never inverted.
   each recipe platform `aarch64` with a HARD dependency on
   `aws.edgeml.dda.LocalServer.arm64JP{N}`, and a per-target
   `published_components` entry with `status: 'published'` (1.1, 1.3 /
-  2.1-2.5).
+  2.1-2.5). Since the arm64-nvidia-support spec there is a fourth,
+  `model-{safe}-onnx-arm64-cuda`, which depends on
+  `aws.edgeml.dda.LocalServer.arm64Nvidia`.
 - **Case 3 — BYO default omits JP7** (`isBugCondition_2`, import arm): the
   `is_onnx_import` bypass defaults `onnx_targets` to
   `['jetson-xavier-jp5', 'jetson-xavier-jp6', 'x86_64-cpu']`. Fixed
   behavior: the defaulted entry set is exactly
   `{jetson-xavier-jp5, jetson-xavier-jp6, jetson-xavier-jp7, x86_64-cpu}`
-  (1.6 / 2.8).
+  (1.6 / 2.8), and `arm64-cuda` since the arm64-nvidia-support spec.
 - **Case 4 — arm64_jp7 workflow resolution** (`isBugCondition_3`): a record
   with a published `onnx-jetson-xavier-jp7` entry still fails
   `resolve_model_components(archs=['arm64_jp7'])` with the
@@ -111,24 +113,30 @@ _PUBLISH_PATH = os.path.join(_FUNCTIONS, "greengrass_publish.py")
 #: The per-JetPack compiled-ONNX packaging-target vocabulary the design
 #: fixes (design step 1, `packaging.ONNX_ARCH_TO_TARGET` values) — hardcoded
 #: here as an independent oracle, not read back from the module under test.
+#: The arm64-nvidia-support spec added `onnx-arm64-cuda` for arm64_nvidia,
+#: which runs the JetPack 7 image on an arm64 host without Jetson Linux.
 ONNX_TARGETS = [
     "onnx-jetson-xavier-jp5",
     "onnx-jetson-xavier-jp6",
     "onnx-jetson-xavier-jp7",
+    "onnx-arm64-cuda",
 ]
 
-#: LocalServer variant each per-JetPack ONNX component MUST depend on (2.2).
+#: LocalServer variant each compiled-ONNX component MUST depend on (2.2).
 LOCAL_SERVER_FOR_TARGET = {
     "onnx-jetson-xavier-jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "onnx-jetson-xavier-jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "onnx-jetson-xavier-jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    "onnx-arm64-cuda": "aws.edgeml.dda.LocalServer.arm64Nvidia",
 }
 
 #: The fixed BYO-import default target list (2.8): JP7 joins JP5/JP6/x86.
+#: arm64-cuda joined it with the arm64-nvidia-support spec.
 BYO_EXPECTED_DEFAULT = {
     "jetson-xavier-jp5",
     "jetson-xavier-jp6",
     "jetson-xavier-jp7",
+    "arm64-cuda",
     "x86_64-cpu",
 }
 
@@ -643,7 +651,10 @@ def test_case_2_publish_creates_three_per_jetpack_onnx_components(
     create three per-JetPack components model-{safe}-onnx-jetson-xavier-jp{N},
     each recipe manifest platform aarch64 with a HARD ComponentDependencies
     entry on aws.edgeml.dda.LocalServer.arm64JP{N}, and one per-target
-    published_components entry with status 'published'.
+    published_components entry with status 'published'. The fourth
+    compiled-ONNX target, onnx-arm64-cuda, publishes the same way as
+    model-{safe}-onnx-arm64-cuda with a HARD dependency on
+    aws.edgeml.dda.LocalServer.arm64Nvidia.
 
     The record is seeded with the packaged_components shape packaging.py
     leaves: on the fixed tree the per-JetPack fan-out entry set
@@ -735,7 +746,7 @@ def test_case_3_byo_onnx_import_default_targets_include_jp7(
     """isBugCondition_2's import arm holds (is_onnx_import(record) AND
     requested_targets = NULL): the defaulted packaged entry set must be
     exactly {jetson-xavier-jp5, jetson-xavier-jp6, jetson-xavier-jp7,
-    x86_64-cpu}.
+    arm64-cuda, x86_64-cpu}.
 
     Counterexample on the unfixed tree: the three-entry default
     ['jetson-xavier-jp5', 'jetson-xavier-jp6', 'x86_64-cpu'] — even the

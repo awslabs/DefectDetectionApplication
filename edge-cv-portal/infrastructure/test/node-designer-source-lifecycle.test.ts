@@ -5,6 +5,8 @@
  * - The arm64_jp7 build project follows the per-arch role scoping exactly
  *   (covered per-arch by node-designer-stack.test.ts via
  *   PLUGIN_BUILD_ARCHITECTURES; asserted here by name, Requirement 7.1).
+ *   The arm64_nvidia build project (arm64-nvidia-support Requirement 10.2)
+ *   is asserted by name the same way.
  * - The git-sync CodeBuild project and its role: secretsmanager:GetSecretValue
  *   only on the dda-portal/git-connections/* ARN pattern, S3 read limited to
  *   plugin-sources/* + plugin-git-sync/*, write limited to plugin-git-sync/*,
@@ -115,6 +117,38 @@ describe('arm64_jp7 build target (Requirement 7.1)', () => {
     );
     expect(text(buildsHandler.Properties.Environment.Variables.BUILD_PROJECTS_JSON)).toContain(
       'arm64_jp7',
+    );
+  });
+});
+
+describe('arm64_nvidia build target (arm64-nvidia-support Requirement 10.2)', () => {
+  test('the arm64_nvidia project exists on the ARM fleet with its own image tag', () => {
+    const project = projectsByName()['dda-plugin-build-arm64_nvidia'];
+    expect(project).toBeDefined();
+    expect(project.Properties.Environment.Type).toBe('ARM_CONTAINER');
+    // Its own tag of the build-image repository, not the JetPack 7 tag.
+    expect(text(project.Properties.Environment.Image)).toContain(':arm64_nvidia');
+    expect(text(project.Properties.Environment.Image)).not.toContain('arm64_jp7');
+    const targetArch = project.Properties.Environment.EnvironmentVariables.find(
+      (v: any) => v.Name === 'TARGET_ARCH',
+    );
+    expect(targetArch.Value).toBe('arm64_nvidia');
+    expect(project.Properties.Source.BuildSpec).toContain('dda-plugin-build');
+    expect(project.Properties.VpcConfig).toBeUndefined();
+  });
+
+  test('the build-results rule and BUILD_PROJECTS_JSON include arm64_nvidia', () => {
+    const rule: any = Object.values(template.findResources('AWS::Events::Rule')).find(
+      (r: any) => r.Properties.Name === 'dda-portal-plugin-build-results',
+    );
+    expect(rule.Properties.EventPattern.detail['project-name']).toContain(
+      'dda-plugin-build-arm64_nvidia',
+    );
+    const buildsHandler: any = Object.values(template.findResources('AWS::Lambda::Function')).find(
+      (f: any) => f.Properties.Handler === 'plugin_builds.handler',
+    );
+    expect(text(buildsHandler.Properties.Environment.Variables.BUILD_PROJECTS_JSON)).toContain(
+      'arm64_nvidia',
     );
   });
 });

@@ -126,7 +126,12 @@ BASELINE_TARGET_RESOLUTION = {
 #: Every Target_Architecture the deployment gate can see, including the
 #: CPU-only arm64_cpu that is never in a vLLM supported set (3.8).
 ALL_DEVICE_ARCHS = ("arm64_cpu", "arm64_jp5", "arm64_jp6", "arm64_jp7",
-                    "x86_64", "x86_64_nvidia")
+                    "arm64_nvidia", "x86_64", "x86_64_nvidia")
+#: The per-JetPack vLLM architectures these properties generate over.
+#: arm64_nvidia (arm64-nvidia-support) is a vLLM architecture too; its
+#: target carries no JetPack token, so it is not sampled here and is
+#: covered by tests/test_arm64_nvidia_vocabulary.py and by Property 8's
+#: loop over every producible target.
 VLLM_ARCHS = ("arm64_jp5", "arm64_jp6", "arm64_jp7")
 
 
@@ -138,6 +143,7 @@ LOCAL_SERVER_FOR_ARCH = {
     "arm64_jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "arm64_jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    "arm64_nvidia": "aws.edgeml.dda.LocalServer.arm64Nvidia",
 }
 FIXED_TARGET_RESOLUTION = dict(
     BASELINE_TARGET_RESOLUTION,
@@ -486,7 +492,7 @@ model_names = st.text(
 # Legacy vLLM component names: a `model-vllm-*` name carrying NO known
 # target suffix, which is exactly the input class 3.4 / 3.5 protect.
 _KNOWN_TARGET_SUFFIXES = ("jetson-xavier-jp5", "jetson-xavier-jp6",
-                          "jetson-xavier-jp7")
+                          "jetson-xavier-jp7", "arm64-cuda")
 legacy_model_names = model_names.filter(
     lambda name: not any(
         name.lower().replace(" ", "-").endswith(suffix)
@@ -999,7 +1005,8 @@ def test_property8_target_maps_total_and_unmapped_targets_fail_closed(
         "VLLM_TARGET_TO_ARCH must mirror packaging.VLLM_ARCH_TO_TARGET")
 
     # Platform and LocalServer dependency always correspond to the SAME
-    # architecture: aarch64 + arm64JP{N} for every Jetson target (2.18).
+    # architecture: aarch64 + arm64JP{N} for every Jetson target (2.18),
+    # and aarch64 + arm64Nvidia for arm64-cuda.
     for producible_target in producible:
         target_arch = module.VLLM_TARGET_TO_ARCH[producible_target]
         assert module.resolve_target_platform(producible_target) == "aarch64"

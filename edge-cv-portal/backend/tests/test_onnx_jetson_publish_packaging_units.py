@@ -9,25 +9,28 @@ test_onnx_jetson_publish_packaging_properties.py — do not duplicate them):
   the ids carry the `onnx` token (so derived component names carry
   `-onnx-`) and a JetPack token matching their arch, and the publish-side
   Target_Suffix transform (`target.replace('_', '-')`) is the identity for
-  every id.
+  every id. The arm64-nvidia-support spec added `arm64_nvidia` ->
+  `onnx-arm64-cuda`, the one id without a JetPack token.
 - Publish map matrix extension (the spirit of
-  test_greengrass_publish_localserver.py): the three ONNX ids are keys of
+  test_greengrass_publish_localserver.py): the ONNX ids are keys of
   BOTH TARGET_TO_LOCAL_SERVER and TARGET_TO_PLATFORM, resolve to the
-  JP5/JP6/JP7 LocalServer variants, and resolve platform `aarch64`.
+  JP5/JP6/JP7 LocalServer variants (`onnx-arm64-cuda` to arm64Nvidia),
+  and resolve platform `aarch64`.
 - `package_compiled_onnx_component`: manifest fields (`runtime: 'onnx'`,
   `runtime_artifact`, `model_graph`, `dataset`, NO `compilable_models`),
   ZIP layout (`manifest.json` at the root, artifact at
   `<stage_type>/<file>`), recursive-scan tolerance for a nested `.onnx`,
   and error propagation (missing `.onnx`, failed download).
-- Fan-out through `package_components`: exactly the three-entry
+- Fan-out through `package_components`: exactly the four-entry
   `ONNX_COMPILED_TARGETS` set from ONE upload; per-target `failed` entries
   on packaging failure; mixed Neo+ONNX completed jobs leave the Neo entry
   (and its runtime-LESS Neo ZIP layout) unchanged alongside the fan-out;
   `requested_targets=['onnx']` (the compile-target id the UI knows)
   expands into the per-JetPack set.
-- `publish_targets_for_arch`: singleton tuples for every non-JP7 arch, the
-  `(jetson-xavier-jp7, onnx-jetson-xavier-jp7)` pair for arm64_jp7, and
-  `()` for an unknown arch.
+- `publish_targets_for_arch`: singleton tuples for every arch without an
+  ONNX route, the `(jetson-xavier-jp7, onnx-jetson-xavier-jp7)` pair for
+  arm64_jp7, the `(arm64-cuda, onnx-arm64-cuda)` pair for arm64_nvidia,
+  and `()` for an unknown arch.
 - `resolve_model_components`: arm64_jp7 coverage via EITHER accepted JP7
   id; resolved names drawn from the union of accepted ids; the singleton
   uncovered-architecture error text byte-identical to today's, and the JP7
@@ -78,6 +81,9 @@ EXPECTED_ONNX_ARCH_TO_TARGET = {
     "arm64_jp5": "onnx-jetson-xavier-jp5",
     "arm64_jp6": "onnx-jetson-xavier-jp6",
     "arm64_jp7": "onnx-jetson-xavier-jp7",
+    # arm64-nvidia-support: arm64_nvidia runs the JetPack 7 image on an
+    # arm64 host without Jetson Linux; its id carries no JetPack token.
+    "arm64_nvidia": "onnx-arm64-cuda",
 }
 ONNX_TARGETS = sorted(EXPECTED_ONNX_ARCH_TO_TARGET.values())
 
@@ -85,6 +91,7 @@ LOCAL_SERVER_FOR_TARGET = {
     "onnx-jetson-xavier-jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "onnx-jetson-xavier-jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "onnx-jetson-xavier-jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    "onnx-arm64-cuda": "aws.edgeml.dda.LocalServer.arm64Nvidia",
 }
 
 #: Today's singleton publish-target map (workflow_packaging
@@ -94,6 +101,7 @@ EXPECTED_PRIMARY_TARGET = {
     "arm64_jp5": "jetson-xavier-jp5",
     "arm64_jp6": "jetson-xavier-jp6",
     "arm64_jp7": "jetson-xavier-jp7",
+    "arm64_nvidia": "arm64-cuda",
     "x86_64": "x86_64-cpu",
     "x86_64_nvidia": "x86_64-cuda",
 }
@@ -384,21 +392,23 @@ def dda_manifest_sample():
 
 class TestOnnxVocabulary:
     def test_closed_vocabulary(self, units_env):
-        """The per-JetPack compiled-ONNX vocabulary is exactly the three
-        arm64_jp5/jp6/jp7 → onnx-jetson-xavier-jp{N} pairs, and
-        ONNX_COMPILED_TARGETS is exactly its value list.
+        """The compiled-ONNX vocabulary is exactly the three
+        arm64_jp5/jp6/jp7 → onnx-jetson-xavier-jp{N} pairs and
+        arm64_nvidia → onnx-arm64-cuda, and ONNX_COMPILED_TARGETS is
+        exactly its value list.
 
         **Validates: Requirements 2.6**
         """
         packaging = units_env.packaging
         assert packaging.ONNX_ARCH_TO_TARGET == EXPECTED_ONNX_ARCH_TO_TARGET
         assert sorted(packaging.ONNX_COMPILED_TARGETS) == ONNX_TARGETS
-        assert len(packaging.ONNX_COMPILED_TARGETS) == 3
+        assert len(packaging.ONNX_COMPILED_TARGETS) == 4
 
     def test_ids_carry_onnx_and_matching_jetpack_tokens(self, units_env):
         """Every id starts with the 'onnx-' token (so the derived component
         name `{base}-{target}` carries '-onnx-') and ends with the JetPack
-        token of its own arch key.
+        token of its own arch key. arm64_nvidia is not a JetPack: its id is
+        its primary publish target behind the 'onnx-' token.
 
         **Validates: Requirements 2.1**
         """
@@ -406,6 +416,10 @@ class TestOnnxVocabulary:
             assert target.startswith("onnx-"), target
             derived = f"model-x-{target}"
             assert "-onnx-" in derived, derived
+            if arch == "arm64_nvidia":
+                assert target == "onnx-" + EXPECTED_PRIMARY_TARGET[arch], (
+                    arch, target)
+                continue
             jp_token = arch.split("_")[-1]          # jp5 / jp6 / jp7
             assert target.endswith(f"-{jp_token}"), (arch, target)
 
@@ -440,8 +454,8 @@ class TestPublishMapMatrix:
             assert target in pub.TARGET_TO_PLATFORM, target
 
     def test_onnx_ids_resolve_local_server_matrix(self, units_env):
-        """The three ONNX ids resolve to the JP5/JP6/JP7 LocalServer
-        variants (extends the resolver matrix of
+        """The ONNX ids resolve to the JP5/JP6/JP7 LocalServer variants,
+        and onnx-arm64-cuda to arm64Nvidia (extends the resolver matrix of
         test_greengrass_publish_localserver.py).
 
         **Validates: Requirements 2.2**
@@ -559,9 +573,10 @@ class TestPackageCompiledOnnxComponent:
 
 class TestCompiledOnnxFanOut:
     def test_three_entry_set_from_one_upload(self, units_env, seeded):
-        """One completed onnx export entry fans out into exactly the three
-        per-JetPack packaged entries, all pointing at the SAME uploaded
-        component package (one upload).
+        """One completed onnx export entry fans out into exactly one
+        packaged entry per compiled-ONNX target (the three per-JetPack ids
+        and onnx-arm64-cuda), all pointing at the SAME uploaded component
+        package (one upload).
 
         **Validates: Requirements 2.6**
         """
@@ -576,13 +591,13 @@ class TestCompiledOnnxFanOut:
         assert sorted(e["target"] for e in packaged) == ONNX_TARGETS
         uris = {e["component_package_s3"] for e in packaged}
         assert len(uris) == 1, (
-            f"expected ONE upload shared by all three entries, got {uris}")
+            f"expected ONE upload shared by all four entries, got {uris}")
 
     def test_packaging_failure_records_per_target_failed_entries(
             self, units_env, seeded):
         """A compiled-ONNX packaging failure (no .onnx in the export
-        archive) records one failed entry per per-JetPack target, mirroring
-        the Neo failure shape.
+        archive) records one failed entry per compiled-ONNX target,
+        mirroring the Neo failure shape.
 
         **Validates: Requirements 2.6**
         """
@@ -606,7 +621,7 @@ class TestCompiledOnnxFanOut:
         """Mixed completed jobs (Neo jetson-xavier-jp5 + onnx export): the
         Neo entry is packaged through the unchanged Phase 2 loop (its own
         target id, its own ZIP with the runtime-LESS create_dda_manifest
-        manifest and the Neo layout) alongside the three-entry ONNX
+        manifest and the Neo layout) alongside the four-entry ONNX
         fan-out.
 
         **Validates: Requirements 2.6**
@@ -638,7 +653,7 @@ class TestCompiledOnnxFanOut:
 
         onnx_entries = [e for e in packaged
                         if e["target"] in ONNX_TARGETS]
-        assert len(onnx_entries) == 3
+        assert len(onnx_entries) == 4
         for entry in onnx_entries:
             _names, onnx_manifest = read_component_zip(
                 units_env, entry["component_package_s3"])
@@ -648,7 +663,7 @@ class TestCompiledOnnxFanOut:
             self, units_env, seeded):
         """requested_targets=['onnx'] (the compile-target id the UI knows)
         keeps filtering on the export entry and the fan-out expands it into
-        exactly the per-JetPack set — the Neo job is filtered out.
+        exactly the compiled-ONNX target set — the Neo job is filtered out.
 
         **Validates: Requirements 2.6**
         """
@@ -671,14 +686,15 @@ class TestCompiledOnnxFanOut:
 
 class TestPublishTargetsForArch:
     def test_non_jp7_archs_are_singletons(self, units_env):
-        """Every non-JP7 arch keeps its exact singleton accepted-target
-        tuple (Neo stays the JP5/JP6 vision route).
+        """Every arch without an ONNX route (all but arm64_jp7 and
+        arm64_nvidia) keeps its exact singleton accepted-target tuple (Neo
+        stays the JP5/JP6 vision route).
 
         **Validates: Requirements 2.9, 3.1**
         """
         workflow = units_env.workflow
         for arch, primary in EXPECTED_PRIMARY_TARGET.items():
-            if arch == "arm64_jp7":
+            if arch in ("arm64_jp7", "arm64_nvidia"):
                 continue
             assert workflow.publish_targets_for_arch(arch) == (primary,), arch
 
@@ -690,6 +706,15 @@ class TestPublishTargetsForArch:
         """
         assert units_env.workflow.publish_targets_for_arch("arm64_jp7") == (
             "jetson-xavier-jp7", "onnx-jetson-xavier-jp7")
+
+    def test_arm64_nvidia_is_the_arm64_cuda_pair(self, units_env):
+        """arm64_nvidia accepts exactly (arm64-cuda, onnx-arm64-cuda) —
+        primary first, extra second, like the JP7 pair it mirrors.
+
+        **Validates: arm64-nvidia-support Requirements 8.2, 8.3**
+        """
+        assert units_env.workflow.publish_targets_for_arch("arm64_nvidia") == (
+            "arm64-cuda", "onnx-arm64-cuda")
 
     def test_unknown_arch_returns_empty_tuple(self, units_env):
         """An unknown arch returns () so the caller fails closed with
