@@ -966,6 +966,10 @@ class TestCatalogCoverage:
         # (Requirement 5.1). Its descriptor content and the additivity of
         # the append are pinned by test_catalog_layout_check.py.
         "layout_check",
+        # nibbler inference node: the Nibbler Inference node appended
+        # last. Its descriptor content and the additivity of the append
+        # are pinned by test_catalog_nibbler_inference.py.
+        "nibbler_inference",
     }
 
     def test_catalog_contains_exactly_the_expected_types(self):

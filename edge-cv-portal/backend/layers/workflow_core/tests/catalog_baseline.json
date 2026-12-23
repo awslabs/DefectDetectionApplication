@@ -5147,6 +5147,285 @@
     ],
     "type_id": "mqtt_subscribe"
   },
+  "nibbler_inference": {
+    "category": "inference",
+    "display_name": "Nibbler Inference",
+    "hardware_dependent": true,
+    "inputs": [
+      {
+        "name": "in",
+        "port_type": "VideoFrames"
+      },
+      {
+        "name": "reference",
+        "port_type": "VideoFrames"
+      }
+    ],
+    "mappings": [
+      {
+        "arch": "x86_64",
+        "element_chain": [],
+        "executor_binding": "nibbler_inference",
+        "plugin_dependencies": []
+      },
+      {
+        "arch": "x86_64_nvidia",
+        "element_chain": [],
+        "executor_binding": "nibbler_inference",
+        "plugin_dependencies": []
+      },
+      {
+        "arch": "arm64_cpu",
+        "element_chain": [],
+        "executor_binding": "nibbler_inference",
+        "plugin_dependencies": []
+      },
+      {
+        "arch": "arm64_jp5",
+        "element_chain": [],
+        "executor_binding": "nibbler_inference",
+        "plugin_dependencies": []
+      },
+      {
+        "arch": "arm64_jp6",
+        "element_chain": [],
+        "executor_binding": "nibbler_inference",
+        "plugin_dependencies": []
+      },
+      {
+        "arch": "arm64_jp7",
+        "element_chain": [],
+        "executor_binding": "nibbler_inference",
+        "plugin_dependencies": []
+      },
+      {
+        "arch": "sim",
+        "element_chain": [],
+        "executor_binding": "sim_nibbler_inference",
+        "plugin_dependencies": []
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "port_type": "InferenceMeta"
+      }
+    ],
+    "parameters": [
+      {
+        "constraints": {
+          "max_length": 2048,
+          "regex": "^https?://[^\\s/?#@]+(/[^\\s?#]*)?$"
+        },
+        "default": "http://127.0.0.1:8085/v1",
+        "depends_on": null,
+        "description": "Address of the Nibbler server's OpenAI-style API, ending in /v1. Nibbler's own defaults are http://127.0.0.1:8085/v1 for Qwen4-35B-A3B and http://127.0.0.1:8086/v1 for Mistral 5 Nano, and the Nibbler app runs one of the two servers at a time. 127.0.0.1 is the device itself; with DDA in WSL and mirrored networking it also reaches a server on the Windows host. For a server on another machine, turn on local network access in Nibbler and give that machine's IP address, e.g. http://192.168.1.50:8085/v1: a server without an API key answers only requests addressed by IP address or localhost. Needs a LocalServer built from the release in the Portal CHANGELOG entry \"Nibbler Inference workflow node\", or a later one; an older one skips the node and still shows it as successful.",
+        "examples": [
+          "http://127.0.0.1:8085/v1",
+          "http://127.0.0.1:8086/v1",
+          "http://192.168.1.50:8085/v1"
+        ],
+        "multiline": false,
+        "name": "base_url",
+        "param_type": "string",
+        "required": true
+      },
+      {
+        "constraints": {
+          "min_length": 1,
+          "regex": "\\S"
+        },
+        "default": "qwen4-35b-a3b-nibbler",
+        "depends_on": null,
+        "description": "Model name sent to the server: qwen4-35b-a3b-nibbler for Qwen4-35B-A3B, mistral-5-nano for Mistral 5 Nano. A Nibbler server answers whatever name it is sent, so the node compares the name the server reports with this one and records an error when they differ. That is how a base_url that points at the other model's server shows.",
+        "examples": [
+          "qwen4-35b-a3b-nibbler",
+          "mistral-5-nano"
+        ],
+        "multiline": false,
+        "name": "model",
+        "param_type": "string",
+        "required": true
+      },
+      {
+        "constraints": {
+          "max_length": 1024
+        },
+        "default": "",
+        "depends_on": null,
+        "description": "Optional path of a file on the device that holds the server's API key, e.g. /aws_dda/nibbler/api_key. Only the path is stored with the workflow: the key stays on the device, is read at each run and is sent as the request's Bearer token. Put the file on every device that runs the workflow, under /aws_dda so that LocalServer can read it, readable by root only. Empty sends no key, which is Nibbler's default.",
+        "examples": [
+          "/aws_dda/nibbler/api_key"
+        ],
+        "multiline": false,
+        "name": "api_key_file",
+        "param_type": "string",
+        "required": false
+      },
+      {
+        "constraints": {
+          "min_length": 1
+        },
+        "default": null,
+        "depends_on": null,
+        "description": "Prompt sent to the model. {field} placeholders are replaced with values from the run metadata at execution time, e.g. {confidence}; a placeholder without a value fails the node before any request. In anomaly mode the executor appends the JSON-format instruction ({\"is_anomalous\": true|false, \"confidence\": 0..1}). With send_images checked, the captured input frame is sent with the prompt, and the reference frame too when the reference port is connected.",
+        "examples": [
+          "Describe any visible defect on the part in one sentence.",
+          "Compare the input image to the reference image; is_anomalous is true when the input meaningfully differs from the reference."
+        ],
+        "multiline": true,
+        "name": "prompt_template",
+        "param_type": "string",
+        "required": true
+      },
+      {
+        "constraints": {},
+        "default": "",
+        "depends_on": null,
+        "description": "Optional system-role instructions sent ahead of the prompt, verbatim, with no {placeholder} rendering. Empty sends no system message.",
+        "examples": [
+          "You are a meticulous visual quality inspector.\nAnswer concisely."
+        ],
+        "multiline": true,
+        "name": "system_prompt",
+        "param_type": "string",
+        "required": false
+      },
+      {
+        "constraints": {},
+        "default": false,
+        "depends_on": null,
+        "description": "Checked: anomaly mode. The executor appends the JSON instruction and the model's verdict (is_anomalous, confidence) drives downstream filters, conditionals and outputs; an answer that cannot be parsed is recorded as the node's error without failing the run. Unchecked (default): freeform mode. The prompt is sent as-is and the model's text is recorded in the run metadata at nibbler.{nodeId}.generated_text.",
+        "examples": [
+          true,
+          false
+        ],
+        "multiline": false,
+        "name": "anomaly_mode",
+        "param_type": "bool",
+        "required": false
+      },
+      {
+        "constraints": {},
+        "default": true,
+        "depends_on": null,
+        "description": "Checked (default): the captured input frame, and the reference frame when the reference port is connected, are sent with the prompt. Unchecked: text only, for a model or server that takes no pictures (picture input is a server setting in Nibbler); the captured frames are not read.",
+        "examples": [
+          true,
+          false
+        ],
+        "multiline": false,
+        "name": "send_images",
+        "param_type": "bool",
+        "required": false
+      },
+      {
+        "constraints": {
+          "min": 1
+        },
+        "default": null,
+        "depends_on": null,
+        "description": "Optional maximum pixel dimension for the longer edge of captured frames sent to the model. Larger frames are downscaled (aspect preserved) before inference to cut image-token prefill cost; smaller frames are never upscaled. Empty sends frames unmodified.",
+        "examples": [
+          1024,
+          640
+        ],
+        "multiline": false,
+        "name": "max_image_dimension",
+        "param_type": "int",
+        "required": false
+      },
+      {
+        "constraints": {
+          "values": [
+            "off",
+            "low",
+            "high",
+            "xhigh"
+          ]
+        },
+        "default": "off",
+        "depends_on": null,
+        "description": "How much the model thinks before it answers: off (default, the fastest), low, high or xhigh. Thinking counts toward max_tokens, so raise max_tokens with it. Mistral 5 Nano has no off: its server treats off as low.",
+        "examples": [
+          "off",
+          "high"
+        ],
+        "multiline": false,
+        "name": "reasoning_effort",
+        "param_type": "enum",
+        "required": false
+      },
+      {
+        "constraints": {
+          "min": 1
+        },
+        "default": 256,
+        "depends_on": null,
+        "description": "Maximum tokens the model may generate, thinking included, e.g. 256. A short verdict needs 20-30 tokens. When the budget is used up before the answer begins, the node records an error that says so.",
+        "examples": [
+          256,
+          512
+        ],
+        "multiline": false,
+        "name": "max_tokens",
+        "param_type": "int",
+        "required": false
+      },
+      {
+        "constraints": {
+          "max": 2.0,
+          "min": 0.0
+        },
+        "default": 0.7,
+        "depends_on": null,
+        "description": "Sampling temperature between 0.0 (deterministic) and 2.0 (most random), e.g. 0.7.",
+        "examples": [
+          0.7,
+          0.2
+        ],
+        "multiline": false,
+        "name": "temperature",
+        "param_type": "float",
+        "required": false
+      },
+      {
+        "constraints": {
+          "max": 1.0,
+          "min_exclusive": 0.0
+        },
+        "default": 1.0,
+        "depends_on": null,
+        "description": "Nucleus-sampling probability mass, greater than 0.0 and at most 1.0, e.g. 1.0.",
+        "examples": [
+          1.0,
+          0.9
+        ],
+        "multiline": false,
+        "name": "top_p",
+        "param_type": "float",
+        "required": false
+      },
+      {
+        "constraints": {
+          "max": 600,
+          "min": 1
+        },
+        "default": 60,
+        "depends_on": null,
+        "description": "Seconds to wait for the server's answer (1-600), e.g. 60. A server that does not accept the connection is reported after 5 seconds, whatever this value.",
+        "examples": [
+          60,
+          20
+        ],
+        "multiline": false,
+        "name": "timeout_s",
+        "param_type": "int",
+        "required": false
+      }
+    ],
+    "type_id": "nibbler_inference"
+  },
   "object_association": {
     "category": "post_processing",
     "display_name": "Object Association",

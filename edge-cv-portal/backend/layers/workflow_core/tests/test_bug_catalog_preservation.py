@@ -176,6 +176,12 @@ _MQTT_RELAXED_PARAMETER = "broker_host"
 #: recording per the same maintenance path; every other recording,
 #: ``mqtt_publish`` included, is untouched, and the additivity is pinned by
 #: ``test_catalog_layout_check.py``.
+#:
+#: The nibbler inference node appended one descriptor
+#: (``nibbler_inference``) after ``layout_check``. Only that entry was added
+#: to the recording per the same maintenance path; every other recording,
+#: ``mqtt_publish`` included, is untouched, and the additivity is pinned by
+#: ``test_catalog_nibbler_inference.py``.
 _LLM_PRESERVED_PARAMETERS = (
     "modelName",
     "prompt_template",

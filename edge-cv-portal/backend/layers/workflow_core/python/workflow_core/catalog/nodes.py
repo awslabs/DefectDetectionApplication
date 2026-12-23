@@ -43,6 +43,17 @@ from .models import (
     PORT_TYPE_VIDEO_FRAMES,
 )
 from ..stream_url import STREAM_URL_PATTERN
+from ..nibbler_invocation import (
+    NIBBLER_BASE_URL_REGEX,
+    NIBBLER_DEFAULT_BASE_URL,
+    NIBBLER_DEFAULT_MODEL,
+    NIBBLER_DEFAULT_REASONING_EFFORT,
+    NIBBLER_DEFAULT_TIMEOUT_SEC,
+    NIBBLER_MAX_TIMEOUT_SEC,
+    NIBBLER_MIN_TIMEOUT_SEC,
+    NIBBLER_MODEL_EXAMPLES,
+    NIBBLER_REASONING_EFFORTS,
+)
 from ..analytics.scene import (
     DEFAULT_ACTIVATE_AFTER,
     DEFAULT_CLEAR_AFTER,
@@ -3128,6 +3139,187 @@ LAYOUT_CHECK = NodeTypeDescriptor(
 )
 
 # --------------------------------------------------------------------------
+# Nibbler inference node type (additive) — executor-level VLM/LLM inference
+# through a Nibbler server that already runs and that the device can reach
+# (Qwen4-35B-A3B or Mistral 5 Nano, OpenAI Chat Completions API). DDA does
+# not host the model, so the node carries an address and a plain model name
+# instead of a model registry reference, and it is offered on every device
+# architecture.
+#
+# The defaults, the address pattern and the request itself live in
+# ``workflow_core.nibbler_invocation``, which the LocalServer workflow
+# engine runs through its vendored copy.
+# --------------------------------------------------------------------------
+
+NIBBLER_INFERENCE = NodeTypeDescriptor(
+    type_id="nibbler_inference",
+    category=CATEGORY_INFERENCE,
+    display_name="Nibbler Inference",
+    # The ports of llm_inference: the inspected frame, an optional reference
+    # frame the model compares it against, and the answer as inference
+    # metadata for downstream consumers.
+    inputs=[
+        PortDescriptor("in", PORT_TYPE_VIDEO_FRAMES),
+        PortDescriptor("reference", PORT_TYPE_VIDEO_FRAMES),
+    ],
+    outputs=[PortDescriptor("out", PORT_TYPE_INFERENCE_META)],
+    parameters=[
+        ParameterDescriptor("base_url", "string", required=True,
+                            default=NIBBLER_DEFAULT_BASE_URL,
+                            constraints={"regex": NIBBLER_BASE_URL_REGEX, "max_length": 2048},
+                            description="Address of the Nibbler server's OpenAI-style API, ending "
+                                        "in /v1. Nibbler's own defaults are "
+                                        "http://127.0.0.1:8085/v1 for Qwen4-35B-A3B and "
+                                        "http://127.0.0.1:8086/v1 for Mistral 5 Nano, and the "
+                                        "Nibbler app runs one of the two servers at a time. "
+                                        "127.0.0.1 is the device itself; with DDA in WSL and "
+                                        "mirrored networking it also reaches a server on the "
+                                        "Windows host. For a server on another machine, turn on "
+                                        "local network access in Nibbler and give that machine's "
+                                        "IP address, e.g. http://192.168.1.50:8085/v1: a server "
+                                        "without an API key answers only requests addressed by IP "
+                                        "address or localhost. Needs a LocalServer built from the "
+                                        "release in the Portal CHANGELOG entry \"Nibbler Inference "
+                                        "workflow node\", or a later one; an older one skips the "
+                                        "node and still shows it as successful.",
+                            examples=["http://127.0.0.1:8085/v1",
+                                      "http://127.0.0.1:8086/v1",
+                                      "http://192.168.1.50:8085/v1"]),
+        # Free text, not a model registry reference (and therefore not named
+        # ``modelName``): a new Nibbler model or a server alias needs no
+        # catalog release.
+        ParameterDescriptor("model", "string", required=True,
+                            default=NIBBLER_DEFAULT_MODEL,
+                            constraints={"min_length": 1, "regex": r"\S"},
+                            description="Model name sent to the server: qwen4-35b-a3b-nibbler for "
+                                        "Qwen4-35B-A3B, mistral-5-nano for Mistral 5 Nano. A "
+                                        "Nibbler server answers whatever name it is sent, so the "
+                                        "node compares the name the server reports with this one "
+                                        "and records an error when they differ. That is how a "
+                                        "base_url that points at the other model's server shows.",
+                            examples=list(NIBBLER_MODEL_EXAMPLES)),
+        # Only the path of the key file is a setting: the key itself never
+        # enters the workflow definition, the compiled document or the Portal.
+        ParameterDescriptor("api_key_file", "string", required=False, default="",
+                            constraints={"max_length": 1024},
+                            description="Optional path of a file on the device that holds the "
+                                        "server's API key, e.g. /aws_dda/nibbler/api_key. Only "
+                                        "the path is stored with the workflow: the key stays on "
+                                        "the device, is read at each run and is sent as the "
+                                        "request's Bearer token. Put the file on every device "
+                                        "that runs the workflow, under /aws_dda so that "
+                                        "LocalServer can read it, readable by root only. Empty "
+                                        "sends no key, which is Nibbler's default.",
+                            examples=["/aws_dda/nibbler/api_key"]),
+        ParameterDescriptor("prompt_template", "string", required=True, default=None,
+                            constraints={"min_length": 1},
+                            description="Prompt sent to the model. {field} placeholders are "
+                                        "replaced with values from the run metadata at execution "
+                                        "time, e.g. {confidence}; a placeholder without a value "
+                                        "fails the node before any request. In anomaly mode the "
+                                        "executor appends the JSON-format instruction "
+                                        '({"is_anomalous": true|false, "confidence": 0..1}). '
+                                        "With send_images checked, the captured input frame is "
+                                        "sent with the prompt, and the reference frame too when "
+                                        "the reference port is connected.",
+                            examples=["Describe any visible defect on the part in one sentence.",
+                                      BEDROCK_DEFAULT_PROMPT],
+                            multiline=True),
+        ParameterDescriptor("system_prompt", "string", required=False, default="",
+                            description="Optional system-role instructions sent ahead of the "
+                                        "prompt, verbatim, with no {placeholder} rendering. "
+                                        "Empty sends no system message.",
+                            examples=["You are a meticulous visual quality "
+                                      "inspector.\nAnswer concisely."],
+                            multiline=True),
+        # Off by default, as for llm_inference: absent means freeform.
+        ParameterDescriptor("anomaly_mode", "bool", required=False, default=False,
+                            constraints={},
+                            description="Checked: anomaly mode. The executor appends the JSON "
+                                        "instruction and the model's verdict (is_anomalous, "
+                                        "confidence) drives downstream filters, conditionals and "
+                                        "outputs; an answer that cannot be parsed is recorded as "
+                                        "the node's error without failing the run. Unchecked "
+                                        "(default): freeform mode. The prompt is sent as-is and "
+                                        "the model's text is recorded in the run metadata at "
+                                        "nibbler.{nodeId}.generated_text.",
+                            examples=[True, False]),
+        ParameterDescriptor("send_images", "bool", required=False, default=True,
+                            constraints={},
+                            description="Checked (default): the captured input frame, and the "
+                                        "reference frame when the reference port is connected, "
+                                        "are sent with the prompt. Unchecked: text only, for a "
+                                        "model or server that takes no pictures (picture input "
+                                        "is a server setting in Nibbler); the captured frames "
+                                        "are not read.",
+                            examples=[True, False]),
+        ParameterDescriptor("max_image_dimension", "int", required=False, default=None,
+                            constraints={"min": 1},
+                            description="Optional maximum pixel dimension for the longer edge of "
+                                        "captured frames sent to the model. Larger frames are "
+                                        "downscaled (aspect preserved) before inference to cut "
+                                        "image-token prefill cost; smaller frames are never "
+                                        "upscaled. Empty sends frames unmodified.",
+                            examples=[1024, 640]),
+        # Thinking is off unless the node says otherwise; the servers' own
+        # default is high.
+        ParameterDescriptor("reasoning_effort", "enum", required=False,
+                            default=NIBBLER_DEFAULT_REASONING_EFFORT,
+                            constraints={"values": list(NIBBLER_REASONING_EFFORTS)},
+                            description="How much the model thinks before it answers: off "
+                                        "(default, the fastest), low, high or xhigh. Thinking "
+                                        "counts toward max_tokens, so raise max_tokens with it. "
+                                        "Mistral 5 Nano has no off: its server treats off as low.",
+                            examples=["off", "high"]),
+        ParameterDescriptor("max_tokens", "int", required=False, default=256,
+                            constraints={"min": 1},
+                            description="Maximum tokens the model may generate, thinking "
+                                        "included, e.g. 256. A short verdict needs 20-30 tokens. "
+                                        "When the budget is used up before the answer begins, the "
+                                        "node records an error that says so.",
+                            examples=[256, 512]),
+        ParameterDescriptor("temperature", "float", required=False, default=0.7,
+                            constraints={"min": 0.0, "max": 2.0},
+                            description="Sampling temperature between 0.0 (deterministic) and "
+                                        "2.0 (most random), e.g. 0.7.",
+                            examples=[0.7, 0.2]),
+        ParameterDescriptor("top_p", "float", required=False, default=1.0,
+                            constraints={"min_exclusive": 0.0, "max": 1.0},
+                            description="Nucleus-sampling probability mass, greater than 0.0 and "
+                                        "at most 1.0, e.g. 1.0.",
+                            examples=[1.0, 0.9]),
+        ParameterDescriptor("timeout_s", "int", required=False,
+                            default=NIBBLER_DEFAULT_TIMEOUT_SEC,
+                            constraints={"min": NIBBLER_MIN_TIMEOUT_SEC,
+                                         "max": NIBBLER_MAX_TIMEOUT_SEC},
+                            description="Seconds to wait for the server's answer (1-600), e.g. "
+                                        "60. A server that does not accept the connection is "
+                                        "reported after 5 seconds, whatever this value.",
+                            examples=[60, 20]),
+    ],
+    # Executor-level realization (no GStreamer element), as for
+    # llm_inference: the compiler emits a ``nibbler_inference`` executor
+    # binding carrying the effective parameters; each fed VideoFrames input
+    # branch gains the synthetic frame-capture sink chain and the binding
+    # carries the per-port capture file paths (``capturePaths``: ``in`` plus
+    # ``reference``, ``None`` when a port is unfed). The node stays
+    # NON-opaque: frames keep flowing through to downstream pipeline
+    # elements. One mapping per device architecture and no plugin
+    # dependency: the LocalServer workflow engine makes the request with
+    # the standard library. ``sim_nibbler_inference`` is the simulation
+    # stub; a cloud test run invokes no model.
+    mappings=[
+        GstMapping(arch=arch, executor_binding="nibbler_inference")
+        for arch in DEVICE_ARCHITECTURES
+    ] + [
+        GstMapping(arch=ARCH_SIM, executor_binding="sim_nibbler_inference"),
+    ],
+    # The node needs a Nibbler server the device can reach: simulation
+    # compiles the sim stub above (Requirement 12.6).
+    hardware_dependent=True,
+)
+
+# --------------------------------------------------------------------------
 # Catalog access
 # --------------------------------------------------------------------------
 
@@ -3185,6 +3377,9 @@ NODE_CATALOG = (
     # Appended (additive — car-assembly-check Requirement 5.1): every
     # pre-existing descriptor keeps its position and content.
     LAYOUT_CHECK,
+    # Appended (additive — nibbler inference node): every pre-existing
+    # descriptor keeps its position and content.
+    NIBBLER_INFERENCE,
 )
 
 _CATALOG_BY_ID = {descriptor.type_id: descriptor for descriptor in NODE_CATALOG}

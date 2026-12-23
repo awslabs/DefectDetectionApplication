@@ -116,6 +116,18 @@ BINDING_BEDROCK_INFERENCE = "bedrock_inference"
 #: ``_build_segments``'s existing feeder-capture fan-out.
 BINDING_LLM_INFERENCE = "llm_inference"
 
+#: The Nibbler inference executor binding (the nibbler_inference node on
+#: device architectures). It joins the frame-capture plan on the terms
+#: of llm_inference: each fed VideoFrames input port gets the synthetic
+#: frame-capture sink chain on its feeding GStreamer branch, the emitted
+#: binding carries the per-input-port capture file paths
+#: (``capturePaths``, ``{work_dir}``-rooted), and the node is NOT opaque,
+#: so frames keep flowing through it to downstream pipeline elements. A
+#: feeder shared with a bedrock/llm/s3_upload node shares one capture
+#: file. In simulation the node resolves to its stub
+#: (``sim_nibbler_inference``) and none of this applies.
+BINDING_NIBBLER_INFERENCE = "nibbler_inference"
+
 #: The S3 upload output executor binding (the s3_upload node on device
 #: architectures). Its single VideoFrames input branch TERMINATES in the
 #: pipeline exactly like a bedrock_inference input: the compiler appends
@@ -380,6 +392,12 @@ def compile(
         n.id for n in graph.nodes
         if mappings[n.id].executor_binding == BINDING_LLM_INFERENCE
     ]
+    #: nibbler_inference nodes join the frame-capture plan on the same
+    #: terms as llm_inference nodes: captured, and NON-opaque.
+    nibbler_node_ids = [
+        n.id for n in graph.nodes
+        if mappings[n.id].executor_binding == BINDING_NIBBLER_INFERENCE
+    ]
     #: s3_upload nodes join the frame-capture plan and are opaque like
     #: Bedrock nodes: their input branch terminates at the capture sink
     #: (the node's InferenceMeta result port carries no frames, so no
@@ -422,12 +440,15 @@ def compile(
     topo_order = _topological_sort(gst_node_ids, stream_out, stream_in)
 
     # Frame captures: one synthetic sink chain per GStreamer branch
-    # feeding a bedrock_inference or llm_inference input port, plus the
-    # per-port capture file paths for each node's executor binding. One
-    # shared path_for(feeder) map — a feeder serving both kinds of node
-    # shares a single capture sink and file.
+    # feeding a bedrock_inference, llm_inference, nibbler_inference or
+    # s3_upload input port, plus the per-port capture file paths for
+    # each node's executor binding. One shared path_for(feeder) map — a
+    # feeder serving several kinds of node shares a single capture sink
+    # and file.
     feeder_captures, capture_paths = _bedrock_capture_plan(
-        graph, bedrock_node_ids + llm_node_ids + s3_upload_node_ids,
+        graph,
+        bedrock_node_ids + llm_node_ids + nibbler_node_ids
+        + s3_upload_node_ids,
         gst_set, opaque, descriptors_by_id,
     )
 
@@ -497,6 +518,12 @@ def compile(
         # the captured frame to the inference request. The node itself
         # stays a non-opaque pass-through in the stream.
         if mappings[node_id].executor_binding == BINDING_LLM_INFERENCE:
+            entry["capturePaths"] = capture_paths.get(node_id, {})
+        # Nibbler inference bindings carry the per-input-port capture
+        # file paths on the same terms: the device-side processor
+        # attaches the captured frame(s) to the request, and the node
+        # stays a non-opaque pass-through in the stream.
+        if mappings[node_id].executor_binding == BINDING_NIBBLER_INFERENCE:
             entry["capturePaths"] = capture_paths.get(node_id, {})
         # S3 upload bindings carry the capture file path of their single
         # input port, so the executor can read the frame it uploads.
@@ -741,14 +768,15 @@ def _bedrock_capture_plan(
     descriptors_by_id: Dict[str, NodeTypeDescriptor],
 ):
     """Plan the synthetic frame-capture sinks for frame-consuming
-    executor bindings (bedrock_inference and llm_inference nodes).
+    executor bindings (bedrock_inference, llm_inference,
+    nibbler_inference and s3_upload nodes).
 
     Returns ``(feeder_captures, capture_paths_by_node)``:
 
     - ``feeder_captures``: GStreamer feeder node id -> capture file path.
       Every branch feeding any capture-consuming input port gains exactly
       one capture sink chain persisting its latest frame; a feeder
-      serving several ports (or several consuming nodes, of either
+      serving several ports (or several consuming nodes, of any
       binding kind) shares its single file — the frames are the same
       stream.
     - ``capture_paths_by_node``: consuming node id -> {input port name:
