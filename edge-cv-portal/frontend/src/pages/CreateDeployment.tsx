@@ -51,6 +51,7 @@ import {
   describeArchIncompatibility,
   inferComponentTargetArchs,
   isCompatibleWithAllDevices,
+  isInferredArchCompatibleWithAllDevices,
 } from './deployments/archCompatibility';
 import {
   BindingCell,
@@ -678,13 +679,6 @@ export default function CreateDeployment() {
       .filter(d => selectedDeviceTargetArchs[d] === null)
       .sort();
 
-    // The recorded architectures of the selected devices, ignoring devices
-    // with none recorded (name-based JetPack filtering can only judge a
-    // device whose Target_Architecture is known).
-    const recordedDeviceArchs = selectedDeviceArchList.filter(
-      (a): a is string => a !== null
-    );
-
     // Returns a human-readable reason when `comp` is architecture-incompatible
     // with the selected device(s), or null when it is compatible / cannot be
     // judged. Two sources of truth (device-arch-compatibility Req 3):
@@ -693,13 +687,17 @@ export default function CreateDeployment() {
     //     backend gate applies, failing closed on a null device arch (Req 3.1,
     //     3.2, 3.5, 5.1). A vLLM set still resolving (undefined) is not hidden
     //     yet (design B4).
-    //   - Regular model / LocalServer components: the JetPack target inferred
-    //     from the component name (`*-jp5`, `arm64JP6`, …). The backend does
-    //     not arch-check these, but a jp5 build must not be offered for a jp6
-    //     device. Names with no JetPack token are left to the coarse
-    //     arm64/amd64 filter (kept). A device with no recorded arch cannot be
-    //     judged by name, so it does not hide these (fails open here — the
-    //     no-recorded-architecture warning covers that case for gated ones).
+    //   - Regular model / LocalServer components: the target inferred from
+    //     the component name (`*-jp5`, `arm64JP6`, `arm64Nvidia`,
+    //     `*-arm64-cuda`, …). The backend does not arch-check these, but a
+    //     jp5 build must not be offered for a jp6 device. Names with no such
+    //     token are left to the coarse arm64/amd64 filter (kept). A device
+    //     with no recorded arch cannot be judged by name, so it does not hide
+    //     these (fails open here — the no-recorded-architecture warning
+    //     covers that case for gated ones). The one exception is a component
+    //     for arm64_nvidia, which is hidden for such a device
+    //     (arm64-nvidia-support Requirement 7.4); the rule is
+    //     isInferredArchCompatibleWithAllDevices.
     const archIncompatReason = (comp: ComponentInfo): string | null => {
       if (!hasDeviceSelection) return null;
       const kind = classifyGatedComponent(comp.component_name);
@@ -712,8 +710,8 @@ export default function CreateDeployment() {
         return describeArchIncompatibility(comp, selectedDeviceTargetArchs, supported);
       }
       const inferred = inferComponentTargetArchs(comp.component_name);
-      if (inferred.length === 0) return null; // no JetPack token in the name
-      if (recordedDeviceArchs.every(a => inferred.includes(a))) return null;
+      if (inferred.length === 0) return null; // no architecture token in the name
+      if (isInferredArchCompatibleWithAllDevices(inferred, selectedDeviceArchList)) return null;
       return describeArchIncompatibility(comp, selectedDeviceTargetArchs, inferred);
     };
     const isArchIncompatible = (comp: ComponentInfo): boolean =>
@@ -819,7 +817,6 @@ export default function CreateDeployment() {
       deviceArchs[opt.value as string] = device?.target_architecture ?? null;
     }
     const archList = Object.values(deviceArchs);
-    const recorded = archList.filter((a): a is string => a !== null);
     const issues: Record<string, string> = {};
     for (const comp of selectedComponents) {
       const kind = classifyGatedComponent(comp.component_name);
@@ -832,11 +829,13 @@ export default function CreateDeployment() {
         }
         continue;
       }
-      // Non-gated: name-inferred JetPack target (e.g. a jp5 build on a jp6
-      // device). No token / no recorded device arch → not flagged.
+      // Non-gated: name-inferred target (e.g. a jp5 build on a jp6 device),
+      // by the rule the picker applies. No token / no recorded device arch
+      // → not flagged, except a component for arm64_nvidia on a device
+      // with no recorded arch (arm64-nvidia-support Requirement 7.4).
       const inferred = inferComponentTargetArchs(comp.component_name);
       if (inferred.length === 0) continue;
-      if (!recorded.every(a => inferred.includes(a))) {
+      if (!isInferredArchCompatibleWithAllDevices(inferred, archList)) {
         issues[comp.arn] = describeArchIncompatibility(comp, deviceArchs, inferred);
       }
     }
@@ -1770,10 +1769,12 @@ export default function CreateDeployment() {
 
                 {/* Selected device(s) with no recorded DDA Target_Architecture
                     (device-arch-compatibility Req 3.5): gated components fail
-                    closed for these devices, so the architecture must be
-                    recorded (via the device's Target Architecture editor, or
-                    automatically through Quick Setup) before they can be
-                    deployed. */}
+                    closed for these devices, and so do the arm64 NVIDIA
+                    LocalServer and the models published for it
+                    (arm64-nvidia-support Requirement 7.4), so the
+                    architecture must be recorded (via the device's Target
+                    Architecture editor, or automatically through Quick
+                    Setup) before they can be deployed. */}
                 {devicesWithoutRecordedArch.length > 0 && (
                   <Alert
                     type="warning"
@@ -1783,7 +1784,10 @@ export default function CreateDeployment() {
                       <span>
                         The following selected device(s) have no recorded DDA
                         Target Architecture. Architecture-gated components
-                        (vLLM model and Node plugin components) are hidden for
+                        (vLLM model and Node plugin components), the arm64
+                        NVIDIA LocalServer
+                        (aws.edgeml.dda.LocalServer.arm64Nvidia) and the
+                        model components published for it are hidden for
                         these devices and cannot be deployed until their
                         architecture is recorded.
                       </span>

@@ -8,8 +8,18 @@
  * Spec: .kiro/specs/portal-build-fleet-and-workflow-gates
  */
 
-/** The five supported Build_Targets (Req 1.1; JP7 added by jetpack7-support). */
-export type BuildTarget = 'JP5' | 'JP6' | 'JP7' | 'AMD64' | 'AMD64_NVIDIA';
+/**
+ * The six supported Build_Targets (Req 1.1; JP7 added by jetpack7-support,
+ * ARM64_NVIDIA by arm64-nvidia-support Requirement 4.8). Keep in sync with
+ * build_domain.py BUILD_TARGETS.
+ */
+export type BuildTarget =
+  | 'JP5'
+  | 'JP6'
+  | 'JP7'
+  | 'ARM64_NVIDIA'
+  | 'AMD64'
+  | 'AMD64_NVIDIA';
 
 /** Build_Job execution modes (Req 2.1). */
 export type BuildExecutionMode = 'ephemeral' | 'dedicated';

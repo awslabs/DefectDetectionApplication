@@ -18,7 +18,11 @@
  * - a record published as per-JetPack suffixed vLLM components
  *   (published_component.components) offers only the twin matching the
  *   device's architecture (vllm-multi-arch-publish-conflict Req 2.13,
- *   2.14).
+ *   2.14);
+ * - the arm64 NVIDIA LocalServer and the models published for it are
+ *   offered for a device recorded as arm64_nvidia only, and hidden with
+ *   the reason for every other device, one with no recorded architecture
+ *   included (arm64-nvidia-support Req 7.2-7.4).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -503,5 +507,362 @@ describe('CreateDeployment — gated-component architecture filter', () => {
     expect(screen.getByText('Portal Components (1)')).toBeInTheDocument();
     expect(screen.getAllByText('Llama Model JP7').length).toBeGreaterThan(0);
     expect(screen.queryByText('Llama Model JP6')).toBeNull();
+  });
+
+  // arm64-nvidia-support Requirements 7.2 to 7.4 (Property 4, the frontend
+  // half): the arm64 NVIDIA LocalServer and the model components published
+  // for it (`-arm64-cuda`, `-onnx-arm64-cuda`) are offered for a device
+  // recorded as arm64_nvidia and for no other device. No backend gate checks
+  // these components, so the deployment screen is where they are matched.
+  // A device with no recorded architecture hides them too (Req 7.4), which
+  // is the one case where a name-inferred component fails closed.
+  describe('arm64 NVIDIA components (arm64-nvidia-support Req 7.2-7.4)', () => {
+    const LOCAL_SERVER_NVIDIA = 'aws.edgeml.dda.LocalServer.arm64Nvidia';
+    const LOCAL_SERVER_JP7 = 'aws.edgeml.dda.LocalServer.arm64JP7';
+    const LOCAL_SERVER_CPU = 'aws.edgeml.dda.LocalServer.arm64';
+
+    const ARM64_COMPONENTS = [
+      {
+        arn: 'arn:ls-nvidia',
+        component_name: LOCAL_SERVER_NVIDIA,
+        latest_version: { componentVersion: '1.0.0' },
+        platforms: [],
+      },
+      {
+        arn: 'arn:ls-jp7',
+        component_name: LOCAL_SERVER_JP7,
+        latest_version: { componentVersion: '1.0.0' },
+        platforms: [],
+      },
+      {
+        arn: 'arn:ls-cpu',
+        component_name: LOCAL_SERVER_CPU,
+        latest_version: { componentVersion: '1.0.0' },
+        platforms: [],
+      },
+      {
+        arn: 'arn:model-cuda',
+        component_name: 'model-x-arm64-cuda',
+        model_name: 'x for arm64 NVIDIA',
+        latest_version: { componentVersion: '1.0.0' },
+        platforms: [],
+      },
+      {
+        arn: 'arn:model-onnx-cuda',
+        component_name: 'model-x-onnx-arm64-cuda',
+        model_name: 'x ONNX for arm64 NVIDIA',
+        latest_version: { componentVersion: '1.0.0' },
+        platforms: [],
+      },
+      {
+        arn: 'arn:model-onnx-jp7',
+        component_name: 'model-x-onnx-jetson-xavier-jp7',
+        model_name: 'x ONNX for JetPack 7',
+        latest_version: { componentVersion: '1.0.0' },
+        platforms: [],
+      },
+    ];
+
+    function selectDevice(targetArchitecture: string | null) {
+      apiMocks.listDevices.mockResolvedValue({
+        devices: [
+          device({
+            device_id: 'spark-device',
+            target_architecture: targetArchitecture,
+          }),
+        ],
+        count: 1,
+      });
+      routerState.search = 'target_device=spark-device';
+    }
+
+    /** The exclusion reason of one component, as the grouping lists it. */
+    function exclusionReason(componentName: string): HTMLElement | null {
+      const escaped = componentName.replace(/[.]/g, '\\.');
+      return screen.queryByText(
+        (_c, node) =>
+          node?.tagName === 'LI' &&
+          new RegExp(`^${escaped} is not supported by `).test(
+            node.textContent ?? ''
+          )
+      );
+    }
+
+    beforeEach(() => {
+      apiMocks.listComponents.mockImplementation(
+        (params: { scope?: string }) =>
+          Promise.resolve({
+            components: params.scope === 'PUBLIC' ? [] : ARM64_COMPONENTS,
+          })
+      );
+    });
+
+    it('offers the arm64Nvidia LocalServer and its models to an arm64_nvidia device and hides the JetPack 7 and CPU builds (Req 7.2, 7.3)', async () => {
+      selectDevice('arm64_nvidia');
+      render(<CreateDeployment />);
+
+      // Three of the six components are for arm64_nvidia.
+      await waitFor(() => {
+        expect(screen.getByText('Portal Components (3)')).toBeInTheDocument();
+      });
+      expect(
+        screen.getByText(/Incompatible with the selected device\(s\) \(3\)/)
+      ).toBeInTheDocument();
+
+      // Offered: the LocalServer (always recommended) and both models.
+      expect(screen.getByText(LOCAL_SERVER_NVIDIA)).toBeInTheDocument();
+      expect(screen.getByText('x for arm64 NVIDIA')).toBeInTheDocument();
+      expect(screen.getByText('x ONNX for arm64 NVIDIA')).toBeInTheDocument();
+      expect(exclusionReason(LOCAL_SERVER_NVIDIA)).toBeNull();
+      expect(exclusionReason('model-x-arm64-cuda')).toBeNull();
+      expect(exclusionReason('model-x-onnx-arm64-cuda')).toBeNull();
+
+      // Hidden, each with a reason that names the recorded architecture
+      // and the build's own: the JetPack 7 LocalServer, the CPU
+      // LocalServer and the JetPack 7 model.
+      expect(screen.queryByText(LOCAL_SERVER_JP7)).toBeNull();
+      expect(screen.queryByText(LOCAL_SERVER_CPU)).toBeNull();
+      expect(screen.queryByText('x ONNX for JetPack 7')).toBeNull();
+      expect(exclusionReason(LOCAL_SERVER_JP7)?.textContent).toBe(
+        `${LOCAL_SERVER_JP7} is not supported by "spark-device" ` +
+          '(recorded architecture arm64 (NVIDIA GPU)) ' +
+          '(supported: arm64 JetPack 7)'
+      );
+      expect(exclusionReason(LOCAL_SERVER_CPU)?.textContent).toBe(
+        `${LOCAL_SERVER_CPU} is not supported by "spark-device" ` +
+          '(recorded architecture arm64 (NVIDIA GPU)) (supported: arm64 CPU)'
+      );
+      expect(
+        exclusionReason('model-x-onnx-jetson-xavier-jp7')
+      ).toBeInTheDocument();
+
+      // The architecture is recorded: no warning about a missing one.
+      expect(
+        screen.queryByText('Selected device(s) have no recorded architecture')
+      ).toBeNull();
+    });
+
+    it.each([
+      ['arm64_jp7', 'arm64 JetPack 7'],
+      ['arm64_jp6', 'arm64 JetPack 6'],
+      ['arm64_jp5', 'arm64 JetPack 5'],
+      ['arm64_cpu', 'arm64 CPU'],
+      ['x86_64_nvidia', 'x86_64 (NVIDIA GPU)'],
+      ['x86_64', 'x86_64'],
+    ])(
+      'hides the arm64Nvidia LocalServer and its models for a device recorded as %s, with the reason (Req 7.2)',
+      async (recorded, label) => {
+        selectDevice(recorded);
+        render(<CreateDeployment />);
+
+        await waitFor(() => {
+          expect(exclusionReason(LOCAL_SERVER_NVIDIA)).toBeInTheDocument();
+        });
+        expect(exclusionReason(LOCAL_SERVER_NVIDIA)?.textContent).toBe(
+          `${LOCAL_SERVER_NVIDIA} is not supported by "spark-device" ` +
+            `(recorded architecture ${label}) (supported: arm64 (NVIDIA GPU))`
+        );
+        expect(exclusionReason('model-x-arm64-cuda')).toBeInTheDocument();
+        expect(exclusionReason('model-x-onnx-arm64-cuda')).toBeInTheDocument();
+        // None of the three is offered.
+        expect(screen.queryByText(LOCAL_SERVER_NVIDIA)).toBeNull();
+        expect(screen.queryByText('x for arm64 NVIDIA')).toBeNull();
+        expect(screen.queryByText('x ONNX for arm64 NVIDIA')).toBeNull();
+      }
+    );
+
+    it('offers the JetPack 7 builds to an arm64_jp7 device as before', async () => {
+      selectDevice('arm64_jp7');
+      render(<CreateDeployment />);
+
+      // The JetPack 7 LocalServer and the JetPack 7 model stay offered.
+      await waitFor(() => {
+        expect(screen.getByText('Portal Components (2)')).toBeInTheDocument();
+      });
+      expect(screen.getByText(LOCAL_SERVER_JP7)).toBeInTheDocument();
+      expect(screen.getByText('x ONNX for JetPack 7')).toBeInTheDocument();
+      expect(exclusionReason(LOCAL_SERVER_JP7)).toBeNull();
+      expect(exclusionReason('model-x-onnx-jetson-xavier-jp7')).toBeNull();
+      expect(
+        screen.getByText(/Incompatible with the selected device\(s\) \(4\)/)
+      ).toBeInTheDocument();
+    });
+
+    it('hides the arm64Nvidia LocalServer and its models for a device with no recorded architecture, says why, and keeps the other builds offered (Req 7.4)', async () => {
+      selectDevice(null);
+      render(<CreateDeployment />);
+
+      // The warning names the device and states that the arm64 NVIDIA
+      // LocalServer and its models wait for the architecture.
+      await waitFor(() => {
+        expect(
+          screen.getByText('Selected device(s) have no recorded architecture')
+        ).toBeInTheDocument();
+      });
+      expect(
+        screen.getByText(
+          (_c, node) => node?.tagName === 'LI' && node.textContent === 'spark-device'
+        )
+      ).toBeInTheDocument();
+      const warning = screen.getByText(
+        /The following selected device\(s\) have no recorded DDA Target Architecture\./
+      );
+      expect(warning.textContent).toContain(
+        `the arm64 NVIDIA LocalServer (${LOCAL_SERVER_NVIDIA}) and the model ` +
+          'components published for it are hidden for these devices and ' +
+          'cannot be deployed until their architecture is recorded.'
+      );
+
+      // Hidden, each with the reason: the three arm64_nvidia components.
+      expect(exclusionReason(LOCAL_SERVER_NVIDIA)?.textContent).toBe(
+        `${LOCAL_SERVER_NVIDIA} is not supported by "spark-device" ` +
+          '(no recorded architecture) (supported: arm64 (NVIDIA GPU))'
+      );
+      expect(exclusionReason('model-x-arm64-cuda')).toBeInTheDocument();
+      expect(exclusionReason('model-x-onnx-arm64-cuda')).toBeInTheDocument();
+      expect(
+        screen.getByText(/Incompatible with the selected device\(s\) \(3\)/)
+      ).toBeInTheDocument();
+      expect(screen.queryByText(LOCAL_SERVER_NVIDIA)).toBeNull();
+      expect(screen.queryByText('x for arm64 NVIDIA')).toBeNull();
+      expect(screen.queryByText('x ONNX for arm64 NVIDIA')).toBeNull();
+
+      // Unchanged: a device with no recorded architecture is not judged
+      // for the JetPack and CPU builds, which stay offered.
+      expect(screen.getByText('Portal Components (3)')).toBeInTheDocument();
+      expect(screen.getByText(LOCAL_SERVER_JP7)).toBeInTheDocument();
+      expect(screen.getByText(LOCAL_SERVER_CPU)).toBeInTheDocument();
+      expect(screen.getByText('x ONNX for JetPack 7')).toBeInTheDocument();
+      expect(exclusionReason(LOCAL_SERVER_JP7)).toBeNull();
+      expect(exclusionReason(LOCAL_SERVER_CPU)).toBeNull();
+      expect(exclusionReason('model-x-onnx-jetson-xavier-jp7')).toBeNull();
+    });
+
+    it('applies no architecture filtering to the arm64Nvidia components for a thing-group target', async () => {
+      routerState.search = 'target_thing_group=line-a';
+      render(<CreateDeployment />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Portal Components (6)')).toBeInTheDocument();
+      });
+      expect(
+        screen.queryByText(/Incompatible with the selected device/)
+      ).toBeNull();
+    });
+
+    it('flags a pre-loaded arm64Nvidia LocalServer on a device with no recorded architecture without dropping it (Req 7.4, revise mode)', async () => {
+      apiMocks.getTargetDeployment.mockResolvedValue({
+        existing_deployment: {
+          deployment_id: 'dep-2',
+          deployment_name: 'Existing',
+          target_arn: 'arn:aws:iot:::thing/spark-device',
+          deployment_status: 'ACTIVE',
+          revision_id: 'r1',
+          creation_timestamp: '2026-12-01T00:00:00Z',
+          components: [
+            { component_name: LOCAL_SERVER_NVIDIA, component_version: '1.0.0' },
+            { component_name: LOCAL_SERVER_JP7, component_version: '1.0.0' },
+          ],
+        },
+      });
+      selectDevice(null);
+      render(<CreateDeployment />);
+
+      // The reason is shown twice for the arm64Nvidia LocalServer: in the
+      // exclusion grouping and beside its row of the selected components.
+      await waitFor(() => {
+        expect(exclusionReason(LOCAL_SERVER_NVIDIA)).toBeInTheDocument();
+      });
+      const reasons = screen.getAllByText(
+        new RegExp(
+          `^${LOCAL_SERVER_NVIDIA.replace(/[.]/g, '\\.')} is not supported by `
+        )
+      );
+      expect(reasons.filter((node) => node.tagName !== 'LI')).toHaveLength(1);
+      // The row is kept and can be removed by the user.
+      expect(screen.getAllByText(LOCAL_SERVER_NVIDIA).length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Remove').length).toBeGreaterThan(0);
+      // The JetPack 7 LocalServer is not judged for this device: no reason
+      // in the grouping and none beside its row.
+      expect(
+        screen.queryByText(
+          new RegExp(
+            `^${LOCAL_SERVER_JP7.replace(/[.]/g, '\\.')} is not supported by `
+          )
+        )
+      ).toBeNull();
+    });
+
+    it('offers the suffixed arm64-cuda vLLM component to an arm64_nvidia device only, by its target suffix (Req 9.4)', async () => {
+      // The record carries the record-wide set and no per-target
+      // `components` list, so each suffixed name resolves through the
+      // closed suffix vocabulary (vllmArchsForComponent rule 2): a name
+      // ending in -arm64-cuda serves arm64_nvidia and nothing else.
+      apiMocks.listComponents.mockImplementation((params: { scope?: string }) =>
+        Promise.resolve({
+          components:
+            params.scope === 'PUBLIC'
+              ? []
+              : [
+                  {
+                    arn: 'arn:vllm-cuda',
+                    component_name: 'model-vllm-llama-arm64-cuda',
+                    model_name: 'Llama Model arm64 NVIDIA',
+                    training_job_id: 'tj-1',
+                    latest_version: { componentVersion: '2.0.0' },
+                    platforms: [],
+                  },
+                  {
+                    arn: 'arn:vllm-jp7',
+                    component_name: 'model-vllm-llama-jetson-xavier-jp7',
+                    model_name: 'Llama Model JP7',
+                    training_job_id: 'tj-1',
+                    latest_version: { componentVersion: '2.0.0' },
+                    platforms: [],
+                  },
+                ],
+        })
+      );
+      apiMocks.getModel.mockResolvedValue({
+        model: {
+          published_component: {
+            component_name: 'model-vllm-llama',
+            component_version: '2.0.0',
+            supported_architectures: ['arm64_jp7', 'arm64_nvidia'],
+          },
+        },
+      });
+      selectDevice('arm64_nvidia');
+      const first = render(<CreateDeployment />);
+
+      await waitFor(() => {
+        expect(
+          exclusionReason('model-vllm-llama-jetson-xavier-jp7')
+        ).toBeInTheDocument();
+      });
+      expect(exclusionReason('model-vllm-llama-arm64-cuda')).toBeNull();
+      expect(screen.getByText('Portal Components (1)')).toBeInTheDocument();
+      expect(
+        screen.getAllByText('Llama Model arm64 NVIDIA').length
+      ).toBeGreaterThan(0);
+      expect(screen.queryByText('Llama Model JP7')).toBeNull();
+      first.unmount();
+
+      // The same record on an arm64_jp7 device: the twins swap.
+      selectDevice('arm64_jp7');
+      render(<CreateDeployment />);
+      await waitFor(() => {
+        expect(exclusionReason('model-vllm-llama-arm64-cuda')).toBeInTheDocument();
+      });
+      expect(exclusionReason('model-vllm-llama-arm64-cuda')?.textContent).toBe(
+        'model-vllm-llama-arm64-cuda is not supported by "spark-device" ' +
+          '(recorded architecture arm64 JetPack 7) ' +
+          '(supported: arm64 (NVIDIA GPU))'
+      );
+      expect(exclusionReason('model-vllm-llama-jetson-xavier-jp7')).toBeNull();
+      expect(screen.getByText('Portal Components (1)')).toBeInTheDocument();
+      expect(screen.getAllByText('Llama Model JP7').length).toBeGreaterThan(0);
+      expect(screen.queryByText('Llama Model arm64 NVIDIA')).toBeNull();
+    });
   });
 });
