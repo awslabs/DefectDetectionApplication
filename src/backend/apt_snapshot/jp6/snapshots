@@ -5,8 +5,8 @@
 # of a group it points the image's apt sources at the archive as it was at the
 # group's timestamp, so that apt installs what it installed then.
 #
-# The timestamps are those of the image published as version 1.0.90, built on
-# 2026-12-15, whose packages dpkg-packages.list names. A build reuses the
+# The timestamps are those of the image published as version 1.0.93, built on
+# 2026-12-19, whose packages dpkg-packages.list names. A build reuses the
 # layers of its early steps from an earlier build as long as those steps do
 # not change, so that image holds apt layers of 2 builds. Each timestamp is
 # two minutes before the first apt layer of a group was finished:
@@ -30,5 +30,5 @@
 architecture arm64
 release 22.04
 group early ubuntu 20260904T174022Z
-group early ppa:deadsnakes/ppa 20261214T053929Z
-group main ubuntu 20261214T053929Z
+group early ppa:deadsnakes/ppa 20261219T214125Z
+group main ubuntu 20261219T214125Z
