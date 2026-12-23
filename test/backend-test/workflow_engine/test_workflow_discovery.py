@@ -195,6 +195,9 @@ class TestEnvironment:
             ".../aws.edgeml.dda.LocalServer.arm64JP6/1.0.0/x-aarch64": "arm64_jp6",
             ".../aws.edgeml.dda.LocalServer.arm64JP5/1.0.0/x-aarch64": "arm64_jp5",
             ".../aws.edgeml.dda.LocalServer.arm64/1.0.0/x-aarch64": "arm64_cpu",
+            # arm64-nvidia-support: the arm64 GPU variant is its own
+            # architecture and no longer falls through to arm64_cpu.
+            ".../aws.edgeml.dda.LocalServer.arm64Nvidia/1.0.0/x-aarch64": "arm64_nvidia",
         }
         for path, expected in cases.items():
             with patch("platform.machine", return_value="aarch64"), patch.dict(

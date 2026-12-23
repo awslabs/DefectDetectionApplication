@@ -21,7 +21,7 @@ discovered Workflow_Component artifact set (Requirement 9.1):
 
 - Which workflow_core target architecture does this device correspond
   to (``x86_64`` / ``arm64_cpu`` / ``arm64_jp5`` / ``arm64_jp6`` /
-  ``arm64_jp7``)?
+  ``arm64_jp7`` / ``arm64_nvidia``)?
 - Which LocalServer component version is running here (compared against
   the manifest's ``minLocalServerVersion``)?
 
@@ -43,6 +43,7 @@ from workflow_engine.vendor.workflow_core.catalog import (
     ARCH_ARM64_JP5,
     ARCH_ARM64_JP6,
     ARCH_ARM64_JP7,
+    ARCH_ARM64_NVIDIA,
     ARCH_X86_64,
 )
 
@@ -56,11 +57,18 @@ _SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 def device_arch() -> str:
     """The workflow_core architecture identifier for this device.
 
-    x86 machines map to ``x86_64``. On aarch64 the JetPack generation is
-    read from the LocalServer component path (variant names embed
-    ``JP5``/``JP6``/``JP7``; the plain ``arm64`` variant is the generic
-    arm64 CPU image for non-Jetson hosts), the same signal
-    ``pipeline_builder._is_jp6`` relies on.
+    x86 machines map to ``x86_64``. On aarch64 the variant is read from
+    the LocalServer component path (variant names embed
+    ``JP5``/``JP6``/``JP7`` or ``arm64Nvidia``; the plain ``arm64``
+    variant is the generic arm64 CPU image for non-Jetson hosts), the
+    same signal ``pipeline_builder._is_jp6`` relies on. A JetPack token
+    is tested before ``arm64Nvidia``, as scripts/build-target-derivation.sh
+    does when it derives the build target from the component name.
+
+    ``arm64Nvidia`` resolves to ``arm64_nvidia`` and must not fall through
+    to ``arm64_cpu``: discovery refuses an artifact set whose
+    ``targetArch`` differs from this value, so the device would refuse
+    every workflow packaged for ``arm64_nvidia``.
     """
     machine = platform.machine().lower()
     if machine in ("x86_64", "amd64"):
@@ -73,6 +81,8 @@ def device_arch() -> str:
         return ARCH_ARM64_JP6
     if "JP5" in component_path:
         return ARCH_ARM64_JP5
+    if "arm64Nvidia" in component_path:
+        return ARCH_ARM64_NVIDIA
     return ARCH_ARM64_CPU
 
 
