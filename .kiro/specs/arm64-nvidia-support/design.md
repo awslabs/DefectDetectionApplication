@@ -101,6 +101,8 @@ What differs from a JP7 build: the names, the recipe, the ONNX Runtime wheel lin
 
 `arm64_nvidia` is added to the fixed architecture set. The Portal matches architectures by exact name, so the new id needs no change to matching logic: a component for one architecture is compatible only with devices recorded as that architecture.
 
+Deriving an architecture from a component name is a different matter. The name `arm64Nvidia` starts with `arm64`, the bare name of the CPU build, so each place that reads a name gets a test for `arm64Nvidia` before its test for `arm64`, as D4 does for the build: `local_server_component_arch` in `deployments.py`, `device_arch()` on the device, the platform key in `shared_components.py`, and the name inference of the deployment screen.
+
 ## Components and Interfaces
 
 The file lists below were found by `git grep` on `main` at `d35d7952`. The implementer re-runs the greps, because `main` moves; the coverage test of Requirement 13.5 then guards the result.
@@ -193,39 +195,49 @@ The block is tested by `station_install/quick_setup/tests/setup_station_host_pre
 
 ### 7. Portal build target
 
-- `edge-cv-portal/backend/functions/build_domain.py`: `TARGET_ARM64_NVIDIA = 'ARM64_NVIDIA'` and its `BUILD_TARGETS` entry (`required_arch` arm64, `required_os_release` 24.04).
-- `build_domain.py` (the JP7 dedicated capability gate), `build_dispatcher.py` (Ubuntu 24.04 arm64 image for ephemeral runners), `build_fleet.py` and `build_planner.py` handle JP7's Ubuntu 24.04 requirement. Each site that tests `TARGET_JP7` directly is changed to test the target's `required_os_release`, so both targets take the same path.
+- `edge-cv-portal/backend/functions/build_domain.py`: `TARGET_ARM64_NVIDIA = 'ARM64_NVIDIA'` and its `BUILD_TARGETS` entry: component `aws.edgeml.dda.LocalServer.arm64Nvidia`, recipe `recipe-arm64-nvidia.yaml`, `required_arch` arm64, `required_os_release` 24.04.
+- The Ubuntu 24.04 build host needs no other code. No site tests `TARGET_JP7`: the dedicated capability gate of `build_domain.validate_build_request` (rule `server_os_release_mismatch`), `build_planner.plan_runner` (the plan's `os_release`) and `build_dispatcher.resolve_ami` (the Ubuntu 24.04 arm64 image of an ephemeral runner) read the target's `required_os_release`, so the entry alone sends the new target down JP7's path. `build_fleet.py` launches a 24.04 server for arm64 only, whatever the target. The comments in those four files that named JP7 as the only 24.04 target name both.
+- Tests in `test/backend-test/portal_builds/`: `test_arm64_nvidia_build_target.py` holds Property 3 for the new target, and the frozen target tables of `test_jp7_os_release_unit.py`, `test_preflight_target_matrix_properties.py`, `test_execution_failure_preservation.py` and `test_preflight_agent_contract.py` gain it.
 - Frontend: `pages/builds/types.ts`, `pages/builds/BuildsPage.tsx`, `components/BuildInfrastructureSettings.tsx`.
 
 ### 8. Target_Architecture vocabulary
 
-- Backend: `devices.py` and `quick_setup.py` (`TARGET_ARCHITECTURES`), `deployments.py` (`LOCAL_SERVER_ARCH_IDS`, `local_server_component_arch`, `_device_local_server_arch` in `devices.py`), `workflow_packaging.py` (arch constants, `ARCH_TO_GG_PLATFORM`, `ARCH_TO_LOCAL_SERVER_COMPONENT`), `components.py`, `deployment_preflight.py`, `plugin_components.py`, `plugin_importer.py`, and the `workflow_core` catalog (`catalog/models.py`, `catalog/nodes.py`, `catalog/bundled_plugins.py`, `scaffold.py`).
-- Infrastructure: `lib/context-helpers.ts` (`MIN_VERSIONS_FLOOR_ARCHES`), `lib/node-designer-stack.ts`, `lib/compute-stack.ts`.
+- Backend, the fixed sets: `TARGET_ARCHITECTURES` in `devices.py`, `quick_setup.py` and `mcp_portal/catalog.py`.
+- Backend, the deployment gate: `deployments.py` `LOCAL_SERVER_ARCH_IDS` and `local_server_component_arch`, which returns `arm64_nvidia` for a component name that contains `arm64Nvidia`. The test stands after the JetPack tokens and before the bare `arm64` prefix, which gives `arm64_cpu`. `_device_local_server_arch` in `devices.py` calls that function and is not changed.
+- Backend, the packager: `workflow_packaging.py` maps the architecture in `ARCH_TO_GG_PLATFORM` (`aarch64`) and `ARCH_TO_LOCAL_SERVER_COMPONENT`.
+- The `workflow_core` catalog: `catalog/models.py` (`ARCH_ARM64_NVIDIA`, in `ARCHITECTURES` and `DEVICE_ARCHITECTURES`), `catalog/__init__.py`, `catalog/nodes.py` (the JetPack 7 element chain in the two node types that map each architecture by hand, and `VLLM_ARCHITECTURES`), `catalog/bundled_plugins.py` and `catalog/platforms.py` (a build platform with JetPack 7's values and the label `arm64 (NVIDIA GPU)`). Every node type that maps `arm64_jp7` maps `arm64_nvidia` to the same elements. The layer's catalog baseline and its two compilation goldens gain the architecture.
+- The device: `src/backend/workflow_engine/vendor/workflow_core` is a copy of the catalog and is copied again with `re_vendor.sh`. `device_arch()` in `src/backend/workflow_engine/environment.py` returns `arm64_nvidia` when the component path contains `arm64Nvidia`. Before, that path gave `arm64_cpu`, and the engine refuses a workflow whose `targetArch` differs from that value: the device would have refused every workflow packaged for `arm64_nvidia`.
+- Not changed, each for its reason. `components.py` and `deployment_preflight.py` take a manifest's or a device's `variant` as the architecture, by identity, and name the set in a docstring only; the hash of `components.py` is pinned by the IAM out-of-scope baseline. `plugin_components.py` takes each architecture's platform from the packager's map. `scaffold.py` takes the valid architectures from the catalog and has no note of its own for `arm64_jp7` either. `catalog/custom.py` names the DeepStream architectures, JetPack 5 and 6. `plugin_importer.py` changes in comments only.
+- Infrastructure: `lib/context-helpers.ts` (`MIN_VERSIONS_FLOOR_ARCHES`), `lib/node-designer-stack.ts` (`PLUGIN_BUILD_ARCHITECTURES`), `lib/compute-stack.ts` (component 10).
 - Frontend: `pages/DeviceDetail.tsx`, `pages/workflows/types.ts`, `pages/workflows/WorkflowToolbar.tsx`, `pages/node-designer/types.ts`, `pages/node-designer/PluginDetail.tsx`.
 
 ### 9. Workflow and model packaging
 
-- `workflow_packaging.py`: `ARCH_TO_PUBLISH_TARGET[arm64_nvidia] = 'arm64-cuda'`, `ARCH_TO_EXTRA_PUBLISH_TARGETS[arm64_nvidia] = ('onnx-arm64-cuda',)`, and the architecture gates.
+- `workflow_packaging.py`: `ARCH_TO_PUBLISH_TARGET[arm64_nvidia] = 'arm64-cuda'` and `ARCH_TO_EXTRA_PUBLISH_TARGETS[arm64_nvidia] = ('onnx-arm64-cuda',)`. The architecture gates iterate the requested architectures and the floor maps and name no architecture, so their code is not changed.
 - `greengrass_publish.py`: `TARGET_TO_LOCAL_SERVER` and `TARGET_TO_PLATFORM` for both ids, and the message that lists the supported targets.
-- `packaging.py`: `ONNX_ARCH_TO_TARGET`, `DETECTOR_CONVERSION_TARGETS` and the target lists that name `jetson-xavier-jp7`.
+- `packaging.py`: `ONNX_ARCH_TO_TARGET`, so a compiled ONNX export is packaged for four targets; `DETECTOR_CONVERSION_TARGETS`; and the two default target lists of `package_components`. A model that is packaged without naming targets therefore also gets the `arm64-cuda` entry, and publishing it creates that component, which depends on `arm64Nvidia`.
+- `packaging.py` is pinned by `test/backend-test/security/baselines/iam_out_of_scope_baseline.json`. Its new hash is recorded there with a note, by that baseline's protocol; no IAM action, S3 key or AWS call changes.
 - `compilation.py` is not changed (Requirement 8.4).
 
 ### 10. Floors and vLLM
 
-- `compute-stack.ts`: `arm64_nvidia: '1.0.0'` in `WORKFLOW_MIN_LOCAL_SERVER_VERSIONS`. No entry in the stream camera, RF-DETR-Seg and Layout Check floor maps; their coverage tests list `arm64_nvidia` as unverified.
-- The comment at that map says the deployment gate reads the `x86_64` key for an x86 GPU device, and `LOCAL_SERVER_ARCH_IDS` has no `x86_64_nvidia`. `arm64_nvidia` does not follow that arrangement: it is its own key, classified from the component name `arm64Nvidia`. The gate code in `deployments.py` (from line 204 and at `local_server_component_arch`) is read before it is changed.
-- vLLM: `packaging.vllm_supported_architectures()` includes `arm64_nvidia`, and `VLLM_ARCH_TO_TARGET`, `deployments.VLLM_TARGET_SUFFIX_TO_ARCH`, `greengrass_publish.VLLM_TARGET_TO_ARCH` and the frontend's `pages/deployments/vllmArchGate.ts` map `arm64_nvidia` and `arm64-cuda`. There is no flag (D7).
+- `compute-stack.ts`: `arm64_nvidia: '1.0.0'` in `WORKFLOW_MIN_LOCAL_SERVER_VERSIONS`. No entry in the stream camera and RF-DETR-Seg floor literals; their coverage tests (`test_stream_camera_feature_floor_coverage.py`, `test_rfdetr_seg_feature_floor_coverage.py`) list `arm64_nvidia` as unverified, with the reason.
+- The Layout Check floor has no literal and no list of unverified architectures. It is per-deployment configuration (the context key `layoutCheckMinLocalServerVersions`), empty by default, and an empty map refuses every architecture. A deployment can also replace the RF-DETR-Seg literal with a configured map (`rfdetrSegMinLocalServerVersions`). `arm64_nvidia` is in `MIN_VERSIONS_FLOOR_ARCHES`, the keys such a map may hold (Requirement 9.1), so an operator who enters it there turns the feature on for that deployment. The committed configuration holds no such entry.
+- The comment at the workflow floor map says the deployment gate reads the `x86_64` key for an x86 GPU device, and `LOCAL_SERVER_ARCH_IDS` has no `x86_64_nvidia`. `arm64_nvidia` does not follow that arrangement: it is its own key, classified from the component name `arm64Nvidia` (component 8), so the packager and the gate read the same key of every floor map.
+- vLLM: `vllm_supported_architectures()` exists in three copies, in `packaging.py`, `greengrass_publish.py` and `model_import.py`, because each Lambda bundles its own module; all three include `arm64_nvidia`. `packaging.VLLM_ARCH_TO_TARGET`, `deployments.VLLM_TARGET_SUFFIX_TO_ARCH` and `greengrass_publish.VLLM_TARGET_TO_ARCH` map `arm64_nvidia` and `arm64-cuda`, and the catalog's `VLLM_ARCHITECTURES` holds the architecture, so a workflow with an LLM node is packaged for it. The frontend's `pages/deployments/vllmArchGate.ts` gets the same entry. There is no flag (D7).
+- The memory tables of `vllm_fit_check.py` and of the device's `vllm_runtime/memory_budget.py` get no `arm64_nvidia` entry: no device of this target has been measured. An architecture without an entry gets no fit finding, so publishing a vLLM model for it is neither warned about nor blocked.
 
 ### 11. Plugins
 
 - `edge-cv-portal/plugin-build-images/build-and-push.sh`: `arm64_nvidia` in `ALL_ARCHES`, built from `Dockerfile.arm64_jp7`. The script builds `-f "Dockerfile.$arch"`, so this architecture needs an explicit file mapping.
-- `node-designer-stack.ts` and `pages/node-designer/types.ts`: the architecture lists.
-- `catalog/bundled_plugins.py`: the JP7 set without plugins that need a Jetson interface. The implementer lists them from the catalog.
+- `node-designer-stack.ts`: `PLUGIN_BUILD_ARCHITECTURES` gains `arm64_nvidia`. The next deploy of the stack creates the CodeBuild project `dda-plugin-build-arm64_nvidia` (ARM fleet, image tag `arm64_nvidia`) and its role; the project needs the image of the item above. `pages/node-designer/types.ts`: the architecture list.
+- `catalog/bundled_plugins.py`: `arm64_nvidia` gets the JetPack 7 set. That set is the common set and holds no plugin that needs a Jetson hardware interface, so the exception of Requirement 10.4 has nothing to remove.
+- `plugin_components.py` is not changed. It writes `variant: arm64_nvidia` on the architecture's manifest, as on every arm64 manifest, and a device set up as `arm64_nvidia` declares that variant to Greengrass: `setup_station.sh` writes the Nucleus platform override for every `arm64_*` value.
 
 ### 12. Sharing, telemetry, labels, documentation
 
-- `shared_components.py`: an `arm64Nvidia` entry with the platform `linux/arm64`.
-- `telemetry/health.py`, `workflow_debug/views.py`, `workflow_debug/__init__.py`, and the frontend's `components/telemetry/HealthPanel.tsx`, `components/debug/DebugSessionsTable.tsx` and `pages/debug/DebugSessions.tsx`.
+- `shared_components.py`: an `arm64Nvidia` entry in `DDA_LOCAL_SERVER_COMPONENTS` with the platform `linux/arm64`, so the component is copied into a use case account once the portal account holds a version of it. `share_component_to_usecase` derives the platform key it records from the component name; it tests `arm64nvidia` before `arm64`, as it tests `amd64nvidia` before `amd64`. Without that test the component would be recorded under the key of the CPU build.
+- `telemetry/health.py` (`variant_hint`) and `workflow_debug/views.py` (`variant_notice`) are not changed. Each returns one text, for devices recorded as `x86_64_nvidia`, about the `mqttproxy:2` statement of the `amd64Nvidia` recipe. `recipe-arm64-nvidia.yaml` carries that statement, so neither text applies to `arm64_nvidia`, and a test pins that both return nothing for it. `workflow_debug/__init__.py` names the notice in its docstring only. The frontend's `components/telemetry/HealthPanel.tsx`, `components/debug/DebugSessionsTable.tsx` and `pages/debug/DebugSessions.tsx` are read for a label or a variant map of their own.
 - Labels: `arm64_nvidia (NVIDIA GPU, Ubuntu 24.04)` on the device page, `ARM64 · NVIDIA GPU` in the workflow toolbar.
 - Documentation: `README.md` (build targets, device prerequisites, quick setup), `station_install/quick_setup/README.md`, `docs/user-guide/11-components.md`, `12-builds.md`, `15-devices.md`, `18-build-fleet.md`, `19-settings.md`, and `edge-cv-portal/CHANGELOG.md`.
 
@@ -285,6 +297,8 @@ A build request is accepted only when its target is in the matrix and its compon
 
 For any LocalServer variant and any recorded device architecture, including none, the variant is compatible with the device only when the device's architecture is that variant's id.
 
+The property is checked where a component is matched to a device. The backend does it in three places, tested in `edge-cv-portal/backend/tests/test_arm64_nvidia_compatibility.py`: the plugin gate and the vLLM gate of `deployments.py`, which pass on membership of the device's recorded architecture in the component's set and refuse a device with none recorded, and the preflight of `deployment_preflight.py`, which takes a device's `variant` from the recorded architecture unchanged. No backend gate checks the architecture of the LocalServer component or of an ordinary model component. The deployment screen infers it from the component name (`pages/deployments/archCompatibility.ts`), and that half of the property is tested with the frontend.
+
 **Validates: Requirements 7.2, 7.3, 7.4**
 
 ### Property 5: Mirrored maps stay in step
@@ -322,7 +336,8 @@ The compute capabilities the Detection_Helper accepts are exactly those of `ARM6
 
 - **Offline suites.** Properties 1 to 8, plus example tests of the two script mappings (`portal-build.sh` arguments, Build_Agent target), the detection cases in `station_install/quick_setup/tests/detect_arch.bats`, the station setup block in `station_install/quick_setup/tests/setup_station_host_prerequisites_section.bats`, and the new recipe in the suites that enumerate recipes (`test/backend-test/deploy_reliability/`, `triton_cleanup_wedge/`, `workflow_engine/test_recipe_*`, `mqtt_authz/`, `csi_nvargus_optional/` with `goldens/recipe_sha256.json`).
 - **Build scripts and image inputs.** Three files in `test/backend-test/build_save_pkgs/`, which the build gate workflow runs: `test_build_target_derivation.py` (Properties 1 and 8), `test_arm64_nvidia_onnxruntime.py` (the wheel line, the build arguments and the two gates) and `test_arm64_nvidia_entry_points.py` (the script mappings). They run the real code without a build: blocks cut out of `build-custom.sh` and of the Build_Agent, the `RUN` instructions of `Dockerfile.jp7` and the Detection_Helper, with stand-ins for `aws`, `docker-compose`, `cuobjdump` and `nvidia-smi`. Property 6 is in `deploy_reliability/test_amd64_nvidia_lifecycle_parity.py`, which that workflow runs by name. No image is built before task 16.
-- **Existing suites that pin the vocabulary.** `test/backend-test/portal_builds/test_preflight_target_matrix_properties.py`, `edge-cv-portal/backend/tests/test_quick_setup_arch_recording.py`, the feature-floor coverage tests, and the infrastructure and frontend tests of the lists in section 8.
+- **Existing suites that pin the vocabulary.** `test/backend-test/portal_builds/test_preflight_target_matrix_properties.py` and the other frozen target tables of that directory, `edge-cv-portal/backend/tests/test_quick_setup_arch_recording.py`, the feature-floor coverage tests, the catalog baseline and compilation goldens of the `workflow_core` layer, the ONNX, detection and vLLM packaging suites, and the infrastructure and frontend tests of the lists in section 8. Each pinned set is extended with the new value, with the same strictness.
+- **Portal backend, the new behaviour.** `test/backend-test/portal_builds/test_arm64_nvidia_build_target.py` (Property 3), and in `edge-cv-portal/backend/tests/`: `test_arm64_nvidia_compatibility.py` (Property 4, the backend half), `test_arm64_nvidia_vocabulary.py` (the sets, maps and floors, and Property 7 at the gates) and `test_arm64_nvidia_packaging.py` (a workflow and its models packaged and published through the handlers, and Property 7 through the packaging handler). They run against moto and fakes of Greengrass; nothing is deployed.
 - **On the Reference_Device.** The spike (task 1) and the validation (Requirement 12) are manual. Their results go to `verification-notes.md`.
 - **Not tested here.** A bare-metal DGX Spark. The design covers it, and the validation does not.
 

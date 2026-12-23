@@ -121,11 +121,12 @@ Feature floors are entered after the validation, in a separate change (task 17).
     - Component name, recipe, `required_arch` arm64, `required_os_release` 24.04
     - _Requirements: 4.5, 4.7_
   - [ ] 7.2 Give `ARM64_NVIDIA` the Ubuntu 24.04 arm64 build host
-    - Read the JP7 handling in `build_domain.py` (dedicated capability gate), `build_dispatcher.py`, `build_fleet.py` and `build_planner.py`; where a site tests `TARGET_JP7` directly, test the target's `required_os_release`
+    - The entry's `required_os_release` does it: the dedicated capability gate in `build_domain.py`, `build_planner.plan_runner` and `build_dispatcher.resolve_ami` read that value, and no site tests `TARGET_JP7`
+    - The comments in those files and in `build_fleet.py` that name JP7 as the only 24.04 target name both
     - _Requirements: 4.6_
   - [ ] 7.3 Extend the target-matrix tests
     - **Property 3: Target matrix exactness**
-    - `test/backend-test/portal_builds/test_preflight_target_matrix_properties.py` and a counterpart of `test_jp7_os_release_unit.py`
+    - `test/backend-test/portal_builds/test_arm64_nvidia_build_target.py` (new), and the frozen target tables of `test_preflight_target_matrix_properties.py`, `test_jp7_os_release_unit.py`, `test_execution_failure_preservation.py` and `test_preflight_agent_contract.py`
     - **Validates: Requirements 4.5, 4.6, 4.7**
   - [ ] 7.4 Offer the target in the frontend
     - `pages/builds/types.ts`, `pages/builds/BuildsPage.tsx`, `components/BuildInfrastructureSettings.tsx`, and their tests
@@ -133,11 +134,14 @@ Feature floors are entered after the validation, in a separate change (task 17).
 
 - [ ] 8. Architecture vocabulary
   - [ ] 8.1 Add `arm64_nvidia` to the backend's fixed sets and mappings
-    - `devices.py`, `quick_setup.py`, `deployments.py`, `workflow_packaging.py`, `components.py`, `deployment_preflight.py`, `plugin_components.py`, `plugin_importer.py`, and the `workflow_core` catalog; re-run the greps of design section 8 first
+    - `devices.py`, `quick_setup.py`, `mcp_portal/catalog.py`, `deployments.py`, `workflow_packaging.py`, and the `workflow_core` catalog (`catalog/models.py`, `catalog/nodes.py`, `catalog/bundled_plugins.py`, `catalog/platforms.py`) with its baseline and goldens; re-run the greps of design section 8 first
+    - The device: the copy of the catalog in `src/backend/workflow_engine/vendor/workflow_core` (`re_vendor.sh`), and `device_arch()` in `src/backend/workflow_engine/environment.py`, which gives `arm64_nvidia` for the component path of `arm64Nvidia`
+    - `components.py`, `deployment_preflight.py`, `plugin_components.py` and `scaffold.py` are not changed (design section 8 gives the reason for each); `plugin_importer.py` changes in comments only
     - _Requirements: 7.1, 7.5, 7.6_
   - [ ] 8.2 Write the compatibility test
     - **Property 4: Compatibility is exact-name matching**
-    - Every pair of LocalServer variant and recorded architecture, including no recorded architecture
+    - Backend, `edge-cv-portal/backend/tests/test_arm64_nvidia_compatibility.py`: every pair of supported architecture set and recorded architecture, including no recorded architecture, for the plugin gate and the vLLM gate; the plugin gate on the deployment route; the preflight's `variant`
+    - Frontend: every pair of LocalServer variant and recorded architecture, including no recorded architecture, in the deployment screen's `pages/deployments/archCompatibility.ts`, which is where a LocalServer or model component is matched to a device
     - **Validates: Requirements 7.2, 7.3, 7.4**
   - [ ] 8.3 Add `arm64_nvidia` to the infrastructure and frontend lists
     - `lib/context-helpers.ts`, `lib/node-designer-stack.ts`; `pages/DeviceDetail.tsx`, `pages/workflows/types.ts`, `pages/workflows/WorkflowToolbar.tsx`, `pages/node-designer/types.ts`, `pages/node-designer/PluginDetail.tsx`; labels as in design section 12
@@ -159,7 +163,8 @@ Feature floors are entered after the validation, in a separate change (task 17).
 
 - [ ] 10. Floors and vLLM
   - [ ] 10.1 Add the workflow floor and leave the feature floors empty
-    - `compute-stack.ts`: `arm64_nvidia: '1.0.0'` in `WORKFLOW_MIN_LOCAL_SERVER_VERSIONS`; list `arm64_nvidia` as unverified in the stream camera, RF-DETR-Seg and Layout Check coverage tests
+    - `compute-stack.ts`: `arm64_nvidia: '1.0.0'` in `WORKFLOW_MIN_LOCAL_SERVER_VERSIONS`; `arm64_nvidia` in `MIN_VERSIONS_FLOOR_ARCHES` of `lib/context-helpers.ts`; list `arm64_nvidia` as unverified in the stream camera and RF-DETR-Seg coverage tests
+    - The Layout Check floor has no literal and no list of unverified architectures: it is per-deployment configuration, empty by default, and an empty map refuses every architecture
     - _Requirements: 9.1, 9.2_
   - [ ] 10.2 Make the deployment gate read the `arm64_nvidia` key
     - Read the gate in `deployments.py` (`LOCAL_SERVER_ARCH_IDS`, `local_server_component_arch`) and the note at `WORKFLOW_MIN_LOCAL_SERVER_VERSIONS` first; `arm64_nvidia` is classified from the component name `arm64Nvidia` and is not folded into another architecture
@@ -180,7 +185,9 @@ Feature floors are entered after the validation, in a separate change (task 17).
     - _Requirements: 10.2, 10.3, 10.4_
 
 - [ ] 12. Sharing, telemetry and labels
-  - `shared_components.py` (`arm64Nvidia`, platform `linux/arm64`), `telemetry/health.py`, `workflow_debug/views.py`, `workflow_debug/__init__.py`, `components/telemetry/HealthPanel.tsx`, `components/debug/DebugSessionsTable.tsx`, `pages/debug/DebugSessions.tsx`, and their tests
+  - `shared_components.py`: the `arm64Nvidia` entry (platform `linux/arm64`) and the platform key a shared component is recorded under
+  - `telemetry/health.py`, `workflow_debug/views.py` and `workflow_debug/__init__.py` are not changed: their one notice is about the `amd64Nvidia` recipe, and a test pins that it is not shown for `arm64_nvidia`
+  - `components/telemetry/HealthPanel.tsx`, `components/debug/DebugSessionsTable.tsx`, `pages/debug/DebugSessions.tsx`, and their tests
   - _Requirements: 11.1, 11.2, 11.3_
 
 - [ ] 13. Vocabulary coverage test
