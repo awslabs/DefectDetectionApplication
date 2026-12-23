@@ -9,7 +9,7 @@
     "edge-cv-portal/backend/functions/jwt_authorizer.py": "639604b447ed20008c06a067eb0c7f80066f201ecd98953190605a014c2780ce",
     "edge-cv-portal/backend/functions/model_converter.py": "fd1161785f8497c6dc19c70e6db1d82705e3b2ed14ca950ed8699962cd27b008",
     "edge-cv-portal/backend/functions/packaging.py": "22d7cb68955a90877ccb5ab9062292e8b066df14d220c1f127a6e38c80ee1d5b",
-    "src/backend/app.py": "84e8c3cf4872decc0a5bdc19698191c23d4958914e61ae45e8783adc4f9a434f",
+    "src/backend/app.py": "85e4a330869c13f070eaf4248d7303523200d36aefb8ebd67261c5f53dd0f741",
     "src/backend/snapshot/Snapshotter.py": "a99ffc761450606da95ccea51ddd2e78dbe300997673a556b419ca3fdd8ffd2b",
     "src/backend/utils/camera_manager.py": "4cd46b924926788f86fbcd65ecc2341f25e2984509f668390a3b50557d3a3781",
     "src/backend/utils/digital_input_process_manager.py": "cb1cc70587fc77cc354a90e07875359c99776132cc30b28f2aaea7cb1ddd3996",

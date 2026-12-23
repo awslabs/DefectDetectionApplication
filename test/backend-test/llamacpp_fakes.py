@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Fakes for the llama.cpp runtime tests (llamacpp-engine-support): a child
-process and an engine HTTP server. No test starts a real engine, touches a
-GPU or needs the engine binary.
+process, an engine HTTP server and a source of weight files. No test starts
+a real engine, touches a GPU, needs the engine binary or makes a request
+outside its process.
 
 Standard library only, and Python 3.10 syntax, because the host suites and
 the container suites import this one module.
@@ -22,7 +23,8 @@ the container suites import this one module.
 the ``popen`` of an engine process. Each call records its arguments and
 returns a :class:`FakeChild`, which behaves as its :class:`ChildScript`
 says: it prints lines, exits at once or stays alive, obeys or ignores
-``SIGTERM``, and by default serves a :class:`FakeEngine` on the ``--port``
+``SIGTERM``, exits at ``SIGKILL`` or stays alive after it until the test
+lets it exit, and by default serves a :class:`FakeEngine` on the ``--port``
 of its command line, with the key of its ``--api-key-file``. A test ends a
 child with ``child.exit(code)``, as a crash would::
 
@@ -53,6 +55,30 @@ waits before it answers, until the test releases it or the client closes
 the connection. A ``Hold`` can also stand between two lines of a
 ``Stream``, which keeps the stream open.
 
+:func:`weights_source` makes an in-process source for the weights step of
+a load, which answers every request with 404 and records it. A manager of
+a test gets ``bound_ensure_files(source)`` as its weights step: the real
+step, which asks that source and never ``huggingface.co``::
+
+    source = weights_source()
+    manager = LlamaCppRuntimeManager(
+        ..., ensure_files=bound_ensure_files(source), repair=no_repair)
+    ...
+    assert source.requests == []       # every file was in the store
+
+:func:`no_repair` stands in for the repair of the runtime's directory,
+which a manager that is given none runs on the device's own directory. It
+changes nothing. Every manager of a test gets it, or a repair of the test
+that stays inside the test's temporary directory.
+
+No test runs as root, so none can give a file to the engine's user. An
+engine process of a test therefore gets a ``fchown`` of the test in place
+of ``os.fchown``, and the state directory it writes its key file into is
+made by the test, as the repair makes it on a device. The tests of the
+repair itself keep the owners and modes of their temporary tree in a
+:class:`TreeOwners`, whose calls the repair gets in place of those of
+``os``.
+
 :class:`RuntimeHarness` puts the real runtime manager on these fakes, over
 temporary directories, with a scripted GPU listing and component
 configuration. It imports the runtime when it is created, not when this
@@ -63,10 +89,15 @@ module is imported::
     assert runtime.load("model-a").state.value == "READY"
     runtime.engine("model-a").chat = [Json(completion("4"))]
     text = asyncio.run(runtime.manager.generate("model-a", "2+2?"))
+    assert runtime.weights_source.requests == []
     runtime.close()                           # at the end of the test
 """
+import contextlib
+import functools
+import hashlib
 import http.server
 import json
+import logging
 import os
 import random
 import select
@@ -513,6 +544,10 @@ class ChildScript:
       as it has printed its output, and serves no engine.
     * ``ignore_sigterm``: it stays alive after ``SIGTERM``; only ``kill()``
       ends it.
+    * ``survive_sigkill``: it stays alive after ``SIGKILL`` as well, as a
+      process does that the kernel cannot end at that moment. It exits
+      later, when the test calls ``exit(code)``. Together with
+      ``ignore_sigterm`` no signal ends it.
     * ``exit_delay``: seconds between ``SIGTERM`` and its exit.
     * ``engine``: whether it serves a :class:`FakeEngine` on its
       ``--port``, with ``health`` and ``props`` as that engine's script.
@@ -521,10 +556,11 @@ class ChildScript:
 
     def __init__(self, output=(), exit_code=None, ignore_sigterm=False,
                  exit_delay=0.0, engine=True, health=200, props=None,
-                 raises=None):
+                 raises=None, survive_sigkill=False):
         self.output = list(output)
         self.exit_code = exit_code
         self.ignore_sigterm = ignore_sigterm
+        self.survive_sigkill = survive_sigkill
         self.exit_delay = exit_delay
         self.engine = engine
         self.health = health
@@ -606,7 +642,8 @@ class FakeChild:
                 return
             self.signals.append((signum, time.monotonic()))
         if signum == signal.SIGKILL:
-            self.exit(-signum)
+            if not self.script.survive_sigkill:
+                self.exit(-signum)
         elif signum == signal.SIGTERM and not self.script.ignore_sigterm:
             if self.script.exit_delay:
                 timer = threading.Timer(
@@ -748,6 +785,22 @@ def wait_until(condition, timeout=5.0, interval=0.001):
     return bool(condition())
 
 
+@contextlib.contextmanager
+def root_logger_kept():
+    """Leave the root logger as it was before the block. For the import
+    of a module that a model component runs on the host, such as
+    ``dda_triton.model_autostart_utils``: it calls ``logging.basicConfig``
+    when it is imported, which would give every later test of the process
+    a root logger at ``DEBUG`` with a handler of its own."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    try:
+        yield
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(level)
+
+
 def root_owned_directory(path):
     """Stands in for ``os.lstat`` on the engine's directory and its
     parents: each is a directory that only root can write, so a test needs
@@ -755,16 +808,24 @@ def root_owned_directory(path):
     return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
 
 
+def weights_sha256(size):
+    """The SHA-256 of the ``size`` bytes that :func:`write_weights` writes
+    for a file of that size."""
+    return hashlib.sha256(b"\0" * size).hexdigest()
+
+
 def repository_document(model_name="model-a", projector=True, **settings):
     """A valid ``model.json`` document: one model file of 11 bytes, with
     ``projector`` a projector file of 7 bytes, and the engine settings
-    with ``settings`` over them."""
+    with ``settings`` over them. Each file is registered with the SHA-256
+    of the bytes :func:`write_weights` writes for it, so that the weights
+    step of a load verifies a staged model's files."""
     files = [{"role": "model", "path": model_name + ".gguf", "size": 11,
-              "sha256": "0" * 64}]
+              "sha256": weights_sha256(11)}]
     if projector:
         files.append({"role": "mmproj",
                       "path": "mmproj-" + model_name + ".gguf", "size": 7,
-                      "sha256": "1" * 64})
+                      "sha256": weights_sha256(7)})
     configuration = {
         "ctx_size": 4096, "image_min_tokens": 1024, "image_max_tokens": None,
         "cache_ram_mib": 0, "target_gpu_memory_mib": None}
@@ -819,6 +880,142 @@ def stage_repository(model_dir, weights_dir, model_name="model-a",
     return document
 
 
+def weights_source():
+    """A new in-process source for the weights step of a load
+    (``llamacpp_runtime.weights.ensure_files``). It answers every request
+    with 404, and records the URL and the headers of each in its
+    ``requests``, in order. So a model that is staged with its files loads
+    without a request, and one that is staged without them fails at once,
+    on any host."""
+    def source(url, headers):
+        source.requests.append((url, dict(headers)))
+        return 404, {}, iter(())
+
+    source.requests = []
+    return source
+
+
+def _no_wait(seconds, cancel):
+    """The pause between two attempts of a download, in a test: none."""
+
+
+def _one_tebibyte_free(path):
+    return 2 ** 40
+
+
+def bound_ensure_files(source):
+    """The weights step for the manager of a test: the real
+    ``llamacpp_runtime.weights.ensure_files``, bound to the in-process
+    ``source(url, headers)``, to a wait that returns at once and to a
+    free-space reader that reports 1 TiB. The clock is the real one. With
+    it a load makes no request outside the test's process."""
+    from llamacpp_runtime import weights
+
+    return functools.partial(
+        weights.ensure_files, source=source, wait=_no_wait,
+        free_space=_one_tebibyte_free)
+
+
+def no_repair(spec, engine_user, model_files_only=False):
+    """The repair of the runtime's directory for the manager of a test:
+    it looks at nothing, changes nothing and returns no change. The
+    repair of a device works on that device's own directory, which no
+    test may touch."""
+    return []
+
+
+class TreeOwners:
+    """The owners and modes of the entries of a temporary tree, for a
+    test of the repair of the runtime's directory
+    (``llamacpp_runtime.ownership``).
+
+    No test runs as root. It cannot give an entry to another user, and a
+    directory that it made unreadable would stop its own repair. So what
+    an entry has is kept here, by the entry's inode, and the repair gets
+    the calls of this object in place of those of ``os`` that read or set
+    an owner, a group or a mode::
+
+        owners = TreeOwners()
+        owners.give(path, 1001, 1001, 0o770)   # what a reading will find
+        repair_runtime_directory(..., **owners.calls)
+        assert owners.of(path) == (0, 0, 0o755)
+
+    ``lstat``, ``stat`` and ``fstat`` answer with the entry's real kind,
+    link count and inode, and with the owner, the group and the
+    permission bits that are kept here for an entry that was given some.
+    ``fchown`` and ``fchmod`` change what is kept and nothing on the file
+    system. Each adds ``(call, inode, arguments)`` to ``recorded``.
+    ``mkdir`` makes the directory and forgets what was kept for an entry
+    that had its inode before.
+    """
+
+    def __init__(self):
+        self._kept = {}
+        self.recorded = []
+
+    @staticmethod
+    def _key(status):
+        return status.st_dev, status.st_ino
+
+    def _status(self, status):
+        owner, group, mode = self._kept.get(self._key(status), (
+            status.st_uid, status.st_gid, stat.S_IMODE(status.st_mode)))
+        return types.SimpleNamespace(
+            st_mode=stat.S_IFMT(status.st_mode) | mode, st_uid=owner,
+            st_gid=group, st_nlink=status.st_nlink, st_ino=status.st_ino,
+            st_dev=status.st_dev)
+
+    def give(self, path, owner, group, mode):
+        """Let a reading of the entry at ``path``, a symbolic link
+        itself and not its target, find this owner, group and mode."""
+        self._kept[self._key(os.lstat(path))] = (owner, group, mode)
+
+    def of(self, path):
+        """``(owner, group, mode)`` of the entry at ``path``, as a
+        reading that follows no link finds them."""
+        status = self._status(os.lstat(path))
+        return status.st_uid, status.st_gid, stat.S_IMODE(status.st_mode)
+
+    @property
+    def calls(self):
+        """The keyword arguments for ``repair_runtime_directory``."""
+        return dict(lstat=self.lstat, stat=self.stat, fstat=self.fstat,
+                    fchown=self.fchown, fchmod=self.fchmod, mkdir=self.mkdir)
+
+    # --------------------------------------------- the calls of the repair
+
+    def lstat(self, path):
+        return self._status(os.lstat(path))
+
+    def stat(self, path, **options):
+        return self._status(os.stat(path, **options))
+
+    def fstat(self, descriptor):
+        return self._status(os.fstat(descriptor))
+
+    def fchown(self, descriptor, owner, group):
+        status = os.fstat(descriptor)
+        _, _, mode = self.of_status(status)
+        self._kept[self._key(status)] = (owner, group, mode)
+        self.recorded.append(("fchown", status.st_ino, (owner, group)))
+
+    def fchmod(self, descriptor, mode):
+        status = os.fstat(descriptor)
+        owner, group, _ = self.of_status(status)
+        self._kept[self._key(status)] = (owner, group, mode)
+        self.recorded.append(("fchmod", status.st_ino, (mode,)))
+
+    def mkdir(self, path, mode=0o777, **options):
+        os.mkdir(path, mode, **options)
+        self._kept.pop(self._key(os.stat(
+            path, follow_symlinks=False, **options)), None)
+
+    def of_status(self, status):
+        """``(owner, group, mode)`` for a status that ``os`` returned."""
+        kept = self._status(status)
+        return kept.st_uid, kept.st_gid, stat.S_IMODE(kept.st_mode)
+
+
 class RuntimeHarness:
     """The runtime manager on the fakes (module docstring).
 
@@ -833,15 +1030,30 @@ class RuntimeHarness:
       function is called for the list.
     * ``config``: what the read of the component configuration returns;
       an exception is raised instead.
+    * ``weights_source``: the source that the weights step of every load
+      asks for a file that is not in the weights store, a
+      :func:`weights_source` unless a test sets another
+      ``source(url, headers)``.
     * ``engine_options``: keyword options of every engine process the
       manager creates (``health_probe``, ``start_timeout_s``, ``clock``,
-      ``environ`` and the others of ``EngineProcess``).
+      ``environ`` and the others of ``EngineProcess``). They hold no
+      ``engine_user``, so the engines run with the device's ids, and a
+      ``fchown`` that records its call in ``fchown_calls``.
     * ``engine_class``: the class of those engine processes,
       ``EngineProcess`` unless a test replaces it.
 
     ``processes`` holds every engine process the manager created.
+    ``fchown_calls`` holds ``(inode, uid, gid)`` for every owner an engine
+    process set: the file behind the descriptor it was called with, and
+    the ids. ``state_dir`` and ``cuda_cache_dir`` are the engines' state
+    directory and CUDA cache directory, which the harness makes, because
+    an engine start makes no directory.
+
     Keyword arguments beyond ``popen`` and ``reasoning_setting`` go to the
-    manager.
+    manager. Its weights step is ``bound_ensure_files`` on
+    ``weights_source``, unless a test passes its own ``ensure_files``, and
+    its repair is :func:`no_repair`, unless a test passes its own
+    ``repair``.
     """
 
     def __init__(self, root, popen=None, reasoning_setting=None,
@@ -853,23 +1065,36 @@ class RuntimeHarness:
         root = str(root)
         self.model_dir = os.path.join(root, "model_repo")
         self.weights_dir = os.path.join(root, "weights")
+        self.state_dir = os.path.join(root, "run")
+        self.cuda_cache_dir = os.path.join(root, "cuda_cache")
         os.makedirs(self.model_dir)
         os.makedirs(self.weights_dir)
+        os.makedirs(self.state_dir, mode=0o700)
+        os.makedirs(self.cuda_cache_dir, mode=0o700)
         self.popen = popen if popen is not None else FakePopen()
         self.gpus = [Gpu(index=0, uuid=GPU_UUID, name="Tesla PG500-216",
                          memory_total_mib=32768, memory_used_mib=10,
                          memory_free_mib=32484)]
         self.config = dict(DEFAULT_CONFIGURATION)
+        self.fchown_calls = []
         self.engine_options = dict(
             lstat=root_owned_directory, environ={"PATH": "/usr/bin"},
-            server_bin=SERVER_BIN, state_dir=os.path.join(root, "run"),
-            cuda_cache_dir=os.path.join(root, "cuda_cache"),
+            server_bin=SERVER_BIN, state_dir=self.state_dir,
+            cuda_cache_dir=self.cuda_cache_dir, fchown=self._fchown,
             port_range=free_port_range(4), poll_interval_s=0.005,
             stop_grace_s=2.0)
         self.engine_class = EngineProcess
         self.processes = []
         self._popens = [self.popen]
+        self.weights_source = weights_source()
         manager_options.setdefault("stop_grace_s", 2.0)
+        # The real weights step, on the source this harness has at the
+        # time of a request.
+        manager_options.setdefault("ensure_files", bound_ensure_files(
+            lambda url, headers: self.weights_source(url, headers)))
+        # No load of a test works on the runtime's directory of the host
+        # that runs it.
+        manager_options.setdefault("repair", no_repair)
         self.manager = LlamaCppRuntimeManager(
             model_dir=self.model_dir, weights_dir=self.weights_dir,
             reasoning_setting=reasoning_setting, list_gpus=self._list_gpus,
@@ -889,6 +1114,11 @@ class RuntimeHarness:
         if isinstance(self.config, Exception):
             raise self.config
         return self.config
+
+    def _fchown(self, descriptor, uid, gid):
+        """Stands in for ``os.fchown`` in the engine processes: it sets
+        no owner, and records whose file it was called for."""
+        self.fchown_calls.append((os.fstat(descriptor).st_ino, uid, gid))
 
     def _engine(self, spec, weights_dir, gpu_uuid, on_exit):
         options = dict(self.engine_options)
