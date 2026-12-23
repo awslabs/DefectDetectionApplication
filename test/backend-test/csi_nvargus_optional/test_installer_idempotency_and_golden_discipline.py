@@ -53,7 +53,7 @@ Three sections:
    asserted textually: both branches present, exact marker path,
    ``run_cmd``/``add_warning`` tolerant style, ``list-unit-files`` guard,
    and the block strictly APPENDED (its first line comes after the unfixed
-   file's last line, 1581 — the placement that keeps the unpinned-py36
+   file's last line, 1679 — the placement that keeps the unpinned-py36
    golden's recorded line numbers valid).
 
 Honesty guard: no gst/Argus/CUDA/real-systemd execution — stub-binary
@@ -85,9 +85,11 @@ PRESERVATION_SUITE_DIR = os.path.join("test", "backend-test", "security",
                                       "preservation")
 
 #: The unfixed setup_station.sh line count (task 2's recorded baseline,
-#: re-baselined when JetPack 4 support was removed mid-file) — the CSI
-#: opt-in block must start strictly AFTER this line.
-UNFIXED_SETUP_STATION_LINES = 1581
+#: re-baselined when JetPack 4 support was removed mid-file, and again when
+#: the arm64-nvidia-support spec inserted the host prerequisite block before
+#: the Greengrass installer: 98 lines, all below lines 663 and 687) — the
+#: CSI opt-in block must start strictly AFTER this line.
+UNFIXED_SETUP_STATION_LINES = 1679
 
 #: The one line of setup_station.sh allowed to differ from its golden, and
 #: only in its version token — the same allowance the security gate's
@@ -458,7 +460,7 @@ def _csi_block():
 
 def test_setup_station_block_is_strictly_appended():
     """The block's first line comes AFTER the unfixed file's last line
-    (1581) and every CSI artifact lives inside the block — nothing was
+    (1679) and every CSI artifact lives inside the block — nothing was
     inserted mid-file (which would shift the unpinned-py36 golden's
     recorded line numbers).
 

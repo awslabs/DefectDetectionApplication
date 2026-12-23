@@ -25,7 +25,7 @@ tests PASS on the unfixed tree and must KEEP passing on the fixed tree
 - **Recipes byte-identical (3.5)**: sha256 of all five arm64 recipes + both
   amd64 recipes pinned in ``goldens/recipe_sha256.json``. Design Decision 1's
   keystone — the fix gates the installer SCRIPT, never the recipes.
-- **setup_station prefix property (3.4, 3.6)**: every one of the 1581 unfixed
+- **setup_station prefix property (3.4, 3.6)**: every one of the 1679 unfixed
   lines of ``station_install/setup_station.sh`` (pinned byte-for-byte in
   ``goldens/setup_station_unfixed_prefix.txt``) is byte-identical AND in the
   same position in the fixed file — the task 3.1 CSI opt-in block is strictly
@@ -152,8 +152,10 @@ def test_recipe_byte_identical_to_unfixed_golden(recipe_name):
 
 # ---------------------------------------------------------------------------
 # setup_station prefix property (3.4, 3.6): the unfixed file is pinned
-# byte-for-byte as goldens/setup_station_unfixed_prefix.txt (1581 lines;
-# re-baselined when JetPack 4 support was removed mid-file).
+# byte-for-byte as goldens/setup_station_unfixed_prefix.txt (1679 lines;
+# re-baselined when JetPack 4 support was removed mid-file, and again when
+# the arm64-nvidia-support spec inserted the host prerequisite block before
+# the Greengrass installer: 98 lines, all below lines 663 and 687).
 # Every unfixed line must remain byte-identical and IN THE SAME POSITION in
 # the (future) fixed file — the CSI opt-in block is strictly appended.
 # ---------------------------------------------------------------------------
@@ -164,7 +166,7 @@ def _prefix_golden_lines():
 
 def test_setup_station_unfixed_lines_form_a_byte_identical_prefix():
     """Requirement 3.4: every existing provisioning step unchanged — each of
-    the 1581 unfixed lines is byte-identical at the same line number in the
+    the 1679 unfixed lines is byte-identical at the same line number in the
     current file; anything the fix adds comes strictly AFTER them. Only the
     F1 requests-pin line may differ, and only in its version token (the
     security gate's own allowance).
@@ -172,8 +174,8 @@ def test_setup_station_unfixed_lines_form_a_byte_identical_prefix():
     Validates: Requirements 3.4, 3.6
     """
     golden_lines = _prefix_golden_lines()
-    assert len(golden_lines) == 1581, (
-        "the unfixed-tree golden should have exactly 1581 lines (the "
+    assert len(golden_lines) == 1679, (
+        "the unfixed-tree golden should have exactly 1679 lines (the "
         "recorded unfixed line count), got {}".format(len(golden_lines)))
     current_lines = _read(SETUP_STATION).splitlines()
     assert len(current_lines) >= len(golden_lines), (
