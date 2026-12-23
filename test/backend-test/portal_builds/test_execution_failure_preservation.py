@@ -249,7 +249,8 @@ import build_dispatcher  # noqa: E402
 #: Target -> (component identity, recipe, required architecture)
 #: (Req 3.7): JP5/JP6/JP7 are arm64, AMD64/AMD64_NVIDIA are x86_64, and
 #: the component identities are exactly these (JP7 added by the
-#: jetpack7-support spec's target-matrix extension).
+#: jetpack7-support spec's target-matrix extension, ARM64_NVIDIA by the
+#: arm64-nvidia-support spec).
 TARGET_ORACLE = {
     "JP5": ("aws.edgeml.dda.LocalServer.arm64JP5",
             "recipe-arm64-jp5.yaml", "arm64"),
@@ -257,6 +258,8 @@ TARGET_ORACLE = {
             "recipe-arm64-jp6.yaml", "arm64"),
     "JP7": ("aws.edgeml.dda.LocalServer.arm64JP7",
             "recipe-arm64-jp7.yaml", "arm64"),
+    "ARM64_NVIDIA": ("aws.edgeml.dda.LocalServer.arm64Nvidia",
+                     "recipe-arm64-nvidia.yaml", "arm64"),
     "AMD64": ("aws.edgeml.dda.LocalServer.amd64",
               "recipe-amd64.yaml", "x86_64"),
     "AMD64_NVIDIA": ("aws.edgeml.dda.LocalServer.amd64Nvidia",

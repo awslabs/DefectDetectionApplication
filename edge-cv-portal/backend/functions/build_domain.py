@@ -31,8 +31,9 @@ ARCH_ARM64 = 'arm64'
 ARCH_X86_64 = 'x86_64'
 
 # Ubuntu OS releases required by Build_Targets on the build host
-# (jp7-ephemeral-runner-provisioning Req 2.1, 2.2). JP7 builds require an
-# Ubuntu 24.04 (noble) arm64 host; every other target builds on 22.04.
+# (jp7-ephemeral-runner-provisioning Req 2.1, 2.2). JP7 and ARM64_NVIDIA
+# builds require an Ubuntu 24.04 (noble) arm64 host (both build from the
+# JetPack 7 image inputs); every other target builds on 22.04.
 OS_RELEASE_JAMMY = '22.04'
 OS_RELEASE_NOBLE = '24.04'
 
@@ -40,6 +41,9 @@ OS_RELEASE_NOBLE = '24.04'
 TARGET_JP5 = 'JP5'
 TARGET_JP6 = 'JP6'
 TARGET_JP7 = 'JP7'
+# arm64 hosts with an NVIDIA GPU on stock Ubuntu 24.04, without Jetson Linux
+# (arm64-nvidia-support Requirement 4.5)
+TARGET_ARM64_NVIDIA = 'ARM64_NVIDIA'
 TARGET_AMD64 = 'AMD64'
 TARGET_AMD64_NVIDIA = 'AMD64_NVIDIA'
 
@@ -61,6 +65,12 @@ BUILD_TARGETS: Dict[str, Dict[str, str]] = {
     TARGET_JP7: {
         'component_name': 'aws.edgeml.dda.LocalServer.arm64JP7',
         'recipe': 'recipe-arm64-jp7.yaml',
+        'required_arch': ARCH_ARM64,
+        'required_os_release': OS_RELEASE_NOBLE,
+    },
+    TARGET_ARM64_NVIDIA: {
+        'component_name': 'aws.edgeml.dda.LocalServer.arm64Nvidia',
+        'recipe': 'recipe-arm64-nvidia.yaml',
         'required_arch': ARCH_ARM64,
         'required_os_release': OS_RELEASE_NOBLE,
     },
@@ -105,7 +115,8 @@ def required_arch_for_target(target: str) -> str:
 
 def required_os_release_for_target(target: str) -> str:
     """Ubuntu OS release required by a Build_Target's build host
-    ('24.04' for JP7, '22.04' for every other supported target).
+    ('24.04' for JP7 and ARM64_NVIDIA, '22.04' for every other supported
+    target).
 
     Delegates to target_definition so unsupported targets keep raising
     ValueError (jp7-ephemeral-runner-provisioning Req 2.1, 2.2, 2.7)."""
@@ -337,7 +348,8 @@ RULE_SERVER_NOT_RUNNING = 'server_not_running'          # Req 2.4
 RULE_SERVER_ARCH_MISMATCH = 'server_arch_mismatch'      # Req 2.8
 # JP7 dedicated capability gate (jp7-ephemeral-runner-provisioning Req 2.7):
 # the selected server's recorded Ubuntu release must match the required
-# build-host release of every noble-requiring selected target.
+# build-host release of every noble-requiring selected target (JP7 and
+# ARM64_NVIDIA).
 RULE_SERVER_OS_RELEASE_MISMATCH = 'server_os_release_mismatch'
 # Per-submission source selection (build-source-selection Req 1.4, 2.7).
 # Re-exported from build_source — the one definition of the accepted
@@ -413,10 +425,10 @@ def validate_build_request(
         every selected target; the error names the server architecture, the
         mismatched Build_Target, and the architecture it requires (Req 2.8)
       - the server's recorded Ubuntu release satisfies every selected
-        target that requires a 24.04 build host (JP7); the error names the
-        missing Ubuntu 24.04 arm64 capability and the server's actual
-        release. A record with no ``ubuntu_version`` field predates the
-        field's introduction and is treated as the 22.04 host it is
+        target that requires a 24.04 build host (JP7, ARM64_NVIDIA); the
+        error names the missing Ubuntu 24.04 arm64 capability and the
+        server's actual release. A record with no ``ubuntu_version`` field
+        predates its introduction and is treated as the 22.04 host it is
         (jp7-ephemeral-runner-provisioning Req 2.7)
       - a supplied ``repository`` is a well-formed HTTPS GitHub remote
         (RULE_REPOSITORY_INVALID, build-source-selection Req 1.4)
@@ -515,9 +527,9 @@ def validate_build_request(
                         })
                 # JP7 dedicated capability gate (jp7-ephemeral-runner-
                 # provisioning Req 2.7): every selected target that requires
-                # a 24.04 build host needs the server's RECORDED Ubuntu
-                # release to be exactly 24.04. A record with no
-                # ubuntu_version field predates the field's introduction
+                # a 24.04 build host (JP7, ARM64_NVIDIA) needs the server's
+                # RECORDED Ubuntu release to be exactly 24.04. A record with
+                # no ubuntu_version field predates the field's introduction
                 # (ec1dc38) and is therefore the 22.04 host it was launched
                 # as. Targets requiring 22.04 impose NO release constraint,
                 # and this gate composes with (never masks) the not-found,
