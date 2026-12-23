@@ -82,12 +82,15 @@ ARM64_RECIPES = (
     "recipe-arm64-jp7.yaml",
 )
 
-#: The non-Jetson recipes never touch the CSI installer: amd64, and the
-#: generic arm64 CPU recipe (recipe-arm64.yaml; its JetPack 4 use is retired).
+#: The non-Jetson recipes never touch the CSI installer: amd64, the
+#: generic arm64 CPU recipe (recipe-arm64.yaml; its JetPack 4 use is retired)
+#: and the arm64 NVIDIA recipe (recipe-arm64-nvidia.yaml: arm64 hosts with an
+#: NVIDIA GPU and no Jetson Linux, arm64-nvidia-support).
 AMD64_RECIPES = (
     "recipe-amd64.yaml",
     "recipe-amd64-nvidia.yaml",
     "recipe-arm64.yaml",
+    "recipe-arm64-nvidia.yaml",
 )
 
 #: Opt-in marker written by provisioning (design Decision 1).

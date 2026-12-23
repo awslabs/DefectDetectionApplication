@@ -70,10 +70,10 @@ def _covers_topic(resources, topic):
     return False
 
 
-def test_there_are_seven_recipes_at_the_repository_root():
+def test_there_are_eight_recipes_at_the_repository_root():
     assert [p.name for p in RECIPES] == [
         "recipe-amd64-nvidia.yaml", "recipe-amd64.yaml", "recipe-arm64-jp5.yaml", "recipe-arm64-jp6.yaml",
-        "recipe-arm64-jp7.yaml", "recipe-arm64.yaml", "recipe.yaml",
+        "recipe-arm64-jp7.yaml", "recipe-arm64-nvidia.yaml", "recipe-arm64.yaml", "recipe.yaml",
     ]
 
 
@@ -106,8 +106,8 @@ def test_every_recipe_carries_mqttproxy_2_publish_on_the_wildcard(recipe):
         assert _covers_topic(policy["resources"], prefix + "uc/wf/summary"), (recipe.name, prefix)
 
 
-def test_the_seven_publishing_variants_are_the_documented_ones():
+def test_the_eight_publishing_variants_are_the_documented_ones():
     publishing = sorted(p.name for p in RECIPES if "2" in _mqttproxy_policies(p))
     assert publishing == ["recipe-amd64-nvidia.yaml", "recipe-amd64.yaml", "recipe-arm64-jp5.yaml",
-                          "recipe-arm64-jp6.yaml", "recipe-arm64-jp7.yaml", "recipe-arm64.yaml",
-                          "recipe.yaml"]
+                          "recipe-arm64-jp6.yaml", "recipe-arm64-jp7.yaml", "recipe-arm64-nvidia.yaml",
+                          "recipe-arm64.yaml", "recipe.yaml"]

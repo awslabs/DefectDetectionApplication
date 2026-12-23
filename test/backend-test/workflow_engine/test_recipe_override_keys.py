@@ -13,7 +13,7 @@
 """The configuration-only workflow switches every LocalServer recipe
 declares (bedrock-inspection-chain design 7): ``WorkflowNodeOverrides``
 and ``WorkflowDisabled`` as empty maps under
-``ComponentConfiguration.DefaultConfiguration`` of all seven recipes at the
+``ComponentConfiguration.DefaultConfiguration`` of all eight recipes at the
 repository root, and never referenced from ``Lifecycle``/``SetEnv`` — a
 ``{configuration:/Workflow...}`` interpolation there would turn every booth
 switch into a component restart that loses an in-flight run.
@@ -36,10 +36,11 @@ def _load(recipe_path):
         return yaml.safe_load(handle)
 
 
-def test_the_seven_recipes_are_present():
+def test_the_eight_recipes_are_present():
     assert [p.name for p in RECIPES] == [
         "recipe-amd64-nvidia.yaml", "recipe-amd64.yaml", "recipe-arm64-jp5.yaml",
-        "recipe-arm64-jp6.yaml", "recipe-arm64-jp7.yaml", "recipe-arm64.yaml", "recipe.yaml",
+        "recipe-arm64-jp6.yaml", "recipe-arm64-jp7.yaml", "recipe-arm64-nvidia.yaml",
+        "recipe-arm64.yaml", "recipe.yaml",
     ]
 
 
@@ -70,5 +71,5 @@ def test_lifecycle_never_interpolates_the_switches(recipe):
 
 def test_recipe_yaml_is_the_jp6_recipe():
     """The gdk working copy stays byte-identical to the JP6 recipe (the
-    triton_cleanup_wedge suite pins it too): seven files change together."""
+    triton_cleanup_wedge suite pins it too): eight files change together."""
     assert (REPO_ROOT / "recipe.yaml").read_bytes() == (REPO_ROOT / "recipe-arm64-jp6.yaml").read_bytes()
