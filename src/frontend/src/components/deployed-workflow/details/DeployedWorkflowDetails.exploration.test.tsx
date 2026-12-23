@@ -44,6 +44,18 @@ const REGISTRATION_ID = "reg-1";
 const WORKFLOW_UUID = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 const WORKFLOW_NAME = "Cookie Inspector";
 
+/**
+ * The text that `toHaveTextContent` can find for a generated name. The
+ * matcher collapses white space in the element's text (every run of white
+ * space becomes one space, and the ends are trimmed) but takes the expected
+ * string as it is, so a name with a space at an end or two spaces in a row
+ * can be missing from the collapsed text although the page renders it. The
+ * two properties therefore look for the name collapsed the same way.
+ */
+function collapseWhiteSpace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 function details(
   overrides: Partial<WorkflowRegistrationDetails> = {},
 ): WorkflowRegistrationDetails {
@@ -143,7 +155,7 @@ describe("DeployedWorkflowDetails — name as primary identity (Bug 2)", () => {
 
           const heading = screen.getByRole("heading", { level: 1 });
           // The primary identity is the name, not the opaque UUID.
-          expect(heading).toHaveTextContent(name);
+          expect(heading).toHaveTextContent(collapseWhiteSpace(name));
         },
       ),
       { numRuns: 12 },
@@ -190,7 +202,7 @@ describe("DeployedWorkflowDetails — registration details Name field (Bug 3)", 
           await screen.findByRole("button", { name: "Run workflow" });
 
           const nameLabel = screen.getByText("Name");
-          expect(nameLabel.parentElement).toHaveTextContent(name);
+          expect(nameLabel.parentElement).toHaveTextContent(collapseWhiteSpace(name));
           // The identifiers remain present.
           expect(screen.getByText("Registration ID")).toBeInTheDocument();
           expect(screen.getByText("Workflow")).toBeInTheDocument();

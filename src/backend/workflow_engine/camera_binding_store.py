@@ -33,18 +33,47 @@ outcomes are three-valued, and the distinction matters to the watcher:
   watcher marks documents *with* binding points invalid with reason
   ``bindings unavailable`` while legacy documents without binding
   points register as today (11.1). Failures are never cached, so the
-  next scan retries and recovery flips registrations back (10.4).
+  next scan retries and recovery flips registrations back (10.4). The
+  one exception: when a re-read fails, bindings that were read since
+  the last delta stay in use until a read succeeds again.
+
+An invalidation does not make the very next read authoritative. The delta
+notification arrives over IoT Core MQTT, while the read goes to the
+device's LOCAL copy of the shadow, which aws.greengrass.ShadowManager
+updates from the cloud on its own schedule. A read made before
+ShadowManager has applied the Portal's write returns the previous bindings;
+cached until the next delta, they made a deployment that bound a workflow
+to another camera (for example a static image instead of the live Aravis
+camera) run the workflow's compiled-in camera about half the time. So for
+:data:`DELTA_SETTLE_SECONDS` after an invalidation a read serves for at most
+:data:`SETTLING_CACHE_SECONDS`, one watcher scan, and every later scan
+reads the local shadow again until ShadowManager's copy has caught up.
+
+:meth:`CameraBindingStore.refresh` is the lighter request, for a hint that
+the bindings may have changed although no delta said so: one more read,
+and the cached bindings stay in use until it succeeds.
 """
 import logging
 import os
 import threading
-from typing import Any, Dict, Mapping, Optional
+import time
+from typing import Any, Callable, Dict, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
 #: The named shadow carrying Camera_Bindings (design: Camera_Binding
 #: delivery decision).
 BINDINGS_SHADOW_NAME = "dda-camera-bindings"
+
+#: How long after an invalidation (a bindings delta) the store keeps
+#: re-reading the local shadow instead of caching it: long enough for
+#: ShadowManager to apply the cloud write, a restart of ShadowManager by the
+#: same deployment included.
+DELTA_SETTLE_SECONDS = 120.0
+
+#: Within that window, how long one read serves: the lookups of one watcher
+#: scan share a read, and the next scan reads again.
+SETTLING_CACHE_SECONDS = 1.0
 
 
 def binding_key(workflow_id: str, version: str) -> str:
@@ -70,6 +99,9 @@ class CameraBindingStore:
 
     Thread-safe: the watcher thread reads while the MQTT delta handler
     invalidates.
+
+    ``clock`` is the monotonic clock of the settling window (injectable
+    for tests).
     """
 
     def __init__(
@@ -77,6 +109,7 @@ class CameraBindingStore:
         iot_shadow_accessor,
         thing_name: Optional[str] = None,
         shadow_name: str = BINDINGS_SHADOW_NAME,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._shadow = iot_shadow_accessor
         self.thing_name = (
@@ -85,9 +118,17 @@ class CameraBindingStore:
             else os.environ.get("AWS_IOT_THING_NAME", "")
         )
         self.shadow_name = shadow_name
+        self._clock = clock
         self._lock = threading.Lock()
         self._cached = False
         self._bindings: Dict[str, Any] = {}
+        # When the cached read was made, and until when reads stay short-
+        # lived after an invalidation (the settling window).
+        self._loaded_at = 0.0
+        self._settle_until: Optional[float] = None
+        # Set by refresh(): the next read goes to the shadow, and the
+        # cached bindings serve until it succeeds.
+        self._refresh_due = False
 
     def bindings_for(
         self, workflow_id: str, version: str
@@ -96,7 +137,8 @@ class CameraBindingStore:
 
         Returns ``{}`` when the shadow is readable but carries no
         bindings for this version, and ``None`` when the bindings shadow
-        is unreadable (the ``bindings unavailable`` case, 10.2/11.1).
+        is unreadable and no read since the last delta succeeded (the
+        ``bindings unavailable`` case, 10.2/11.1).
         """
         bindings = self._load()
         if bindings is None:
@@ -106,9 +148,26 @@ class CameraBindingStore:
 
     def invalidate(self) -> None:
         """Drop the cache; the next read refetches the shadow (delta
-        refresh, 10.4)."""
+        refresh, 10.4), and reads stay short-lived for
+        :data:`DELTA_SETTLE_SECONDS` while ShadowManager's local copy may
+        still lag the cloud write."""
         with self._lock:
             self._cached = False
+            self._refresh_due = False
+            self._settle_until = self._clock() + DELTA_SETTLE_SECONDS
+
+    def refresh(self) -> None:
+        """Read the shadow again on the next read, and keep the cached
+        bindings until that read succeeds.
+
+        For a hint that the bindings may have changed without a delta
+        saying so: the watcher calls this when a scan finds a new artifact
+        set, because the Portal writes a deployment's bindings just before
+        it creates the deployment. Unlike :meth:`invalidate` it opens no
+        settling window, so it costs one read and not one per scan, and a
+        failed read does not make the bindings unavailable."""
+        with self._lock:
+            self._refresh_due = True
 
     def on_delta(self, message: Optional[Mapping[str, Any]] = None) -> None:
         """Shadow delta notification: refresh on next read."""
@@ -116,16 +175,36 @@ class CameraBindingStore:
 
     # ------------------------------------------------------------------
 
+    def _cache_serves_locked(self) -> bool:
+        """True while the cached read may answer: always once settled,
+        for :data:`SETTLING_CACHE_SECONDS` inside the settling window, and
+        not while a :meth:`refresh` is due."""
+        if not self._cached or self._refresh_due:
+            return False
+        if self._settle_until is None:
+            return True
+        now = self._clock()
+        if now >= self._settle_until:
+            self._settle_until = None
+            return True
+        return now - self._loaded_at < SETTLING_CACHE_SECONDS
+
     def _load(self) -> Optional[Dict[str, Any]]:
         with self._lock:
-            if self._cached:
+            if self._cache_serves_locked():
                 return dict(self._bindings)
         fetched = self._fetch()
-        if fetched is None:
-            # Never cache a failure: the next scan retries (10.4).
-            return None
         with self._lock:
+            if fetched is None:
+                # Never cache a failure: the next scan retries (10.4).
+                # Bindings read since the last delta stay in use meanwhile:
+                # the re-reads of the settling window and of refresh() are
+                # extra reads, and one of them failing must not turn
+                # registrations that resolved into ``bindings unavailable``.
+                return dict(self._bindings) if self._cached else None
             self._cached = True
+            self._refresh_due = False
+            self._loaded_at = self._clock()
             self._bindings = fetched
             return dict(self._bindings)
 

@@ -20,10 +20,18 @@
  * property is scoped to the four concrete cases from the design's
  * "Exploratory Bug Condition Checking" section rather than broad generation.
  *
- * NOTE: `api/WorkflowRegistrationAPI` does not exist yet on unfixed code.
- * It is mocked with `{ virtual: true }` so its absence surfaces as TEST
- * FAILURES (via jest.requireActual inside the test) instead of a
- * suite-level module-resolution crash that would hide the other cases.
+ * NOTE: `api/WorkflowRegistrationAPI` did not exist on unfixed code, and this
+ * file used to mock it with `{ virtual: true }` so that its absence surfaced
+ * as TEST FAILURES (via jest.requireActual inside the test) instead of a
+ * suite-level module-resolution crash that would hide the other cases. The
+ * module exists now, and it is mocked as an ordinary module mock. Do not
+ * bring the option back: Jest 27 registers a virtual mock under the module's
+ * name instead of the resolved file path, and its resolver caches the id of
+ * each import for the whole Jest process. With the option, the page's
+ * modules missed this mock whenever an earlier test file of the same process
+ * had already loaded them (test 4 then waited for the real API), and a test
+ * file that ran after this one in the same process could miss its own
+ * `jest.mock("api/WorkflowRegistrationAPI")` in the same way.
  */
 
 import { render, screen } from "@testing-library/react";
@@ -44,9 +52,9 @@ const INVALID_REGISTRATION = {
   invalidReason: "Missing required artifact file: manifest.json",
 };
 
-// Virtual mock: lets this file load even while the module is missing on
-// unfixed code. Once the fix lands, this becomes a normal module mock at the
-// API boundary (per design: jest.mock("api/WorkflowRegistrationAPI")).
+// A normal module mock at the API boundary (per design:
+// jest.mock("api/WorkflowRegistrationAPI")), and not a virtual one: see the
+// NOTE at the top of this file.
 jest.mock(
   "api/WorkflowRegistrationAPI",
   () => ({
@@ -58,8 +66,7 @@ jest.mock(
       .mockResolvedValue({ ...INVALID_REGISTRATION, executions: [] }),
     triggerWorkflowRegistration: jest.fn(),
     getWorkflowExecution: jest.fn(),
-  }),
-  { virtual: true }
+  })
 );
 
 // Keep the app shell renderable in jsdom: auth disabled, no real network.
@@ -81,20 +88,28 @@ jest.mock("api/LocalAuthAPI", () => ({
 }));
 
 /**
- * Render the real application (router built in App.tsx) at
- * /deployed-workflows. App.tsx creates its browser router at module scope
- * from window.location, so the URL is set BEFORE the module is first
- * required (lazy require; a single App/router instance is reused because
- * re-requiring the module graph would duplicate React and break hooks).
+ * The real application (router built in App.tsx), loaded once for this file
+ * at /deployed-workflows. App.tsx creates its browser router at module scope
+ * from window.location, so the URL is set BEFORE the module is required: a
+ * require after the pushState, and not a static import, which would be
+ * evaluated before it. A single App/router instance is reused because
+ * re-requiring the module graph would duplicate React and break hooks.
+ *
+ * The application is loaded here, while Jest loads this file, and not inside
+ * the first test that renders it. With an empty Jest cache, as a CI job has
+ * it, Jest transforms the application's modules during this load. On a busy
+ * machine that alone took longer than the 15 s that tests 1 and 4 have, and
+ * Jest stopped the test that held the load. Jest has a time limit for each
+ * test and for each hook (5 s unless one is given) and none for loading a
+ * test file, so keep the load out of both. If the application cannot be
+ * loaded at all, Jest reports that this test file failed to run, and none
+ * of its four tests runs.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let App: any;
+window.history.pushState({}, "exploration", "/deployed-workflows");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const App = require("App").default;
+
 function renderAppAtDeployedWorkflows(): void {
-  if (!App) {
-    window.history.pushState({}, "exploration", "/deployed-workflows");
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    App = require("App").default;
-  }
   render(<App />);
 }
 
@@ -181,8 +196,9 @@ describe("deployed-workflows UI surface (bug condition exploration)", () => {
    * ${Connection.ENDPOINT}/workflows/executions (2.1, 2.2, 2.3).
    * Expected counterexample on unfixed code: the module does not exist —
    * jest.requireActual throws "Cannot find module".
-   * (jest.requireActual bypasses the virtual mock above and loads the real
-   * file, so a missing file registers as a test failure, not a suite crash.)
+   * (jest.requireActual bypasses the mock above and loads the real file.
+   * Now that the mock is an ordinary one, a missing file stops this whole
+   * test file at module resolution instead of failing inside this test.)
    */
   it("exposes api/WorkflowRegistrationAPI targeting the registrations/executions endpoints", async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

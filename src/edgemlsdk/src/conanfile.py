@@ -22,7 +22,7 @@ import platform
 import re
 import shutil
 from datetime import datetime
-from six import StringIO
+from io import StringIO
 
 from conan import ConanFile, tools
 from conan.tools.cmake import CMake, cmake_layout, CMakeToolchain

@@ -272,3 +272,265 @@ class TestWatcherBindingIntegration:
 
         watcher.on_bindings_delta({"state": {"bindings": None}})
         assert get_row(session_factory, "wf-1:3").status == "registered"
+
+
+class FakeClock:
+    """A monotonic clock the test advances by hand."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+#: An Aravis binding point: the compiled-in camera runs unless a binding
+#: selects another one (aravis-camera-input Requirements 6.1-6.3).
+ARAVIS_COMPILED = dict(
+    copy.deepcopy(VALID_COMPILED),
+    bindingPoints=[
+        {
+            "nodeId": "cam",
+            "nodeType": "aravis_camera_source",
+            "parameters": {"camera_id": "Basler-live"},
+            "slots": [],
+            "aravisBinding": True,
+        }
+    ],
+)
+
+STATIC_INVENTORY = {
+    "static-image-camera": {
+        "params": {},
+        "capabilities": {"staticImage": {"id": "static-image-camera"}},
+    }
+}
+
+
+class TestLocalShadowLag:
+    """The delta arrives over IoT Core while the read goes to the device's
+    local shadow, which ShadowManager updates on its own schedule. A read
+    made before ShadowManager applied the Portal's write returned the
+    previous bindings, and the cache kept them until the next delta, so a
+    deployment that bound a workflow to the static image camera ran the
+    live Aravis camera about half the time."""
+
+    def test_reads_stay_short_lived_while_the_local_shadow_settles(self):
+        from workflow_engine.camera_binding_store import (
+            DELTA_SETTLE_SECONDS,
+            SETTLING_CACHE_SECONDS,
+        )
+
+        clock = FakeClock()
+        accessor = FakeShadowAccessor(bindings_state({}))
+        store = CameraBindingStore(accessor, thing_name=THING, clock=clock)
+        assert store.bindings_for("wf-1", "3") == {}
+
+        # Delta: the local shadow has not caught up yet.
+        store.on_delta({"state": {"bindings": {}}})
+        assert store.bindings_for("wf-1", "3") == {}
+        assert accessor.get_calls == 2
+        # One scan's lookups share the read...
+        assert store.bindings_for("wf-1", "3") == {}
+        assert accessor.get_calls == 2
+
+        # ...and the next scan reads again, finding ShadowManager's update.
+        accessor.state = bindings_state({"n1": {"cameraSourceId": "cfg-1"}})
+        clock.advance(SETTLING_CACHE_SECONDS)
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-1"}}
+        assert accessor.get_calls == 3
+
+        # Once the window is over, the read is cached until the next delta.
+        clock.advance(DELTA_SETTLE_SECONDS)
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-1"}}
+        calls = accessor.get_calls
+        clock.advance(3600)
+        store.bindings_for("wf-1", "3")
+        assert accessor.get_calls == calls
+
+    def test_a_failed_first_read_after_a_delta_is_unavailable_and_not_cached(self):
+        clock = FakeClock()
+        accessor = FakeShadowAccessor(bindings_state({"n1": {"cameraSourceId": "cfg-old"}}))
+        store = CameraBindingStore(accessor, thing_name=THING, clock=clock)
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-old"}}
+
+        # The delta says the bindings changed, so what was read before it
+        # does not stand in for a read that fails.
+        store.on_delta()
+        accessor.state = None
+        assert store.bindings_for("wf-1", "3") is None
+        accessor.state = bindings_state({"n1": {"cameraSourceId": "cfg-1"}})
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-1"}}
+
+    def test_a_failed_re_read_in_the_window_keeps_the_bindings_read_since_the_delta(self):
+        from workflow_engine.camera_binding_store import SETTLING_CACHE_SECONDS
+
+        clock = FakeClock()
+        accessor = FakeShadowAccessor(bindings_state({"n1": {"cameraSourceId": "cfg-1"}}))
+        store = CameraBindingStore(accessor, thing_name=THING, clock=clock)
+        store.on_delta()
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-1"}}
+
+        # The window's re-reads are extra reads: one that fails must not
+        # turn a registration that resolved into "bindings unavailable".
+        accessor.state = None
+        clock.advance(SETTLING_CACHE_SECONDS)
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-1"}}
+        assert accessor.get_calls == 2
+
+        # The next scan reads again and finds the shadow readable.
+        accessor.state = bindings_state({"n1": {"cameraSourceId": "cfg-2"}})
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-2"}}
+        assert accessor.get_calls == 3
+
+    def test_a_rebinding_to_the_static_camera_resolves_once_the_shadow_settles(
+        self, tmp_path, session_factory
+    ):
+        from workflow_engine.camera_binding_store import SETTLING_CACHE_SECONDS
+
+        clock = FakeClock()
+        # Version 2 is deployed on the live camera (nothing bound).
+        write_artifact_set(tmp_path, "wf-1", "2", compiled=ARAVIS_COMPILED)
+        accessor = FakeShadowAccessor(False)
+        store = CameraBindingStore(accessor, thing_name=THING, clock=clock)
+        watcher = make_watcher(
+            tmp_path, session_factory,
+            binding_store=store, inventory_provider=lambda: dict(STATIC_INVENTORY),
+        )
+        watcher.sync_once()
+        assert watcher.binding_resolution("wf-1:2") is None
+
+        # The Portal binds it to the static image camera; the delta arrives
+        # before ShadowManager has written the local copy, so this re-read
+        # still finds no binding.
+        watcher.on_bindings_delta({"state": {"bindings": {}}})
+        assert watcher.binding_resolution("wf-1:2") is None
+
+        # ShadowManager applies the write; the next scan reads again.
+        accessor.state = bindings_state(
+            {"cam": {"cameraSourceId": "static-image-camera"}}, version="2")
+        clock.advance(SETTLING_CACHE_SECONDS)
+        watcher.sync_once()
+
+        resolution = watcher.binding_resolution("wf-1:2")
+        assert resolution is not None
+        assignment = resolution.aravis_assignments["cam"]
+        assert assignment["cameraSourceId"] == "static-image-camera"
+        assert assignment["params"]["camera_id"] == "static-image-camera"
+
+    def test_a_new_workflow_version_refreshes_a_read_made_before_its_bindings(
+        self, tmp_path, session_factory
+    ):
+        # The store's last read (settled, cached) predates the bindings the
+        # Portal wrote for the version the deployment then delivers.
+        write_artifact_set(tmp_path, "wf-1", "1", compiled=ARAVIS_COMPILED)
+        accessor = FakeShadowAccessor(False)
+        store = CameraBindingStore(accessor, thing_name=THING, clock=FakeClock())
+        watcher = make_watcher(
+            tmp_path, session_factory,
+            binding_store=store, inventory_provider=lambda: dict(STATIC_INVENTORY),
+        )
+        watcher.sync_once()
+        accessor.state = bindings_state(
+            {"cam": {"cameraSourceId": "static-image-camera"}}, version="2")
+
+        write_artifact_set(tmp_path, "wf-1", "2", compiled=ARAVIS_COMPILED)
+        watcher.sync_once()
+
+        resolution = watcher.binding_resolution("wf-1:2")
+        assert resolution is not None
+        assert resolution.aravis_assignments["cam"]["cameraSourceId"] == "static-image-camera"
+        # The unchanged set of a later scan reads nothing new.
+        calls = accessor.get_calls
+        watcher.sync_once()
+        assert accessor.get_calls == calls
+
+
+class TestRefresh:
+    """``refresh()`` is the request for one more read without a delta: the
+    watcher makes it when a scan finds a new artifact set."""
+
+    def test_a_refresh_reads_once_and_opens_no_settling_window(self):
+        from workflow_engine.camera_binding_store import DELTA_SETTLE_SECONDS
+
+        clock = FakeClock()
+        accessor = FakeShadowAccessor(bindings_state({}))
+        store = CameraBindingStore(accessor, thing_name=THING, clock=clock)
+        assert store.bindings_for("wf-1", "3") == {}
+        accessor.state = bindings_state({"n1": {"cameraSourceId": "cfg-1"}})
+
+        store.refresh()
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-1"}}
+        assert accessor.get_calls == 2
+
+        # The scans that follow are answered from that read.
+        for _ in range(5):
+            clock.advance(DELTA_SETTLE_SECONDS / 10)
+            store.bindings_for("wf-1", "3")
+        assert accessor.get_calls == 2
+
+    def test_a_failed_refresh_keeps_the_cached_bindings_and_reads_again(self):
+        accessor = FakeShadowAccessor(bindings_state({"n1": {"cameraSourceId": "cfg-1"}}))
+        store = CameraBindingStore(accessor, thing_name=THING, clock=FakeClock())
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-1"}}
+
+        store.refresh()
+        accessor.state = None
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-1"}}
+        assert accessor.get_calls == 2
+
+        # The refresh is still due, so the next scan reads again.
+        accessor.state = bindings_state({"n1": {"cameraSourceId": "cfg-2"}})
+        assert store.bindings_for("wf-1", "3") == {"n1": {"cameraSourceId": "cfg-2"}}
+        assert accessor.get_calls == 3
+        store.bindings_for("wf-1", "3")
+        assert accessor.get_calls == 3
+
+    def test_a_refresh_before_any_read_changes_nothing(self):
+        accessor = FakeShadowAccessor(None)
+        store = CameraBindingStore(accessor, thing_name=THING, clock=FakeClock())
+        store.refresh()
+        assert store.bindings_for("wf-1", "3") is None
+        accessor.state = False
+        assert store.bindings_for("wf-1", "3") == {}
+
+    def test_a_new_workflow_while_the_shadow_is_unreadable_keeps_resolved_registrations(
+        self, tmp_path, session_factory
+    ):
+        write_artifact_set(tmp_path, "wf-1", "1", compiled=ARAVIS_COMPILED)
+        accessor = FakeShadowAccessor(bindings_state(
+            {"cam": {"cameraSourceId": "static-image-camera"}}, version="1"))
+        store = CameraBindingStore(accessor, thing_name=THING, clock=FakeClock())
+        watcher = make_watcher(
+            tmp_path, session_factory,
+            binding_store=store, inventory_provider=lambda: dict(STATIC_INVENTORY),
+        )
+        watcher.sync_once()
+        assert get_row(session_factory, "wf-1:1").status == "registered"
+
+        # A deployment delivers a second workflow while the read fails: the
+        # first one keeps its camera instead of turning invalid.
+        accessor.state = None
+        write_artifact_set(tmp_path, "wf-2", "1", compiled=ARAVIS_COMPILED)
+        watcher.sync_once()
+
+        assert get_row(session_factory, "wf-1:1").status == "registered"
+        resolution = watcher.binding_resolution("wf-1:1")
+        assert resolution.aravis_assignments["cam"]["cameraSourceId"] == "static-image-camera"
+        assert get_row(session_factory, "wf-2:1").status == "registered"
+        assert watcher.binding_resolution("wf-2:1") is None
+
+        # The shadow is readable again: the next scan reads it and applies
+        # the binding the Portal wrote for the second workflow.
+        accessor.state = {"desired": {"bindings": {
+            binding_key("wf-1", "1"): {"cam": {"cameraSourceId": "static-image-camera"}},
+            binding_key("wf-2", "1"): {"cam": {"cameraSourceId": "static-image-camera"}},
+        }}}
+        watcher.sync_once()
+
+        resolution = watcher.binding_resolution("wf-2:1")
+        assert resolution is not None
+        assert resolution.aravis_assignments["cam"]["cameraSourceId"] == "static-image-camera"

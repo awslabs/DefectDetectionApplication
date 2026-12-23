@@ -334,7 +334,11 @@ or configuring it as the data bucket) makes the portal enable ABAC on it,
 because the portal's Lambda roles reach a use-case bucket only when it carries
 the tag and ABAC is on. Enabling ABAC changes how every tag-conditioned policy
 in the portal account evaluates for that bucket — review existing tag
-conditions first.
+conditions first. In a single-account setup the same tag and ABAC also give
+`DDASageMakerExecutionRole` the bucket, so training, compilation and labeling
+jobs can read and write it whatever its name (the role's
+`PortalManagedBucketAccess` policy, written by
+`deploy-account-role.sh single-account`).
 
 For a bucket in a **UseCase or Data Account** (reached through a cross-account
 role) also enable bucket ABAC yourself, because the account stack's role
@@ -361,7 +365,7 @@ aws s3api put-bucket-abac --bucket YOUR_BUCKET_NAME --abac-status Status=Enabled
 #### Why CORS is Required
 The portal frontend (running in your browser) uploads files directly to S3 using presigned URLs. This is a "cross-origin" request (from CloudFront to S3), which S3 blocks by default.
 
-The portal adds the rule itself whenever an upload URL is requested and no rule allows its domain, for a bucket in the portal account (a single-account use case) and for a Data Account bucket. For a bucket in a UseCase Account, the role the portal assumes cannot change CORS rules: configure CORS there with one of the options below. They also work on any bucket ahead of the first upload.
+The portal adds the rule itself when it creates a bucket (**Create bucket** in the portal), and whenever an upload URL is requested and no rule allows its domain, for a bucket in the portal account (a single-account use case) and for a Data Account bucket. For a bucket in a UseCase Account, the role the portal assumes cannot change CORS rules: configure CORS there with one of the options below. They also work on any bucket ahead of the first upload.
 
 #### Option 1: AWS Console (Recommended for Non-Technical Users)
 
@@ -1200,6 +1204,14 @@ aws s3api put-bucket-cors --bucket $BUCKET --cors-configuration '{
   }]
 }'
 ```
+
+### Training Job Fails with 403 on a Bucket Created in the Portal (Single-Account)
+
+**Symptom**: A SageMaker training job fails as it starts with `An error occurred (403) when calling the HeadObject operation: Forbidden` while it downloads `sourcedir.tar.gz`, and the use case's bucket is not named `dda-*`.
+
+**Cause**: A `DDASageMakerExecutionRole` written by an earlier release reaches only `dda-*` and `sagemaker-*` buckets, and so does its permissions boundary.
+
+**Fix**: As an administrator, run `./deploy-account-role.sh single-account` from this release in the portal account. It writes the role's `PortalManagedBucketAccess` policy and updates the `dda-sagemaker-execution-boundary` policy, which give the role every bucket tagged `dda-portal:managed=true` with ABAC on. With a least-privilege installer, run `iam/setup-account.sh portal` first: it updates the boundary, which the installer role cannot.
 
 ### Training Job Fails with "Access Denied" to Data Bucket
 

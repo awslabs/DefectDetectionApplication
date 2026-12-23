@@ -186,6 +186,7 @@ def _run_cp_with_harness(translate):
         return orig_makedirs(translate(path), *a, **k)
 
     with patch("shutil.copy2", side_effect=t_copy2), \
+         patch("utils.text_generation_engines.engine_binary_executable", return_value=False), \
          patch("shutil.copytree", side_effect=t_copytree), \
          patch.object(ts.os.path, "exists", side_effect=t_exists), \
          patch.object(ts.os, "makedirs", side_effect=t_makedirs):
@@ -386,6 +387,9 @@ def test_missing_module_raises_module_not_found():
         assert not os.path.exists(os.path.join(version_dir, "inference_runtimes.py"))
 
         env = dict(os.environ)
+        # The backend-test conftest points PYTHONHOME at the interpreter path for
+        # Triton's python backend; a child interpreter cannot start with it.
+        env.pop("PYTHONHOME", None)
         env["PYTHONPATH"] = version_dir  # mirror the template's sys.path guard
         proc = subprocess.run(
             [sys.executable, "-c", "from inference_runtimes import make_runner"],

@@ -6,8 +6,14 @@ quick_setup.exchange_credentials).
 The station's provisioning credentials carry no IAM write action, so the
 quick_setup Lambda prepares the role itself:
 
-* the four inline policies it writes are the documents setup_station.sh writes
-  (parsed out of the script, so the two copies cannot drift apart);
+* four of the inline policies it writes are the documents setup_station.sh
+  writes (parsed out of the script, so the two copies cannot drift apart), and
+  the fifth, BedrockInferenceAccess, is the AllowBedrockInference statement of
+  the managed policy setup_station.sh attaches (parsed out of
+  deploy-account-role.sh);
+* same-account exchanges also prepare the two shared IoT policies
+  (iot_policies.py) in the same session, and the station's own session holds
+  no IoT policy write;
 * same-account use cases get the Greengrass installer's steps (role, role
   alias, access policy) when the resources are missing, and existing
   resources are left as the installer would leave them;
@@ -48,6 +54,13 @@ IAM_WRITES = {
     "iam:DetachRolePolicy", "iot:CreateRoleAlias", "iot:UpdateRoleAlias",
 }
 
+# The IoT policy writes the station's session never holds
+# (quick-setup-iot-thing-policy Requirement 2.1).
+IOT_POLICY_WRITES = {
+    "iot:CreatePolicy", "iot:CreatePolicyVersion", "iot:DeletePolicyVersion",
+    "iot:ListPolicyVersions", "iot:SetDefaultPolicyVersion", "iot:DeletePolicy",
+}
+
 
 def _setup_station_inline_policies(account_id):
     """The put-role-policy documents of setup_station.sh, by policy name."""
@@ -86,7 +99,24 @@ def test_inline_policies_are_the_setup_station_documents():
         "GreengrassComponentS3Access", "CloudWatchLogsPolicy",
         "ECRComponentAccess", "ShadowManagerSyncPolicy",
     }
-    assert token_exchange_role.inline_policies(ACCOUNT_ID) == station
+    portal = token_exchange_role.inline_policies(ACCOUNT_ID)
+    assert set(portal) == set(station) | {token_exchange_role.BEDROCK_POLICY_NAME}
+    assert {name: portal[name] for name in station} == station
+
+
+def test_bedrock_inline_policy_is_the_managed_policy_statement():
+    """BedrockInferenceAccess stands in for DDAPortalComponentAccessPolicy's
+    AllowBedrockInference statement, which setup_station.sh attaches on a
+    manual install and Quick Setup does not (parsed out of
+    deploy-account-role.sh, so the two copies cannot drift apart)."""
+    import token_exchange_role
+
+    script = (REPO_ROOT / "edge-cv-portal" / "deploy-account-role.sh").read_text(encoding="utf-8")
+    heredoc = re.search(r"GREENGRASS_POLICY=\$\(cat <<EOF\n(.*?)\nEOF\n\)", script, flags=re.S)
+    managed = json.loads(heredoc.group(1).replace("${CURRENT_ACCOUNT}", ACCOUNT_ID))
+    (statement,) = [s for s in managed["Statement"] if s.get("Sid") == "AllowBedrockInference"]
+    policy = token_exchange_role.inline_policies(ACCOUNT_ID)[token_exchange_role.BEDROCK_POLICY_NAME]
+    assert policy == {"Version": "2012-10-17", "Statement": [statement]}
 
 
 def test_preparation_policy_names_only_the_fixed_resources():
@@ -105,6 +135,9 @@ def test_preparation_policy_names_only_the_fixed_resources():
         f"arn:aws:iam::{ACCOUNT_ID}:role/{TES_ROLE}",
         ACCESS_POLICY_ARN,
         f"arn:aws:iot:{REGION}:{ACCOUNT_ID}:rolealias/{TES_ALIAS}",
+        # The two shared IoT policies (iot_policies.prepare).
+        f"arn:aws:iot:{REGION}:{ACCOUNT_ID}:policy/GreengrassV2IoTThingPolicy",
+        f"arn:aws:iot:{REGION}:{ACCOUNT_ID}:policy/GreengrassTESCertificatePolicy{TES_ALIAS}",
     }
     attach = [s for s in policy["Statement"]
               if "iam:AttachRolePolicy" in _actions({"Statement": [s]})]
@@ -136,7 +169,7 @@ def _create_table(ddb, **kwargs):
 
 
 _RELOADED = ("shared_utils", "token_service", "rate_limiter",
-             "session_policy", "token_exchange_role", "quick_setup")
+             "session_policy", "token_exchange_role", "iot_policies", "quick_setup")
 
 
 @pytest.fixture(scope="module")
@@ -287,9 +320,11 @@ def test_same_account_creates_what_the_installer_would(stack, clean_tes_role):
     iam.get_policy(PolicyArn=ACCESS_POLICY_ARN)
     attached = iam.list_attached_role_policies(RoleName=TES_ROLE)["AttachedPolicies"]
     assert [p["PolicyArn"] for p in attached] == [ACCESS_POLICY_ARN]
-    expected = _setup_station_inline_policies(ACCOUNT_ID)
+    expected = ter.inline_policies(ACCOUNT_ID)
     assert sorted(iam.list_role_policies(RoleName=TES_ROLE)["PolicyNames"]) == sorted(expected)
     for name, document in expected.items():
+        assert _role_policy_document(iam, name) == document, name
+    for name, document in _setup_station_inline_policies(ACCOUNT_ID).items():
         assert _role_policy_document(iam, name) == document, name
 
 
@@ -301,7 +336,7 @@ def test_same_account_is_idempotent(stack, clean_tes_role):
 
     attached = iam.list_attached_role_policies(RoleName=TES_ROLE)["AttachedPolicies"]
     assert [p["PolicyArn"] for p in attached] == [ACCESS_POLICY_ARN]
-    assert len(iam.list_role_policies(RoleName=TES_ROLE)["PolicyNames"]) == 4
+    assert len(iam.list_role_policies(RoleName=TES_ROLE)["PolicyNames"]) == 5
 
 
 def test_existing_alias_and_access_policy_are_left_as_they_are(stack, clean_tes_role):
@@ -329,7 +364,7 @@ def test_cross_account_writes_only_the_inline_policies(stack, clean_tes_role):
 
     assert ter.prepare(iam, iot, ACCOUNT_ID, create_missing=False) is True
 
-    assert len(iam.list_role_policies(RoleName=TES_ROLE)["PolicyNames"]) == 4
+    assert len(iam.list_role_policies(RoleName=TES_ROLE)["PolicyNames"]) == 5
     assert iam.list_attached_role_policies(RoleName=TES_ROLE)["AttachedPolicies"] == []
     with pytest.raises(ClientError):
         iot.describe_role_alias(roleAlias=TES_ALIAS)
@@ -397,6 +432,7 @@ def test_same_account_exchange_prepares_the_role_in_its_own_session(
 
     assert response["statusCode"] == 200, body
     assert body["tes_role_prepared"] is True
+    assert body["iot_policies_prepared"] is True
     assert [c["RoleArn"] for c in recorder.calls] == [PROVISIONING_ROLE_ARN] * 2
     station, preparation = recorder.calls
     assert station["RoleSessionName"] == f"dda-qs-{registration_id}"[:64]
@@ -404,10 +440,16 @@ def test_same_account_exchange_prepares_the_role_in_its_own_session(
     assert preparation["DurationSeconds"] == qs.STS_MIN_DURATION_SECONDS
     assert "ExternalId" not in station and "ExternalId" not in preparation
     assert not _actions(json.loads(station["Policy"])) & IAM_WRITES
+    assert not _actions(json.loads(station["Policy"])) & IOT_POLICY_WRITES
     assert json.loads(preparation["Policy"]) == qs.build_tes_preparation_policy(
         REGION, ACCOUNT_ID)
     stack["iam"].get_role(RoleName=TES_ROLE)
     stack["iot"].describe_role_alias(roleAlias=TES_ALIAS)
+    # The two shared IoT policies, the thing policy with its shadow statement.
+    import iot_policies
+    thing = stack["iot"].get_policy(policyName=iot_policies.THING_POLICY_NAME)
+    assert iot_policies.has_shadow_statement(json.loads(thing["policyDocument"]))
+    stack["iot"].get_policy(policyName=iot_policies.TES_CERTIFICATE_POLICY_NAME)
     assert _registration(stack, registration_id)["status"] == "in_progress"
 
 
@@ -425,9 +467,12 @@ def test_cross_account_exchange_uses_the_external_id_for_both_sessions(
 
     assert response["statusCode"] == 200, body
     assert body["tes_role_prepared"] is True
+    # DDAPortalAccessRole holds no IoT policy permission: the station keeps
+    # its own thing policy check.
+    assert body["iot_policies_prepared"] is False
     assert len(recorder.calls) == 2
     assert all(c["ExternalId"] == "ext-1" for c in recorder.calls)
-    assert len(stack["iam"].list_role_policies(RoleName=TES_ROLE)["PolicyNames"]) == 4
+    assert len(stack["iam"].list_role_policies(RoleName=TES_ROLE)["PolicyNames"]) == 5
 
 
 def test_cross_account_exchange_without_the_role_still_issues_credentials(
