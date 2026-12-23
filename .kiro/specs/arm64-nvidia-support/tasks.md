@@ -96,23 +96,25 @@ Feature floors are entered after the validation, in a separate change (task 17).
     - The aarch64 cases (L4T supported, L4T unsupported, no L4T with a supported GPU, with an unsupported GPU, with an unreadable capability, without a GPU), the WSL probe, and the unchanged x86_64 cases
     - **Validates: Requirements 5.1, 5.2, 5.3, 5.4, 5.5, 5.7, 13.3**
   - [ ] 6.3 Add the systemd check to `station_install/setup_station.sh`
-    - Stop before the Greengrass installer when `/run/systemd/system` is absent; under WSL2 the message names the `/etc/wsl.conf` setting
+    - In one block, "Checking host prerequisites (systemd, GPU containers)", inserted before "Installing Greengrass Core", which also holds 6.4 and 6.6: stop when `/run/systemd/system` is absent; under WSL2 the message names the `/etc/wsl.conf` setting
     - _Requirements: 6.1, 6.5_
   - [ ] 6.4 Add the GPU container check to `station_install/setup_station.sh`
-    - On hosts classified `arm64_nvidia`, after Docker is configured and before Greengrass is provisioned; stop with the message of Requirement 6.3 on failure
-    - Confirm in `edge-cv-portal/infrastructure/scripts/build-quick-setup-bundle.sh` that `quick_setup/detect_arch.sh` ships beside `setup_station.sh`
-    - Re-baseline the `setup_station.sh` goldens (`test/backend-test/csi_nvargus_optional/goldens/`, `test/backend-test/security/baselines/`) by the existing protocol if the edit moves them
+    - On hosts classified `arm64_nvidia` (`DDA_PLATFORM_VARIANT` from quick setup, else the Detection_Helper), in the block of 6.3, after Docker is configured and before Greengrass is downloaded: `docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04 nvidia-smi` (`DDA_GPU_CHECK_IMAGE` names another image); stop with the message of Requirement 6.3 on failure
+    - Confirmed: `edge-cv-portal/infrastructure/scripts/build-quick-setup-bundle.sh` copies the whole `station_install/` tree, so `quick_setup/detect_arch.sh` ships beside `setup_station.sh`
+    - The block of 6.3, 6.4 and 6.6 moves the two `setup_station.sh` goldens, re-captured by the existing protocol: `test/backend-test/security/baselines/dependency_baseline_setup_station.txt` and `test/backend-test/csi_nvargus_optional/goldens/setup_station_unfixed_prefix.txt` (1679 lines), with the count that `test_preservation_csi_surface.py` and `test_installer_idempotency_and_golden_discipline.py` record; lines 663 and 687 keep their numbers
     - _Requirements: 6.2, 6.3, 6.4, 6.5_
-  - [ ] 6.5 Write tests of the two checks
-    - With stubbed `docker` and a fake systemd marker: no systemd stops, a failing GPU container stops with its error, other architectures skip the GPU check
-    - _Requirements: 6.1, 6.2, 6.3, 6.5_
+  - [ ] 6.5 Write tests of the two checks and the two messages
+    - `station_install/quick_setup/tests/setup_station_host_prerequisites_section.bats`: the block cut out of the real script, with stubbed `docker`, `nvidia-smi` and `dpkg-query`, a fake systemd directory and a fake kernel release: no systemd stops before any `docker` call, a failing GPU container stops with its error, other architectures make no `docker` call, an unsupported GPU and WSL2 print their lines without a warning, and a Windows profile is neither read nor written
+    - _Requirements: 6.1, 6.2, 6.3, 6.5, 6.6, 6.7_
   - [ ] 6.6 Add the unsupported-GPU message and the WSL2 reminder to `station_install/setup_station.sh`
-    - The reminder names `instanceIdleTimeout=-1` and the Windows sleep setting; the script reads and changes nothing on the Windows side
+    - The unsupported-GPU lines name the capabilities read, which `detect_arm64_nvidia_gpu_report` of the Detection_Helper gives, and the supported list
+    - The reminder names `instanceIdleTimeout=-1`, the Windows sleep setting and `[boot] systemd=true`; the script reads and changes nothing on the Windows side
+    - Both are plain lines in the block of 6.3, not warnings
     - _Requirements: 6.6, 6.7_
   - [ ] 6.7 Write the capability parity test
     - **Property 8: Detection accepts what the image is built for**
-    - Compares the list in `detect_arch.sh` with `ARM64_NVIDIA_COMPUTE_CAPS` in `scripts/build-target-derivation.sh`
-    - **Validates: Requirements 5.8**
+    - In `test/backend-test/build_save_pkgs/test_build_target_derivation.py`: the list in `detect_arch.sh` equals `ARM64_NVIDIA_COMPUTE_CAPS` in `scripts/build-target-derivation.sh`, and for generated lists of capabilities that a stubbed `nvidia-smi` reports, detection prints `arm64_nvidia` exactly when the list is not empty and every entry is in the Derivation_Helper's list
+    - **Validates: Requirements 5.1, 5.7, 5.8**
 
 - [ ] 7. Portal build target
   - [ ] 7.1 Define `ARM64_NVIDIA` in `edge-cv-portal/backend/functions/build_domain.py`

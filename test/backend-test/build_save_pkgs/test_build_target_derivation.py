@@ -14,7 +14,9 @@
 """Tests of ``scripts/build-target-derivation.sh``, the single source of the
 component-name -> build-target derivation that ``build-custom.sh`` sources
 (spec: arm64-nvidia-support, task 2.2) — **Property 1: Build-target
-derivation**.
+derivation**, and of the copy of its list of supported compute capabilities
+that ``station_install/quick_setup/detect_arch.sh`` carries to devices (task
+6.7) — **Property 8: Detection accepts what the image is built for**.
 
 What is checked:
 
@@ -36,24 +38,34 @@ What is checked:
   architectures, and stages the wheel, that it did before the row existed;
 * ``arm64_nvidia_cuda_architectures``: the two forms of the list of supported
   compute capabilities, and status 2 for another form, a malformed entry and
-  an empty list.
+  an empty list;
+* the capability parity: ``ARM64_NVIDIA_COMPUTE_CAPS`` of ``detect_arch.sh``
+  equals the helper's, and for generated lists of compute capabilities that a
+  stand-in ``nvidia-smi`` reports, ``detect_target_architecture`` on an
+  aarch64 host without L4T prints ``arm64_nvidia`` exactly when the list is
+  not empty and every entry is in the helper's list, and ``arm64_cpu``
+  otherwise.
 
 Each case sources the helper in ``bash`` and passes the name as an argument,
-under the ``set -e`` and ``set -o pipefail`` of ``build-custom.sh``. No build
-runs. Runs under ``--noconftest``.
+under the ``set -e`` and ``set -o pipefail`` of ``build-custom.sh``. The
+parity cases source ``detect_arch.sh`` the same way. No build runs. Runs under
+``--noconftest``.
 
-**Validates: Requirements 1.1, 1.2, 1.3, 2.4, 2.8, 13.2**
+**Validates: Requirements 1.1, 1.2, 1.3, 2.4, 2.8, 5.1, 5.7, 5.8, 13.2**
 """
 import os
 import subprocess
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 HELPER = os.path.join(REPO_ROOT, "scripts", "build-target-derivation.sh")
+# The quick setup's detection helper, which ships to devices with a copy of
+# the helper's ARM64_NVIDIA_COMPUTE_CAPS.
+DETECT_ARCH = os.path.join(REPO_ROOT, "station_install", "quick_setup", "detect_arch.sh")
 
 FLAGS = ("IS_JP5", "IS_JP6", "IS_JP7", "IS_ARM64_NVIDIA", "IS_X86_NVIDIA")
 TARGET_ONLY = ("ORT_CUDA_ARCHITECTURES", "VLLM_CUDA_ARCHITECTURES", "ORT_WHEEL_LINE")
@@ -357,6 +369,128 @@ class TestCudaArchitectureForms:
         assert (rc, out) == (2, ""), (caps, rc, out)
         for name in ("aws.edgeml.dda.LocalServer.arm64JP7", "aws.edgeml.dda.LocalServer.amd64Nvidia"):
             assert _bash(_DERIVE_WITH_CAPS, HELPER, caps, name) == (0, "derived\n", ""), name
+
+
+# ---------------------------------------------------------------------------
+# Property 8: detection accepts what the image is built for.
+# ---------------------------------------------------------------------------
+
+_CAPS_OF = r"""
+. "$1"
+printf '%s' "$ARM64_NVIDIA_COMPUTE_CAPS"
+"""
+
+_DETECT = r"""
+. "$1"
+detect_target_architecture
+"""
+
+# A stand-in for nvidia-smi: it answers the query of the compute capabilities
+# with the text of STUB_COMPUTE_CAPS and fails every other call.
+_STUB_NVIDIA_SMI = r"""#!/bin/sh
+[ "$*" = "--query-gpu=compute_cap --format=csv,noheader" ] || exit 1
+printf '%s' "$STUB_COMPUTE_CAPS"
+"""
+# And one for dpkg-query: no nvidia-l4t-core package, hence no L4T signal.
+_STUB_DPKG_QUERY = "#!/bin/sh\nexit 1\n"
+
+# What nvidia-smi can report beside a capability the image is built for:
+# other GPU generations, and texts that resemble "12.1" without being it.
+_OTHER_CAPS = ("7.5", "8.6", "8.7", "9.0", "11.0", "12.0", "12.2", "12.10", "12", "121",
+               "1.21", "2.1", "12.1.0", "13.1", "[N/A]")
+# A reported list. A number stands for a capability the image is built for
+# (the entry of the helper's list at that index, modulo its length). It is
+# drawn twice as often as another capability, so that lists of built-for
+# capabilities alone come up often.
+_REPORTED = st.lists(st.one_of(st.integers(min_value=0, max_value=9),
+                               st.integers(min_value=0, max_value=9),
+                               st.sampled_from(_OTHER_CAPS)), max_size=6)
+
+
+@pytest.fixture(scope="module")
+def built_for():
+    """The compute capabilities the image is built for: the helper's list."""
+    rc, out, err = _bash(_CAPS_OF, HELPER)
+    assert rc == 0 and out.split(), (rc, out, err)
+    return tuple(out.split())
+
+
+@pytest.fixture(scope="module")
+def arm64_host_without_l4t(tmp_path_factory):
+    """The environment of an aarch64 host that carries no L4T signal and whose
+    ``nvidia-smi`` is the stand-in above, as overrides for ``_bash``."""
+    root = tmp_path_factory.mktemp("arm64-host")
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    for name, script in (("nvidia-smi", _STUB_NVIDIA_SMI), ("dpkg-query", _STUB_DPKG_QUERY)):
+        stub = bin_dir / name
+        stub.write_text(script)
+        stub.chmod(0o755)
+    absent = str(root / "absent")
+    return {
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+        "DETECT_ARCH_UNAME_M": "aarch64",
+        "NV_TEGRA_RELEASE_FILE": absent,
+        "DEVICE_TREE_COMPATIBLE_FILE": absent,
+        "NVIDIA_PROC_VERSION_FILE": absent,
+        "DETECT_ARCH_WSL_NVIDIA_SMI": absent,
+    }
+
+
+def detect(reported, host):
+    """What ``detect_target_architecture`` prints on ``host`` when nvidia-smi
+    reports the compute capabilities ``reported``, one GPU on each line."""
+    env = dict(host, STUB_COMPUTE_CAPS="".join(cap + "\n" for cap in reported))
+    rc, out, err = _bash(_DETECT, DETECT_ARCH, env=env)
+    assert (rc, err) == (0, ""), (reported, rc, err)
+    return out
+
+
+class TestCapabilityParity:
+    """Property 8 (task 6.7)."""
+
+    @pytest.mark.parametrize("env", [{}, {"ARM64_NVIDIA_COMPUTE_CAPS": "9.9"}],
+                             ids=["clean", "inherited"])
+    def test_detect_arch_carries_the_helpers_list(self, env):
+        """The copy that ships to devices equals the list the image is built
+        for, whatever the caller's environment holds.
+
+        **Validates: Requirements 5.8** (Property 8)"""
+        rc, built, err = _bash(_CAPS_OF, HELPER, env=env)
+        assert rc == 0 and built.split(), (rc, built, err)
+        assert "9.9" not in built.split(), built
+        rc, accepted, err = _bash(_CAPS_OF, DETECT_ARCH, env=env)
+        assert rc == 0, (rc, accepted, err)
+        assert accepted == built, (
+            "ARM64_NVIDIA_COMPUTE_CAPS is {!r} in station_install/quick_setup/"
+            "detect_arch.sh and {!r} in scripts/build-target-derivation.sh. "
+            "The first is a copy of the second: a device must be classified "
+            "arm64_nvidia for exactly the GPUs the image carries GPU code "
+            "for. Change both.".format(accepted, built))
+
+    def test_each_capability_the_image_is_built_for_is_accepted(self, built_for,
+                                                                arm64_host_without_l4t):
+        """**Validates: Requirements 5.1, 5.8** (Property 8)"""
+        for cap in built_for:
+            assert detect([cap], arm64_host_without_l4t) == "arm64_nvidia", cap
+        assert detect(list(built_for), arm64_host_without_l4t) == "arm64_nvidia"
+
+    @settings(max_examples=100, deadline=None)
+    @given(reported=_REPORTED)
+    @example(reported=[])
+    @example(reported=[0])
+    @example(reported=[0, 0])
+    @example(reported=["7.5"])
+    @example(reported=[0, "7.5"])
+    @example(reported=["7.5", 0])
+    @example(reported=["12.10"])
+    @example(reported=[0, "12"])
+    def test_arm64_nvidia_exactly_when_every_gpu_is_built_for(self, reported, built_for,
+                                                              arm64_host_without_l4t):
+        """**Validates: Requirements 5.1, 5.7, 5.8** (Property 8)"""
+        caps = [built_for[c % len(built_for)] if isinstance(c, int) else c for c in reported]
+        want = "arm64_nvidia" if caps and all(c in built_for for c in caps) else "arm64_cpu"
+        assert detect(caps, arm64_host_without_l4t) == want, caps
 
 
 def test_helper_parses():
