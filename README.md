@@ -871,8 +871,8 @@ Each LocalServer backend image that the Build Fleet builds is also built with a 
 architecture arm64
 release 22.04
 group early ubuntu 20260904T174022Z
-group early ppa:deadsnakes/ppa 20261214T053929Z
-group main ubuntu 20261214T053929Z
+group early ppa:deadsnakes/ppa 20261219T214125Z
+group main ubuntu 20261219T214125Z
 ```
 
 `architecture` and `release` name the image that the file is for. A group is a set of apt steps that read one state of the archive, and its `ubuntu` line names that state as `YYYYMMDDTHHMMSSZ`, in UTC. A PPA is read at the same timestamp unless a line of the group names the PPA. No group reads an older archive than the group before it. The head of each file says which published version of the image the timestamps were taken from. That image holds apt layers of two or three builds, because a build reuses the layers of its early steps from an earlier build as long as those steps do not change. That is why the files name more than one timestamp today, and the head of the file names the steps of each group. After the first refresh (below) every group of an image has one timestamp.
@@ -887,7 +887,7 @@ The script rewrites every entry of the image's apt sources: Ubuntu's archive (`a
 
 ```
 use_apt_snapshot: group early: apt reads Ubuntu's archive as of 20260904T174022Z (1 of 1 sources files rewritten)
-use_apt_snapshot: group main: apt reads Ubuntu's archive as of 20261214T053929Z, ppa:deadsnakes/ppa as of 20261214T053929Z, ppa:ubuntu-toolchain-r/test as of 20261214T053929Z (2 of 3 sources files rewritten)
+use_apt_snapshot: group main: apt reads Ubuntu's archive as of 20261219T214125Z, ppa:deadsnakes/ppa as of 20261219T214125Z, ppa:ubuntu-toolchain-r/test as of 20261219T214125Z (2 of 3 sources files rewritten)
 use_apt_snapshot: restored: the sources files of /etc/apt are as they were before this script changed them (files put back: 3). apt reads the live archive again.
 ```
 
@@ -926,7 +926,7 @@ The other four base images hold CA certificates and never make this fetch. `test
 ```
 check_dpkg_packages: OK: /var/lib/dpkg/status: 901 packages, as listed in /apt_snapshot/jp6/dpkg-packages.list
 check_dpkg_packages: version not compared, the list holds *: openssl:arm64 20260904-1
-check_dpkg_packages: version not compared, the list holds *: panorama:arm64 1.0.20261215
+check_dpkg_packages: version not compared, the list holds *: panorama:arm64 1.0.20261219
 ```
 
 A version `*` in the list is not compared, and the check prints the version that the image holds. Two packages carry it, because their version is the day of a build: `panorama`, the product's own package, and `openssl`, which the SDK builder builds. When the image differs from the list, the image build stops, so nothing is published, and the check prints one line for each difference, and then the `version not compared` lines and a few lines that say what to do:
