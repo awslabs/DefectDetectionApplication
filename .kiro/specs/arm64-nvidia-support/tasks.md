@@ -130,7 +130,7 @@ Feature floors are entered after the validation, in a separate change (task 17).
     - `test/backend-test/portal_builds/test_arm64_nvidia_build_target.py` (new), and the frozen target tables of `test_preflight_target_matrix_properties.py`, `test_jp7_os_release_unit.py`, `test_execution_failure_preservation.py` and `test_preflight_agent_contract.py`
     - **Validates: Requirements 4.5, 4.6, 4.7**
   - [x] 7.4 Offer the target in the frontend
-    - `pages/builds/types.ts` and `pages/builds/BuildsPage.tsx` (the option after `JP7`), the two constraint texts of `components/BuildInfrastructureSettings.tsx`, whose target fields are free text that the backend validates, and their tests
+    - `pages/builds/types.ts` and `pages/builds/BuildsPage.tsx` (the option after `JP7`), the two constraint texts of `components/BuildInfrastructureSettings.tsx`, whose target fields are free text that the backend validates, the three texts of the build server launch dialog in `pages/admin/FleetPage.tsx` that name the targets of the Ubuntu 24.04 host, and their tests
     - _Requirements: 4.8_
 
 - [x] 8. Architecture vocabulary

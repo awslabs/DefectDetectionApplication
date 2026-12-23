@@ -116,9 +116,10 @@ interface LaunchModalProps {
  * Launch modal: server name field plus a CPU architecture radio
  * selection with no default — the admin must pick ARM64 or x86_64
  * before submission is possible (Requirement 6.5). ARM64 additionally
- * offers the Ubuntu version: 22.04 (default) or 24.04, the JetPack 7
- * (JP7) build host (jetpack7-support design §10); the choice is
- * arm64-only, so switching to x86_64 resets it to 22.04.
+ * offers the Ubuntu version: 22.04 (default) or 24.04, the build host of
+ * the JetPack 7 (JP7) and ARM64_NVIDIA targets (jetpack7-support design
+ * §10, arm64-nvidia-support Requirement 4.6); the choice is arm64-only,
+ * so switching to x86_64 resets it to 22.04.
  *
  * The Ubuntu flavor radio (ubuntu-pro-build-servers Req 4.1) always has
  * exactly one of `standard` / `pro` selected, starting at `standard`
@@ -235,9 +236,9 @@ export function LaunchServerModal({ onSuccess, onDismiss }: LaunchModalProps) {
                 detail.value as BuildServerArchitecture;
               setArchitecture(nextArchitecture);
               if (nextArchitecture !== 'arm64') {
-                // 24.04 is arm64-only (JP7): leaving ARM64 restores the
-                // 22.04 default the backend applies for every other
-                // architecture.
+                // 24.04 is arm64-only (JP7, ARM64_NVIDIA): leaving ARM64
+                // restores the 22.04 default the backend applies for every
+                // other architecture.
                 setUbuntuVersion('22.04');
               }
             }}
@@ -246,7 +247,7 @@ export function LaunchServerModal({ onSuccess, onDismiss }: LaunchModalProps) {
                 value: 'arm64',
                 label: 'ARM64',
                 description:
-                  'For ARM64 edge component builds (e.g. JP5, JP6, JP7).',
+                  'For ARM64 edge component builds (e.g. JP5, JP6, JP7, ARM64_NVIDIA).',
               },
               {
                 value: 'x86_64',
@@ -283,7 +284,7 @@ export function LaunchServerModal({ onSuccess, onDismiss }: LaunchModalProps) {
         {architecture === 'arm64' && (
           <FormField
             label="Ubuntu version"
-            description="JetPack 7 (JP7) builds require an Ubuntu 24.04 host."
+            description="JetPack 7 (JP7) and ARM64_NVIDIA builds require an Ubuntu 24.04 host."
           >
             <RadioGroup
               value={ubuntuVersion}
@@ -299,7 +300,7 @@ export function LaunchServerModal({ onSuccess, onDismiss }: LaunchModalProps) {
                 {
                   value: '24.04',
                   label: 'Ubuntu 24.04',
-                  description: 'For JetPack 7 (JP7) builds.',
+                  description: 'For JetPack 7 (JP7) and ARM64_NVIDIA builds.',
                 },
               ]}
             />
