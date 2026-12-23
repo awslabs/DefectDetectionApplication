@@ -36,6 +36,7 @@ import importlib.metadata
 import importlib.util
 from exceptions.api.triton_exceptions import TritonSetupException
 from dda_triton.constants import DDA_ROOT_FOLDER, DDA_TRITON_FOLDER
+from utils import text_generation_engines
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,32 @@ def create_virtual_env(
         logger.error(f"Exception caught while verifying model python requirements: {e}")
 
 
+def files_for_aws_dda(llamacpp_engine):
+    """The names of the files of ``/dda_triton/`` that the backend seeds
+    to ``/aws_dda``, in the order they are copied.
+
+    Every image seeds the first four. vllm_model_prep.py is the vLLM model
+    preparation script (spec: vllm-triton-inference): seeding it to
+    /aws_dda exactly like model_convertor.py lets the vLLM model component
+    recipe's Startup script find it at /aws_dda/vllm_model_prep.py.
+
+    llamacpp_model_prep.py, the preparation script of a llama.cpp model
+    component (llamacpp-engine-support), is seeded only when
+    ``llamacpp_engine`` is true, which is when the image has the llama.cpp
+    engine binary. So an image without the engine seeds exactly the files
+    it seeded before.
+    """
+    files = [
+        "model_convertor.py",
+        "convert_model_cleanup.py",
+        "model_conversion_requirements.txt",
+        "vllm_model_prep.py",
+    ]
+    if llamacpp_engine:
+        files.append("llamacpp_model_prep.py")
+    return files
+
+
 def cp_model_conversion_files():
     try:
         import shutil
@@ -148,16 +175,11 @@ def cp_model_conversion_files():
         # marshal_for_capture_template.py). That allowlist drifted out of sync
         # with the source resources_for_copy tree and omitted
         # inference_runtimes.py, so it has been replaced by a full re-sync below.
-        # vllm_model_prep.py is the vLLM model preparation script (spec:
-        # vllm-triton-inference). Seeding it to /aws_dda exactly like
-        # model_convertor.py lets the vLLM model component recipe's Startup
-        # script find it at /aws_dda/vllm_model_prep.py.
-        files_to_copy_to_aws_dda = [
-            "model_convertor.py",
-            "convert_model_cleanup.py",
-            "model_conversion_requirements.txt",
-            "vllm_model_prep.py",
-        ]
+        # The engine binary's path is read from utils.text_generation_engines,
+        # which imports the standard library only: no image imports the
+        # llama.cpp runtime package here.
+        files_to_copy_to_aws_dda = files_for_aws_dda(
+            text_generation_engines.engine_binary_executable(os.access))
         if not os.path.exists(destination_folder_dda_triton):
             os.makedirs(destination_folder_dda_triton)
             logger.info(f"Folder {destination_folder_dda_triton} created successfully.")

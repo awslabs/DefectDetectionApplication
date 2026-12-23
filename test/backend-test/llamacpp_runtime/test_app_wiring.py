@@ -32,7 +32,12 @@ Greengrass. So every test takes what it tests out of the file's source.
   listener. The modules that do not import on a host without the backend's
   packages, ``endpoints.text_generation``,
   ``endpoints.text_generation_settings`` and
-  ``utils.feature_configs_utils``, are stand-ins.
+  ``utils.feature_configs_utils``, are stand-ins. The manager's
+  ``start_reload`` records that it was called and starts no thread: the
+  real thread would wake after its start delay and request the load of
+  every repository that is staged on the host that runs the suite.
+* The real ``start_reload`` is called on a manager on the fakes, which
+  has directories of its own.
 
 No test depends on whether this host has the ``vllm`` wheel or the engine
 binary.
@@ -40,7 +45,8 @@ binary.
 Runs under ``--noconftest`` and needs pytest, FastAPI, uvicorn, Requests
 and httpx.
 
-**Validates: Requirements 3.1, 3.2, 3.8, 3.9, 3.10, 4.16, 4.18, 15.2**
+**Validates: Requirements 3.1, 3.2, 3.8, 3.9, 3.10, 4.16, 4.18, 8.1, 8.6,
+15.2**
 
 Run (finite, non-watch):
     PYTHONPATH=src/backend:test/backend-test python3 -m pytest \
@@ -60,6 +66,7 @@ from pathlib import Path
 import pytest
 
 import utils
+from llamacpp_fakes import RuntimeHarness
 from llamacpp_runtime import constants
 from llamacpp_runtime import control_server as control_server_module
 from llamacpp_runtime import manager as manager_module
@@ -76,6 +83,8 @@ BOTH_ENGINES_LINE = (
     "[LLAMACPP RUNTIME DISABLED] both the vllm package and the llama.cpp "
     "engine binary are present; only the vLLM runtime starts")
 STARTED_LINE = "llama.cpp runtime manager started."
+RELOAD_STARTED = "reload started"
+RELOAD_THREAD = "llamacpp-reload"
 FAILED_LINE = "[LLAMACPP RUNTIME STARTUP FAILED]"
 
 ROUTER_IMPORT = "from endpoints import text_generation"
@@ -454,8 +463,10 @@ class Wiring:
 
     The setting, the manager and the Control_Server are the real classes,
     each with its construction recorded. The setting reads no database:
-    its ``ensure_loaded`` returns ``setting_read``. The server's ``start``
-    binds no port and raises ``start_error`` when a test sets one.
+    its ``ensure_loaded`` returns ``setting_read``. The manager's
+    ``start_reload`` records ``"reload started"`` and starts no thread.
+    The server's ``start`` binds no port and raises ``start_error`` when a
+    test sets one.
     ``imports`` holds the name of every module an ``import`` statement of
     the function asked for.
     """
@@ -490,6 +501,10 @@ class Wiring:
                 self.arguments = (args, kwargs)
                 super().__init__(*args, **kwargs)
                 wiring.managers.append(self)
+
+            def start_reload(self, *args, **kwargs):
+                wiring.events.append(RELOAD_STARTED)
+                self.reload_arguments = (args, kwargs)
 
         class Server(control_server_module.ControlServer):
             def __init__(self, *args, **kwargs):
@@ -604,7 +619,8 @@ def test_with_the_engine_it_installs_the_manager_and_returns_the_server(
     assert wiring.servers == [server]
     assert server.manager is manager
     # The setting is read once, before anything is served, and installed
-    # in its router once the manager is installed.
+    # in its router once the manager is installed. The reload is started
+    # last: the Control_Server's port is open and the manager is installed.
     assert wiring.events == [
         "setting created",
         "setting read",
@@ -613,8 +629,11 @@ def test_with_the_engine_it_installs_the_manager_and_returns_the_server(
         ("text_generation.set_runtime", manager),
         ("feature_configs_utils.set_vllm_manager", manager),
         ("text_generation_settings.set_reasoning_setting", setting),
+        RELOAD_STARTED,
         ("log", "INFO", STARTED_LINE),
     ]
+    # With the delay and the schedule of a device.
+    assert manager.reload_arguments == ((), {})
     # The package is imported inside the function.
     assert sorted(wiring.imports) == [
         "llamacpp_runtime.control_server", "llamacpp_runtime.manager",
@@ -642,8 +661,9 @@ def test_a_setting_that_cannot_be_read_does_not_stop_the_start(wiring):
     [setting] = wiring.settings
     assert wiring.servers == [server]
     assert wiring.events.count("setting read") == 1
-    assert wiring.events[-2:] == [
+    assert wiring.events[-3:] == [
         ("text_generation_settings.set_reasoning_setting", setting),
+        RELOAD_STARTED,
         ("log", "INFO", STARTED_LINE)]
 
 
@@ -705,3 +725,62 @@ def test_a_setting_that_raises_is_contained(wiring, monkeypatch):
 
     assert_contained(wiring, "RuntimeError: no configuration database")
     assert wiring.steps() == []
+
+
+# ---------------------------------------------------------------------------
+# The reload that the start begins
+# ---------------------------------------------------------------------------
+
+
+def test_the_function_starts_the_reload_once_and_as_its_last_step():
+    function = module_function("start_llamacpp_runtime")
+    calls = [node for node in ast.walk(function)
+             if isinstance(node, ast.Call)
+             and ast.unparse(node.func).endswith("start_reload")]
+
+    [call] = calls
+    assert ast.unparse(call) == "manager.start_reload()"
+    # Nothing else in the file starts it.
+    assert occurrences("manager.start_reload()") == 1
+    # In the body of the try, right before the line that says the manager
+    # has started: a start that fails before never reaches it.
+    [attempt] = [node for node in function.body if isinstance(node, ast.Try)]
+    statements = [ast.unparse(node) for node in attempt.body]
+    position = statements.index("manager.start_reload()")
+    assert statements[position - 1] == (
+        "text_generation_settings.set_reasoning_setting(reasoning_setting)")
+    assert statements[position + 1:] == [
+        "logger.info('llama.cpp runtime manager started.')",
+        "return llamacpp_server"]
+
+
+def reload_threads():
+    return [thread for thread in threading.enumerate()
+            if thread.name == RELOAD_THREAD]
+
+
+def test_the_real_reload_is_one_thread_that_the_shutdown_ends(tmp_path):
+    runtime = RuntimeHarness(tmp_path)
+    try:
+        runtime.stage("model-a")
+        assert reload_threads() == []
+
+        runtime.manager.start_reload()
+        runtime.manager.start_reload()   # starts no second thread
+
+        [thread] = reload_threads()
+        assert thread.daemon and thread.is_alive()
+        # It waits its start delay first, and requests nothing meanwhile.
+        assert runtime.state("model-a") == "STAGED"
+
+        runtime.manager.shutdown()
+
+        assert not thread.is_alive()
+        assert reload_threads() == []
+        assert runtime.state("model-a") == "STAGED"
+        assert runtime.popen.children == []
+        # After the shutdown no reload is started.
+        runtime.manager.start_reload()
+        assert reload_threads() == []
+    finally:
+        runtime.close()

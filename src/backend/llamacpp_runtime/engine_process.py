@@ -37,13 +37,21 @@ Pure parts:
 the reasoning capabilities of the model's chat template, keeps the child's
 output, reports its exit, and stops it in two steps, the signal and the
 wait, so that a caller can signal several children before it waits for
-any.
+any. A start never leaves a child behind that nothing waits on: when a
+thread of the process cannot be started, the child is killed and waited
+for before the start fails.
+
+The child runs as a user of the engine's own, ``ENGINE_UID`` and
+``ENGINE_GID`` of the constants, with no supplementary group. That user
+owns the state directory, the key file in it and the CUDA cache directory,
+and nothing else. The ids are two literals of the package: the module
+reads no variable of the backend's environment for them, so the engine is
+the same user on every device.
 """
 import collections
 import logging
 import logging.handlers
 import os
-import re
 import secrets
 import signal
 import socket
@@ -76,11 +84,6 @@ ENGINE_DEVICE = "CUDA0"
 #: The names copied from the backend's environment when they are set.
 ENV_ALLOW_LIST = ("PATH", "LANG", "LC_ALL", "TZ", "TMPDIR")
 CUDA_CACHE_MAXSIZE = "1073741824"
-
-#: The backend's variables that name the user and the group the engine
-#: runs as.
-RUN_AS_USER_VARIABLE = "DDA_SYSTEM_USER_ID"
-RUN_AS_GROUP_VARIABLE = "DDA_SYSTEM_GROUP_ID"
 
 #: Seconds between two health polls while the engine starts.
 HEALTH_POLL_INTERVAL_S = 0.5
@@ -230,19 +233,6 @@ def _found(owner: int, mode: int) -> str:
     return " (owner uid {0}, mode {1})".format(owner, oct(stat.S_IMODE(mode)))
 
 
-def run_as_user(environ: Mapping[str, str]) -> Optional[Tuple[int, int]]:
-    """The ``(uid, gid)`` the engine runs as: ``DDA_SYSTEM_USER_ID`` and
-    ``DDA_SYSTEM_GROUP_ID`` when both are positive integers, else ``None``,
-    which means the backend's own user."""
-    ids = []
-    for name in (RUN_AS_USER_VARIABLE, RUN_AS_GROUP_VARIABLE):
-        value = (environ.get(name) or "").strip()
-        if re.fullmatch(r"[0-9]{1,10}", value) is None or int(value) <= 0:
-            return None
-        ids.append(int(value))
-    return ids[0], ids[1]
-
-
 def parse_template_capabilities(props: Any) -> TemplateCapabilities:
     """The reasoning capabilities in an answer of the engine's ``/props``,
     read as data. Raises ``ValueError`` unless the answer holds a
@@ -300,6 +290,16 @@ def describe_log_tail(log_tail: Iterable[str]) -> str:
     return "last lines of its log: " + text
 
 
+def describe_still_running(pids: Sequence[int]) -> str:
+    """The sentence for engine processes that ``SIGKILL`` did not end,
+    with the process id of each: what an unload is answered with, and
+    what a failure reason ends with."""
+    return ("the engine was still running after SIGKILL (process id{0} "
+            "{1}), and the memory of its GPU may still be in use".format(
+                "" if len(pids) == 1 else "s",
+                ", ".join(str(pid) for pid in pids)))
+
+
 def find_free_port(first: int, last: int) -> Optional[int]:
     """The first port from ``first`` to ``last`` that a test bind on
     ``127.0.0.1`` finds free, or ``None``."""
@@ -354,16 +354,14 @@ def default_log_dir(environ: Mapping[str, str]) -> Optional[str]:
     return os.path.join(work, "logs") if work else None
 
 
-def _chown_no_follow(path: str, uid: int, gid: int) -> None:
-    """``chown`` that changes a symbolic link itself, never its target. The
-    key file is in a directory that belongs to the engine's user."""
-    os.chown(path, uid, gid, follow_symlinks=False)
-
-
-def _write_key_file(path: str, key: str) -> None:
-    """Write ``key`` to a new file of mode 0600 at ``path``. An existing
-    entry is removed first and a symbolic link is never followed, for the
-    reason :func:`_chown_no_follow` gives."""
+def _write_key_file(path: str, key: str, uid: int, gid: int,
+                    fchown: Callable[[int, int, int], None]) -> None:
+    """Write ``key`` to a new file of mode 0600 at ``path`` that belongs
+    to the user ``uid`` and the group ``gid``. An existing entry is
+    removed first and a symbolic link is never followed: the file is in a
+    directory that belongs to the engine's user. The owner is set through
+    the descriptor of the file that was just created, so it is that file
+    that changes hands, whatever has its name by then."""
     try:
         os.unlink(path)
     except FileNotFoundError:
@@ -372,6 +370,7 @@ def _write_key_file(path: str, key: str) -> None:
         path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(descriptor, 0o600)
+        fchown(descriptor, uid, gid)
         os.write(descriptor, key.encode("ascii") + b"\n")
     finally:
         os.close(descriptor)
@@ -410,15 +409,30 @@ class EngineProcess:
 
     After :meth:`start`: ``port``, ``api_key`` (never logged),
     ``capabilities`` (a :class:`TemplateCapabilities`, or ``None`` when
-    unknown) and ``base_url``. At any time: ``exit_code``, ``is_running``
-    and :meth:`log_tail`.
+    unknown) and ``base_url``. At any time: ``pid``, ``exit_code``,
+    ``is_running`` and :meth:`log_tail`.
+
+    A child can still be running ``KILL_WAIT_S`` after ``SIGKILL``.
+    Nothing ends such a child, and ``is_running`` stays true for it.
+    :meth:`kill_again` and :meth:`wait_exited` let a caller try again
+    later, for several children against one deadline.
+
+    ``engine_user`` is the ``(uid, gid)`` the child runs as, with no
+    supplementary group: ``ENGINE_UID`` and ``ENGINE_GID`` of the
+    constants unless a test passes another. Every start runs the child as
+    that user and gives it the key file. There is no start as another
+    user: a child that cannot be started as it, which takes a backend
+    that may not switch users, fails the start. The state directory and
+    the CUDA cache directory are not made here. The repair of the load
+    (``ownership``) has made them and given them to that user.
 
     Injectable for tests: ``popen`` (``subprocess.Popen``),
     ``health_probe(port) -> bool``, ``props_reader(port, api_key)``,
-    ``chown(path, uid, gid)``, ``lstat(path)``, ``environ`` (the backend's
-    environment), ``clock`` (monotonic seconds), and the paths, the port
-    range and the time limits, which default to
-    :mod:`llamacpp_runtime.constants`.
+    ``fchown(descriptor, uid, gid)`` (``os.fchown``, which sets the key
+    file's owner and which a test that does not run as root replaces),
+    ``lstat(path)``, ``environ`` (the backend's environment), ``clock``
+    (monotonic seconds), and the paths, the port range and the time
+    limits, which default to :mod:`llamacpp_runtime.constants`.
     """
 
     def __init__(
@@ -428,10 +442,11 @@ class EngineProcess:
         gpu_uuid: str,
         on_exit: Optional[Callable[["EngineProcess"], None]] = None,
         *,
+        engine_user: Optional[Tuple[int, int]] = None,
         popen: Callable[..., Any] = subprocess.Popen,
         health_probe: Optional[Callable[[int], bool]] = None,
         props_reader: Optional[Callable[[int, str], Any]] = None,
-        chown: Optional[Callable[[str, int, int], None]] = None,
+        fchown: Callable[[int, int, int], None] = os.fchown,
         lstat: Callable[[str], Any] = os.lstat,
         environ: Optional[Mapping[str, str]] = None,
         server_bin: Optional[str] = None,
@@ -449,10 +464,14 @@ class EngineProcess:
         self.weights_dir = weights_dir
         self.gpu_uuid = gpu_uuid
         self._on_exit = on_exit
+        #: The user and the group the child runs as.
+        self.engine_user: Tuple[int, int] = (
+            (engine_user[0], engine_user[1]) if engine_user is not None
+            else (constants.ENGINE_UID, constants.ENGINE_GID))
         self._popen = popen
         self._health_probe = health_probe or default_health_probe
         self._props_reader = props_reader or default_props_reader
-        self._chown = chown or _chown_no_follow
+        self._fchown = fchown
         self._lstat = lstat
         self._environ = os.environ if environ is None else environ
         self.server_bin = server_bin or constants.LLAMA_SERVER_BIN
@@ -485,6 +504,9 @@ class EngineProcess:
         self._exited = threading.Event()
         self._child: Any = None
         self._exit_code: Optional[int] = None
+        #: Whether no thread waits on the child, because one could not be
+        #: started. Its exit is then recorded by whoever asks for it.
+        self._unwatched = False
         self._started = False
         self._ready = False
         self._stopping = False
@@ -509,7 +531,15 @@ class EngineProcess:
         return self._exit_code
 
     @property
+    def pid(self) -> Optional[int]:
+        """The child's process id; ``None`` when no child was started."""
+        child = self._child
+        return child.pid if child is not None else None
+
+    @property
     def is_running(self) -> bool:
+        if self._unwatched:
+            self._wait_unwatched(0.0)
         return self._child is not None and not self._exited.is_set()
 
     def log_tail(self) -> List[str]:
@@ -541,15 +571,8 @@ class EngineProcess:
         if cancel is None:
             cancel = threading.Event()
 
-        run_as = run_as_user(self._environ)
-        if run_as is None:
-            logger.warning(
-                "llama.cpp model %s: %s and %s are not both positive "
-                "integers; the engine runs as the backend's user",
-                self.model_name, RUN_AS_USER_VARIABLE, RUN_AS_GROUP_VARIABLE)
-        self._check_working_directory(
-            run_as[0] if run_as is not None else os.geteuid())
-        self._prepare_files(run_as)
+        self._check_working_directory(self.engine_user[0])
+        self._prepare_files()
         self.port = find_free_port(*self._port_range)
         if self.port is None:
             raise EngineStartError(
@@ -559,7 +582,7 @@ class EngineProcess:
 
         if self._stopping or cancel.is_set():
             raise EngineStartCancelled(self._cancelled_text())
-        self._spawn(run_as)
+        self._spawn()
         try:
             self._wait_until_healthy(cancel)
             self._read_capabilities()
@@ -600,20 +623,15 @@ class EngineProcess:
                 "the engine's working directory {0} is refused: {1}".format(
                     self.working_directory, refusal))
 
-    def _prepare_files(self, run_as: Optional[Tuple[int, int]]) -> None:
-        """The state directory and the CUDA cache directory with mode 0700,
-        a new key in a file of mode 0600, and the engine's user as their
-        owner when it is not the backend's."""
+    def _prepare_files(self) -> None:
+        """A new key in a file of mode 0600 that belongs to the engine's
+        user, in the state directory that the repair of the load has
+        prepared. No directory is made here, and no owner or mode is set
+        by a path."""
         try:
-            for directory in (self.state_dir, self.cuda_cache_dir):
-                os.makedirs(directory, mode=0o700, exist_ok=True)
-                os.chmod(directory, 0o700)
             self.api_key = secrets.token_urlsafe(32)
-            _write_key_file(self.key_file, self.api_key)
-            if run_as is not None:
-                for path in (self.state_dir, self.key_file,
-                             self.cuda_cache_dir):
-                    self._chown(path, run_as[0], run_as[1])
+            _write_key_file(self.key_file, self.api_key, self.engine_user[0],
+                            self.engine_user[1], self._fchown)
         except OSError as error:
             raise EngineStartError(
                 ENGINE_START_FAILED,
@@ -621,17 +639,20 @@ class EngineProcess:
                 "directory could not be prepared: {0}".format(
                     _error_text(error))) from error
 
-    def _spawn(self, run_as: Optional[Tuple[int, int]]) -> None:
+    def _spawn(self) -> None:
         argv = build_argv(self.spec, self.weights_dir, self.port,
                           self.key_file, self.server_bin)
+        # As the engine's user at every start, with no supplementary
+        # group. The ids are passed as numbers, so no account is looked
+        # up.
         options: Dict[str, Any] = dict(
             cwd=self.working_directory,
             env=build_env(self._environ, self.gpu_uuid, self.state_dir,
                           self.cuda_cache_dir),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, close_fds=True, start_new_session=True)
-        if run_as is not None:
-            options.update(user=run_as[0], group=run_as[1], extra_groups=[])
+            stderr=subprocess.STDOUT, close_fds=True, start_new_session=True,
+            user=self.engine_user[0], group=self.engine_user[1],
+            extra_groups=[])
         logger.info("llama.cpp model %s: starting the engine on GPU %s: %s",
                     self.model_name, self.gpu_uuid, " ".join(argv))
         try:
@@ -642,14 +663,57 @@ class EngineProcess:
                 "the engine could not be started: {0}".format(
                     _error_text(error))) from error
         self._child = child
-        self._reader = threading.Thread(
-            target=self._read_output, args=(child.stdout,),
-            name="llamacpp-{0}-log".format(self.model_name), daemon=True)
-        self._reader.start()
-        threading.Thread(
-            target=self._wait_for_exit, args=(child,),
-            name="llamacpp-{0}-wait".format(self.model_name),
-            daemon=True).start()
+        thread = "the thread that reads the engine's output"
+        try:
+            reader = threading.Thread(
+                target=self._read_output, args=(child.stdout,),
+                name="llamacpp-{0}-log".format(self.model_name), daemon=True)
+            reader.start()
+            self._reader = reader
+            thread = "the thread that waits for the engine's exit"
+            threading.Thread(
+                target=self._wait_for_exit, args=(child,),
+                name="llamacpp-{0}-wait".format(self.model_name),
+                daemon=True).start()
+        except Exception as error:  # noqa: BLE001 - no thread, whatever the cause
+            raise self._unwatched_start_error(
+                child, thread, error) from error
+
+    def _unwatched_start_error(self, child: Any, thread: str,
+                               error: BaseException) -> EngineStartError:
+        """A thread of this process could not be started, so no thread
+        waits on the child. The child is killed and waited for here, on
+        the calling thread, for ``KILL_WAIT_S`` at most, and the exit that
+        this wait saw is recorded, so that the process does not count as
+        running. Returns the error of the start, which names a child that
+        is still running after the wait."""
+        self._unwatched = True
+        try:
+            child.kill()
+        except OSError:
+            pass  # it has just exited
+        detail = "{0} could not be started: {1}".format(
+            thread, _error_text(error))
+        if not self._wait_unwatched(KILL_WAIT_S):
+            detail = "{0}; {1}".format(
+                detail, describe_still_running([child.pid]))
+        return EngineStartError(ENGINE_START_FAILED, detail)
+
+    def _wait_unwatched(self, seconds: float) -> bool:
+        """For a child that no thread waits on: wait for its exit,
+        ``seconds`` at most, and record it. True once it has exited."""
+        if self._exited.is_set():
+            return True
+        try:
+            code = self._child.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return False
+        with self._lock:
+            self._exit_code = code
+            self._exited.set()
+        logger.info("llama.cpp model %s: the engine exited with exit code %s",
+                    self.model_name, code)
+        return True
 
     def _wait_until_healthy(self, cancel: threading.Event) -> None:
         deadline = self._clock() + self._start_timeout_s
@@ -856,3 +920,26 @@ class EngineProcess:
             except OSError:
                 pass  # it has just exited
         return self._exited.wait(KILL_WAIT_S)
+
+    def kill_again(self) -> None:
+        """Send ``SIGKILL`` to a child that an earlier stop left running,
+        and return at once. With :meth:`wait_exited` a caller signals
+        several such children before it waits for any."""
+        child = self._child
+        if child is None or not self.is_running:
+            return
+        try:
+            child.kill()
+        except OSError:
+            pass  # it has just exited
+
+    def wait_exited(self, deadline: float) -> bool:
+        """Wait for the child's exit until ``deadline``, a value of the
+        clock, and send no signal. True once the child has exited, or
+        when none was started."""
+        if self._child is None:
+            return True
+        remaining = max(0.0, deadline - self._clock())
+        if self._unwatched:
+            return self._wait_unwatched(remaining)
+        return self._exited.wait(remaining)

@@ -25,6 +25,9 @@ of its own, installed through ``set_reasoning_setting``.
   that is no JSON object answer 422 with a finding on ``level``; a
   non-empty body that is sent as JSON, or with no content type, and is no
   JSON answers 400 from the app's handler. Nothing is stored either way.
+* The 422 is one fixed text, ``INVALID_LEVEL_REASON``, for every refused
+  value. It holds nothing of the request and nothing of the text of the
+  error that the setting raised, and it names the runtime's four levels.
 * A read that failed is tried again by the next request, and a write that
   fails answers 503 with the level unchanged.
 * The account of the request's credential is stored with a change. With
@@ -37,6 +40,8 @@ Needs the backend application, so it runs in the backend image.
 
 **Validates: Requirements 4.16, 4.18, 4.19, 17.8**
 """
+import ast
+import inspect
 import os
 
 # The DAO layer builds its database paths from COMPONENT_WORK_PATH when it
@@ -55,13 +60,18 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from dao.sqlite_db.sqlite_db_operations import Base  # noqa: E402
 from endpoints import text_generation_settings  # noqa: E402
-from endpoints.text_generation_settings import _body_from_bytes  # noqa: E402
+from endpoints.text_generation_settings import (  # noqa: E402
+    INVALID_LEVEL_REASON,
+    _body_from_bytes,
+)
 from exceptions.handlers.exception_handlers import (  # noqa: E402
     http_exception_handler,
     request_validation_exception_handler,
 )
+from llamacpp_runtime.constants import REASONING_EFFORT_LEVELS  # noqa: E402
 from llamacpp_runtime.reasoning_setting import (  # noqa: E402
     ReasoningEffortSetting,
+    ReasoningSettingUnavailable,
 )
 from local_auth import config as local_login_config  # noqa: E402
 from stream_ingest.models import DeviceSetting  # noqa: E402
@@ -205,8 +215,8 @@ def assert_refused(response, client, database):
     """422 with the finding on ``level``, and nothing changed."""
     assert response.status_code == 422, response.text
     assert response.json() == {
-        "message": REFUSAL,
-        "findings": [{"field": "level", "reason": REFUSAL}],
+        "message": INVALID_LEVEL_REASON,
+        "findings": [{"field": "level", "reason": INVALID_LEVEL_REASON}],
     }
     assert database.row() is None
     assert client.get(SETTINGS).json() == document("high")
@@ -395,6 +405,117 @@ def test_a_refused_put_leaves_the_stored_level(client, database):
     assert (refused.status_code, malformed.status_code) == (422, 400)
     assert database.row() == ({"level": "low", "updatedBy": None}, NOW_MS)
     assert client.get(SETTINGS).json() == document("low", NOW_MS, None)
+
+
+# ---------------------------------------------------------------------------
+# The fixed text of the 422
+# ---------------------------------------------------------------------------
+
+
+class SettingDouble:
+    """Stands in for the installed setting: ``set()`` raises ``error``."""
+
+    def __init__(self, error):
+        self.error = error
+        self.calls = []
+
+    def ensure_loaded(self):
+        return True
+
+    def set(self, level, actor=None):
+        self.calls.append((level, actor))
+        raise self.error
+
+
+def test_the_refusal_is_one_fixed_text_that_names_the_runtimes_levels():
+    """The route's module holds the sentence as a literal, because it
+    imports nothing of the runtime when it is imported. The levels are
+    the runtime's all the same."""
+    assert INVALID_LEVEL_REASON == REFUSAL
+    assert INVALID_LEVEL_REASON == (
+        "level must be one of " + ", ".join(REASONING_EFFORT_LEVELS))
+    assert list(REASONING_EFFORT_LEVELS) == LEVELS
+
+
+@pytest.mark.parametrize("content", [
+    b'{"level": "medium-4711"}',
+    b'{"level": 4711}',
+    b'{"level": ["value-4711"]}',
+    b'{"level": {"value-4711": 4711}}',
+    b'{"level": null}',
+    b'{"other-4711": "low"}',
+    b'["value-4711"]',
+    b"",
+], ids=["string", "number", "list", "object", "null", "no-level",
+        "no-object", "empty"])
+def test_every_refused_value_gets_the_same_body_with_nothing_of_the_request(
+        client, database, content):
+    response = client.put(REASONING_EFFORT, content=content, headers=JSON)
+
+    assert response.status_code == 422, response.text
+    assert response.json() == {
+        "message": INVALID_LEVEL_REASON,
+        "findings": [{"field": "level", "reason": INVALID_LEVEL_REASON}],
+    }
+    assert response.json() == {
+        "message": "level must be one of off, low, high, xhigh",
+        "findings": [{
+            "field": "level",
+            "reason": "level must be one of off, low, high, xhigh"}],
+    }
+    assert "4711" not in response.text
+    assert database.row() is None
+
+
+def test_a_refusal_holds_nothing_of_the_text_of_the_settings_error(
+        app, install):
+    """The setting decides whether a level is valid. The route answers
+    its ``ValueError`` and reads nothing from it."""
+    setting = SettingDouble(ValueError(
+        "another text 4711: /aws_dda/configuration.db, line 12"))
+    install(setting)
+
+    response = TestClient(app).put(REASONING_EFFORT, json={"level": "low"})
+
+    assert setting.calls == [("low", None)]
+    assert response.status_code == 422, response.text
+    assert response.json() == {
+        "message": INVALID_LEVEL_REASON,
+        "findings": [{"field": "level", "reason": INVALID_LEVEL_REASON}],
+    }
+    for part in ("another", "4711", "aws_dda", "line 12"):
+        assert part not in response.text
+
+
+def test_the_handler_binds_no_name_to_the_value_error():
+    """Nothing can be read from an error that has no name."""
+    tree = ast.parse(inspect.getsource(text_generation_settings))
+    [handler] = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "put_reasoning_effort"]
+    clauses = [
+        node for node in ast.walk(handler)
+        if isinstance(node, ast.ExceptHandler)
+        and isinstance(node.type, ast.Name) and node.type.id == "ValueError"]
+
+    assert len(clauses) == 1
+    assert clauses[0].name is None
+
+
+def test_the_503_carries_the_sentence_of_the_settings_error_as_before(
+        app, install):
+    setting = SettingDouble(ReasoningSettingUnavailable(
+        "The reasoning effort low could not be stored (OperationalError)"))
+    install(setting)
+
+    response = TestClient(app).put(REASONING_EFFORT, json={"level": "low"})
+
+    assert response.status_code == 503, response.text
+    body = response.json()
+    assert set(body) == {"message", "request_id"}
+    assert body["message"] == (
+        "The reasoning effort low could not be stored (OperationalError)")
 
 
 # ---------------------------------------------------------------------------
