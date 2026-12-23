@@ -129,7 +129,7 @@ Feature floors are entered after the validation, in a separate change (task 17).
     - `test/backend-test/portal_builds/test_arm64_nvidia_build_target.py` (new), and the frozen target tables of `test_preflight_target_matrix_properties.py`, `test_jp7_os_release_unit.py`, `test_execution_failure_preservation.py` and `test_preflight_agent_contract.py`
     - **Validates: Requirements 4.5, 4.6, 4.7**
   - [ ] 7.4 Offer the target in the frontend
-    - `pages/builds/types.ts`, `pages/builds/BuildsPage.tsx`, `components/BuildInfrastructureSettings.tsx`, and their tests
+    - `pages/builds/types.ts` and `pages/builds/BuildsPage.tsx` (the option after `JP7`), the two constraint texts of `components/BuildInfrastructureSettings.tsx`, whose target fields are free text that the backend validates, and their tests
     - _Requirements: 4.8_
 
 - [ ] 8. Architecture vocabulary
@@ -141,11 +141,12 @@ Feature floors are entered after the validation, in a separate change (task 17).
   - [ ] 8.2 Write the compatibility test
     - **Property 4: Compatibility is exact-name matching**
     - Backend, `edge-cv-portal/backend/tests/test_arm64_nvidia_compatibility.py`: every pair of supported architecture set and recorded architecture, including no recorded architecture, for the plugin gate and the vLLM gate; the plugin gate on the deployment route; the preflight's `variant`
-    - Frontend: every pair of LocalServer variant and recorded architecture, including no recorded architecture, in the deployment screen's `pages/deployments/archCompatibility.ts`, which is where a LocalServer or model component is matched to a device
+    - Frontend, `pages/deployments/archCompatibility.property.test.ts`: every pair of LocalServer name and recorded architecture, including no recorded architecture, through `inferComponentTargetArchs` and `isInferredArchCompatibleWithAllDevices` of `pages/deployments/archCompatibility.ts`, which is where a LocalServer or model component is matched to a device; and that the verdict for every architecture other than `arm64_nvidia` is the one of before. `pages/CreateDeployment.archFilter.test.tsx` renders the deployment screen for the same cases
     - **Validates: Requirements 7.2, 7.3, 7.4**
-  - [ ] 8.3 Add `arm64_nvidia` to the infrastructure and frontend lists
-    - `lib/context-helpers.ts`, `lib/node-designer-stack.ts`; `pages/DeviceDetail.tsx`, `pages/workflows/types.ts`, `pages/workflows/WorkflowToolbar.tsx`, `pages/node-designer/types.ts`, `pages/node-designer/PluginDetail.tsx`; labels as in design section 12
-    - _Requirements: 7.1, 7.6, 8.6, 11.3_
+  - [ ] 8.3 Add `arm64_nvidia` to the infrastructure and frontend lists, and to the deployment screen
+    - `lib/context-helpers.ts`, `lib/node-designer-stack.ts`; `pages/DeviceDetail.tsx` (the option and the suggestion from the LocalServer's name), `pages/workflows/types.ts`, `pages/workflows/WorkflowToolbar.tsx`, `pages/node-designer/types.ts`, `pages/node-designer/PluginDetail.tsx` (its fallback registry leaves `arm64_nvidia` out, as it leaves `arm64_jp7` out); labels as in design section 12
+    - The deployment screen: `pages/deployments/archCompatibility.ts` gives `arm64_nvidia` for the `arm64Nvidia` LocalServer and for names that end in `-arm64-cuda`, and holds the rule for name-inferred components; `pages/CreateDeployment.tsx` applies it and names the arm64 NVIDIA LocalServer and its models in the warning about devices without a recorded architecture
+    - _Requirements: 7.1, 7.2, 7.3, 7.4, 7.6, 8.6, 11.3_
   - [ ] 8.4 Extend `edge-cv-portal/backend/tests/test_quick_setup_arch_recording.py`
     - A reported `arm64_nvidia` is recorded; a value outside the set is not
     - _Requirements: 7.5, 13.3_
@@ -178,7 +179,8 @@ Feature floors are entered after the validation, in a separate change (task 17).
 
 - [ ] 11. Plugins
   - [ ] 11.1 Publish the plugin build image
-    - `edge-cv-portal/plugin-build-images/build-and-push.sh`: `arm64_nvidia` in `ALL_ARCHES`, platform `linux/arm64`, built from `Dockerfile.arm64_jp7`
+    - `edge-cv-portal/plugin-build-images/build-and-push.sh`: `arm64_nvidia` in `ALL_ARCHES`, platform `linux/arm64`, built from `Dockerfile.arm64_jp7` through the function `dockerfile_for`, tag `arm64_nvidia`
+    - `edge-cv-portal/tests/plugin_build_images.bats`: the script with stand-ins for `aws` and `docker`; the image itself is built and pushed in task 16.1
     - _Requirements: 10.1_
   - [ ] 11.2 Add the architecture to the Node Designer
     - The plugin build and deployment paths, and the bundled plugin availability of `catalog/bundled_plugins.py` without plugins that need a Jetson interface
@@ -187,12 +189,13 @@ Feature floors are entered after the validation, in a separate change (task 17).
 - [ ] 12. Sharing, telemetry and labels
   - `shared_components.py`: the `arm64Nvidia` entry (platform `linux/arm64`) and the platform key a shared component is recorded under
   - `telemetry/health.py`, `workflow_debug/views.py` and `workflow_debug/__init__.py` are not changed: their one notice is about the `amd64Nvidia` recipe, and a test pins that it is not shown for `arm64_nvidia`
-  - `components/telemetry/HealthPanel.tsx`, `components/debug/DebugSessionsTable.tsx`, `pages/debug/DebugSessions.tsx`, and their tests
+  - `components/telemetry/HealthPanel.tsx`, `components/debug/DebugSessionsTable.tsx` and `pages/debug/DebugSessions.tsx` hold no label or variant map of their own and are not changed; a test of `DebugSessions` pins that the notice is not shown for `arm64_nvidia`. The labels of the frontend are in 8.3
   - _Requirements: 11.1, 11.2, 11.3_
 
 - [ ] 13. Vocabulary coverage test
   - **Property 5: Mirrored maps stay in step**
-  - A test that scans the Portal's backend, infrastructure and frontend sources and fails when a fixed architecture set names `arm64_jp7` without `arm64_nvidia`, or a publish-target map names a JetPack 7 id without its `arm64-cuda` counterpart; JetPack-only sites are listed in the test with a reason
+  - `edge-cv-portal/backend/tests/test_arm64_nvidia_vocabulary_coverage.py` reads the Portal's backend, layer, infrastructure and frontend sources, the plugin build image script and the device's `environment.py`, and fails when a line of code names a JetPack 7 id (an architecture, a LocalServer, a Publish_Target, a Build_Target) without its arm64 NVIDIA counterpart in the same block, a run of lines without a blank line; JetPack-only sites are listed in the test with a reason, and an entry that is not needed any more fails
+  - The same test reads the publish-target maps and the maps that lead to them as literals: `arm64-cuda` and `onnx-arm64-cuda` resolve to `arm64Nvidia` and `aarch64`
   - **Validates: Requirements 7.1, 8.2, 13.5**
 
 - [ ] 14. Checkpoint: all suites
