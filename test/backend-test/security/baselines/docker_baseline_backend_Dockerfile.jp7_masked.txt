@@ -281,10 +281,82 @@ RUN pip install --no-cache-dir 'setuptools<81'
 # on JP7 (no cuda114/trt8 staging stages — see the header comment).
 ARG ONNXRUNTIME_SPEC=onnxruntime==1.16.3
 ARG ONNXRUNTIME_GPU=0
+# The arm64 NVIDIA target (aws.edgeml.dda.LocalServer.arm64Nvidia: arm64 hosts
+# with an NVIDIA GPU, no Jetson Linux; spec arm64-nvidia-support) builds from
+# this Dockerfile with GPU code for its own compute capabilities. For it
+# build-custom.sh passes two arguments that stay empty for JetPack 7:
+#   ORT_CUDA_ARCHITECTURES  the CUDA architectures of the GPU build, as CMake
+#                           takes them ("121"). Empty: the install script's
+#                           default for JetPack 7, 110 (Thor).
+#   ORT_WHEEL_LINE          the target's onnxruntime wheel line ("arm64nvidia").
+#                           Its wheel has the file name of the JetPack 7 wheel
+#                           and other bytes, so the line has a manifest of its
+#                           own, which build-custom.sh stages beside the wheel
+#                           in edge_ml1_p_camera_management/onnxruntime-wheels/.
+#                           The install script reads the manifest that
+#                           ORT_MANIFEST_FILE names: the version, the release
+#                           commit of a source build and the sha256 of a staged
+#                           wheel. Empty: the JetPack manifest beside the script.
+ARG ORT_CUDA_ARCHITECTURES=""
+ARG ORT_WHEEL_LINE=""
 RUN if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
-        JETPACK_MAJOR=7 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
+        if [ -n "$ORT_WHEEL_LINE" ]; then \
+            ORT_MANIFEST_FILE="${PWD%/}/edge_ml1_p_camera_management/onnxruntime-wheels/onnxruntime-wheels-${ORT_WHEEL_LINE}.manifest"; \
+            if [ ! -f "$ORT_MANIFEST_FILE" ]; then \
+                echo "ERROR: the manifest of the onnxruntime wheel line '${ORT_WHEEL_LINE}' is not staged: ${ORT_MANIFEST_FILE} is missing (build-custom.sh copies it there)"; \
+                exit 1; \
+            fi; \
+            export ORT_MANIFEST_FILE; \
+        fi; \
+        CUDA_ARCHITECTURES="${ORT_CUDA_ARCHITECTURES}" JETPACK_MAJOR=7 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
     else \
         pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
+    fi
+# ── GPU code gate: onnxruntime's CUDA provider (arm64-nvidia-support) ──────
+# ARM64_NVIDIA_COMPUTE_CAPS is the list of CUDA compute capabilities that the
+# arm64 NVIDIA target supports (ARM64_NVIDIA_COMPUTE_CAPS of
+# scripts/build-target-derivation.sh, space-separated, "12.1"). build-custom.sh
+# passes it for that target only. Empty, as for JetPack 7, skips this gate and
+# the vLLM one below.
+#
+# The JetPack 7 build of this provider carries GPU code for Thor alone
+# (sm_110) and no PTX. On a GPU of another generation a session still lists
+# the CUDA provider and every inference then fails (cudaErrorSymbolNotFound),
+# so a wheel of the wrong line must fail the build here and not on the device.
+#
+# The rule, for each capability M.m of the list: the library's compiled GPU
+# code (`cuobjdump --list-elf`) must name an architecture sm_M<n> with n from
+# 0 to m and no letter suffix. For 12.1 that is sm_120 or sm_121: code built
+# for an earlier minor version of the same major version runs. Code of
+# another major version does not, a variant with a letter suffix (sm_120a) is
+# specific to its own architecture, and PTX is not counted, because a library
+# may carry it for a part of its kernels only. CUOBJDUMP names another
+# cuobjdump for the tests of this step. No build sets it.
+ARG ARM64_NVIDIA_COMPUTE_CAPS=""
+RUN if [ "$ONNXRUNTIME_GPU" = "1" ] && [ -n "$ARM64_NVIDIA_COMPUTE_CAPS" ]; then \
+        lib=$(python3 -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), 'capi', 'libonnxruntime_providers_cuda.so'))") || \
+            { echo "ERROR: cannot locate the CUDA provider library of onnxruntime"; exit 1; }; \
+        archs=$("${CUOBJDUMP:-/usr/local/cuda/bin/cuobjdump}" --list-elf "$lib" | grep -oE 'sm_[0-9]+[a-z]*' | sort -u | tr '\n' ' '); \
+        archs=${archs% }; \
+        for cap in $ARM64_NVIDIA_COMPUTE_CAPS; do \
+            case "$cap" in \
+                *[!0-9.]*|.*|*.|*.*.*) echo "ERROR: malformed compute capability '$cap' in ARM64_NVIDIA_COMPUTE_CAPS"; exit 1 ;; \
+                *.*) ;; \
+                *) echo "ERROR: malformed compute capability '$cap' in ARM64_NVIDIA_COMPUTE_CAPS"; exit 1 ;; \
+            esac; \
+            major=${cap%%.*}; minor=${cap#*.}; found=""; n=0; \
+            while [ "$n" -le "$minor" ]; do \
+                case " $archs " in *" sm_${major}${n} "*) found="${found:+$found }sm_${major}${n}" ;; esac; \
+                n=$((n + 1)); \
+            done; \
+            if [ -z "$found" ]; then \
+                echo "ERROR: $lib contains no GPU code that runs on compute capability $cap (needs sm_${major}0 to sm_${major}${minor}; it carries: ${archs:-none})"; \
+                exit 1; \
+            fi; \
+            echo "GPU code gate: $lib carries $found, which runs on compute capability $cap"; \
+        done; \
+    else \
+        echo "onnxruntime GPU code gate skipped (ONNXRUNTIME_GPU=${ONNXRUNTIME_GPU}, ARM64_NVIDIA_COMPUTE_CAPS=${ARM64_NVIDIA_COMPUTE_CAPS})"; \
     fi
 
 # ── PyTorch cu130 stack for the vLLM source build (Req 2.1, 2.3, 2.6) ──────
@@ -325,11 +397,61 @@ RUN if [ "$VLLM_ENABLE" = "1" ]; then \
 # NOTE: no ENV VLLM_USE_V1 here (unlike Dockerfile.jp6): v0.11.2 removed the
 # V0 engine and the env var; the classic API surface is provided by the
 # build script's compatibility subclass instead.
+#
+# VLLM_CUDA_ARCHITECTURES (arm64-nvidia-support): the compute capabilities the
+# wheel is compiled for, as torch writes them ("12.1"). build-custom.sh passes
+# it for the arm64 NVIDIA target only. Empty, as for JetPack 7: the build
+# script's default, 11.0 (Thor).
 ARG VLLM_VERSION=v0.11.2
+ARG VLLM_CUDA_ARCHITECTURES=""
 RUN if [ "$VLLM_ENABLE" = "1" ]; then \
-        VLLM_VERSION=${VLLM_VERSION} ./edge_ml1_p_camera_management/install_vllm_gpu.sh; \
+        CUDA_ARCHITECTURES="${VLLM_CUDA_ARCHITECTURES}" VLLM_VERSION=${VLLM_VERSION} ./edge_ml1_p_camera_management/install_vllm_gpu.sh; \
     else \
         echo "vLLM layer skipped (VLLM_ENABLE=${VLLM_ENABLE})"; \
+    fi
+# ── GPU code gate: vLLM's compiled extensions (arm64-nvidia-support) ───────
+# The rule of the onnxruntime GPU code gate above, for each capability of
+# ARM64_NVIDIA_COMPUTE_CAPS, on the two extensions that follow the requested
+# architecture: vllm/_C.abi3.so and vllm/_moe_C.abi3.so. Skipped when the list
+# is empty, as for JetPack 7.
+#
+# A vLLM built for another GPU generation loads a model and returns text
+# without reporting an error, and the text is wrong. Measured on a 12.1 GPU
+# with the Thor build (.kiro/specs/arm64-nvidia-support/verification-notes.md,
+# task 1.5): the CUDA kernels of _C and _moe_C fail there with "no kernel
+# image is available for execution on the device".
+#   - A build for 12.1 yields sm_120, not sm_121: vLLM's build takes the
+#     nearest architecture it supports. So the gate does not ask for sm_121.
+#   - The Thor build carries sm_89 and sm_90 code and PTX beside its sm_110
+#     code and still fails on a 12.1 GPU. So neither counts.
+#   - The flash-attention extensions (vllm/vllm_flash_attn/) are built for a
+#     fixed architecture with PTX and run as they are. They are not checked.
+RUN if [ "$VLLM_ENABLE" = "1" ] && [ -n "$ARM64_NVIDIA_COMPUTE_CAPS" ]; then \
+        vllm_dir=$(python3 -c "import importlib.util, os; print(os.path.dirname(importlib.util.find_spec('vllm').origin))") || \
+            { echo "ERROR: cannot locate the installed vllm package"; exit 1; }; \
+        for lib in "$vllm_dir/_C.abi3.so" "$vllm_dir/_moe_C.abi3.so"; do \
+            archs=$("${CUOBJDUMP:-/usr/local/cuda/bin/cuobjdump}" --list-elf "$lib" | grep -oE 'sm_[0-9]+[a-z]*' | sort -u | tr '\n' ' '); \
+            archs=${archs% }; \
+            for cap in $ARM64_NVIDIA_COMPUTE_CAPS; do \
+                case "$cap" in \
+                    *[!0-9.]*|.*|*.|*.*.*) echo "ERROR: malformed compute capability '$cap' in ARM64_NVIDIA_COMPUTE_CAPS"; exit 1 ;; \
+                    *.*) ;; \
+                    *) echo "ERROR: malformed compute capability '$cap' in ARM64_NVIDIA_COMPUTE_CAPS"; exit 1 ;; \
+                esac; \
+                major=${cap%%.*}; minor=${cap#*.}; found=""; n=0; \
+                while [ "$n" -le "$minor" ]; do \
+                    case " $archs " in *" sm_${major}${n} "*) found="${found:+$found }sm_${major}${n}" ;; esac; \
+                    n=$((n + 1)); \
+                done; \
+                if [ -z "$found" ]; then \
+                    echo "ERROR: $lib contains no GPU code that runs on compute capability $cap (needs sm_${major}0 to sm_${major}${minor}; it carries: ${archs:-none})"; \
+                    exit 1; \
+                fi; \
+                echo "GPU code gate: $lib carries $found, which runs on compute capability $cap"; \
+            done; \
+        done; \
+    else \
+        echo "vLLM GPU code gate skipped (VLLM_ENABLE=${VLLM_ENABLE}, ARM64_NVIDIA_COMPUTE_CAPS=${ARM64_NVIDIA_COMPUTE_CAPS})"; \
     fi
 
 # Triton (the torch/vLLM JIT compiler, pinned triton==3.5.0 above) ships its
