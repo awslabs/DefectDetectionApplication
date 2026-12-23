@@ -44,9 +44,9 @@ Feature floors are entered after the validation, in a separate change (task 17).
     - Re-baseline `test/backend-test/build_save_pkgs/baselines/build_custom_save_masked.txt` by the existing protocol: the edit moves it
     - _Requirements: 1.4, 2.1, 2.2, 2.3, 2.4, 2.5_
   - [ ] 2.4 Build ONNX Runtime and vLLM for the supported compute capabilities (amended D1)
-    - `Dockerfile.jp7`: the `ORT_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_onnxruntime_gpu.sh` as `CUDA_ARCHITECTURES`
+    - `Dockerfile.jp7`: the `ORT_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_onnxruntime_gpu.sh` as `CUDA_ARCHITECTURES` when it is not empty
     - The `arm64nvidia` line: its manifest `scripts/onnxruntime-wheels-arm64nvidia.manifest`, with one row for line 7 that holds the sha256 of the wheel the spike built, and its key `onnxruntime-wheels/arm64nvidia/`; `Dockerfile.jp7` gets the `ORT_WHEEL_LINE` build argument, empty by default, and names the staged manifest in `ORT_MANIFEST_FILE`. `install_onnxruntime_gpu.sh`, `onnxruntime_wheel_manifest.sh` and `onnxruntime-wheels.manifest` do not change: nothing under `src/backend/edge_ml1_p_camera_management/` does
-    - `Dockerfile.jp7`: the `VLLM_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_vllm_gpu.sh` as `CUDA_ARCHITECTURES`, in torch's form (task 1.5)
+    - `Dockerfile.jp7`: the `VLLM_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_vllm_gpu.sh` as `CUDA_ARCHITECTURES` when it is not empty, in torch's form (task 1.5)
     - `Dockerfile.jp7`: the `ARM64_NVIDIA_COMPUTE_CAPS` build argument, empty by default, and two gates with one rule (task 1.5), one directly after the ONNX Runtime step and one directly after the vLLM step: the build fails when a library's compiled GPU code names, for a capability `M.m` of the list, no architecture `sm_M<n>` with `n` from 0 to `m` and no letter suffix. The libraries are the CUDA provider of ONNX Runtime, and `vllm/_C.abi3.so` and `vllm/_moe_C.abi3.so`
     - Re-capture the JP7 Dockerfile baselines by the existing protocol; the JP7 image's contents do not change
     - _Requirements: 2.4, 2.6, 2.7, 2.8, 13.1_

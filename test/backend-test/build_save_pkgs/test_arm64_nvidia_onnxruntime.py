@@ -710,11 +710,15 @@ class TestDockerfileOnnxruntimeInstall:
         return sh(ort_install_run(), image, env)
 
     def test_jetpack_7_builds_for_thor_from_the_jetpack_manifest_as_before(self, image):
-        """**Validates: Requirements 2.7**"""
+        """The install script gets neither variable, as before the arguments
+        existed: an exported CUDA_ARCHITECTURES, even an empty one, would
+        reach the build tools that the script starts.
+
+        **Validates: Requirements 2.7**"""
         rc, out = self.run(image, self.JETPACK_7)
         assert rc == 0, out
         assert out.splitlines() == [
-            "received CUDA_ARCHITECTURES=[] ORT_MANIFEST_FILE=[<unset>]",
+            "received CUDA_ARCHITECTURES=[<unset>] ORT_MANIFEST_FILE=[<unset>]",
             "builds JETPACK_MAJOR=[7] CUDA_ARCHITECTURES=[110]",
             f"manifest=[{image / 'edge_ml1_p_camera_management' / 'onnxruntime-wheels.manifest'}]",
             _row_text(jetpack_row("7")),
@@ -764,10 +768,13 @@ class TestDockerfileVllmInstall:
             "VLLM_ENABLE": enable, "VLLM_VERSION": "v0.11.2", "VLLM_CUDA_ARCHITECTURES": architectures})
 
     def test_jetpack_7_builds_vllm_for_thor_as_before(self, image):
-        """**Validates: Requirements 2.7**"""
+        """The build script does not get the variable, as before the argument
+        existed.
+
+        **Validates: Requirements 2.7**"""
         rc, out = self.run(image, "")
         assert (rc, out.splitlines()) == (0, [
-            "received CUDA_ARCHITECTURES=[]",
+            "received CUDA_ARCHITECTURES=[<unset>]",
             "builds VLLM_VERSION=[v0.11.2] CUDA_ARCHITECTURES=[11.0]",
         ]), out
 

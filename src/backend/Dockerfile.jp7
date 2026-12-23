@@ -288,8 +288,10 @@ ARG ONNXRUNTIME_GPU=0
 # this Dockerfile with GPU code for its own compute capabilities. For it
 # build-custom.sh passes two arguments that stay empty for JetPack 7:
 #   ORT_CUDA_ARCHITECTURES  the CUDA architectures of the GPU build, as CMake
-#                           takes them ("121"). Empty: the install script's
-#                           default for JetPack 7, 110 (Thor).
+#                           takes them ("121"), handed to the install script
+#                           as CUDA_ARCHITECTURES. Empty: the variable is not
+#                           set, as before this argument existed, and the
+#                           script takes its default for JetPack 7, 110 (Thor).
 #   ORT_WHEEL_LINE          the target's onnxruntime wheel line ("arm64nvidia").
 #                           Its wheel has the file name of the JetPack 7 wheel
 #                           and other bytes, so the line has a manifest of its
@@ -310,7 +312,8 @@ RUN if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
             fi; \
             export ORT_MANIFEST_FILE; \
         fi; \
-        CUDA_ARCHITECTURES="${ORT_CUDA_ARCHITECTURES}" JETPACK_MAJOR=7 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
+        [ -z "$ORT_CUDA_ARCHITECTURES" ] || export CUDA_ARCHITECTURES="$ORT_CUDA_ARCHITECTURES"; \
+        JETPACK_MAJOR=7 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
     else \
         pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
     fi
@@ -401,13 +404,15 @@ RUN if [ "$VLLM_ENABLE" = "1" ]; then \
 # build script's compatibility subclass instead.
 #
 # VLLM_CUDA_ARCHITECTURES (arm64-nvidia-support): the compute capabilities the
-# wheel is compiled for, as torch writes them ("12.1"). build-custom.sh passes
-# it for the arm64 NVIDIA target only. Empty, as for JetPack 7: the build
-# script's default, 11.0 (Thor).
+# wheel is compiled for, as torch writes them ("12.1"), handed to the build
+# script as CUDA_ARCHITECTURES. build-custom.sh passes it for the arm64 NVIDIA
+# target only. Empty, as for JetPack 7: the variable is not set, as before
+# this argument existed, and the script takes its default, 11.0 (Thor).
 ARG VLLM_VERSION=v0.11.2
 ARG VLLM_CUDA_ARCHITECTURES=""
 RUN if [ "$VLLM_ENABLE" = "1" ]; then \
-        CUDA_ARCHITECTURES="${VLLM_CUDA_ARCHITECTURES}" VLLM_VERSION=${VLLM_VERSION} ./edge_ml1_p_camera_management/install_vllm_gpu.sh; \
+        [ -z "$VLLM_CUDA_ARCHITECTURES" ] || export CUDA_ARCHITECTURES="$VLLM_CUDA_ARCHITECTURES"; \
+        VLLM_VERSION=${VLLM_VERSION} ./edge_ml1_p_camera_management/install_vllm_gpu.sh; \
     else \
         echo "vLLM layer skipped (VLLM_ENABLE=${VLLM_ENABLE})"; \
     fi
