@@ -48,7 +48,7 @@ import os
 import subprocess
 
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -223,12 +223,24 @@ class TestDerivationTable:
         assert derive(name) == expected(name)
 
 
-# Generated names: the tokens and arbitrary printable text in any order, so a
-# name holds no token, one, or several.
+# Generated names: tokens and printable text in any order, so a name holds no
+# token, one, or several.
 _TOKENS = ("JP6", "JP5", "JP7", "arm64Nvidia", "amd64Nvidia", "Nvidia")
-_TEXT = st.text(alphabet=st.characters(min_codepoint=32, max_codepoint=126), max_size=12)
-_PIECES = st.lists(st.one_of(st.sampled_from(_TOKENS), _TEXT), max_size=6)
-_NAMES = _PIECES.map("".join)
+_PRINTABLE = "".join(chr(code) for code in range(32, 127))
+
+
+def _names(tokens, without=""):
+    """Names made of ``tokens`` and of printable text that holds none of the
+    characters in ``without``."""
+    alphabet = "".join(ch for ch in _PRINTABLE if ch not in without)
+    pieces = st.one_of(st.sampled_from(tokens), st.text(alphabet=alphabet, max_size=12))
+    return st.lists(pieces, max_size=6).map("".join)
+
+
+_NAMES = _names(_TOKENS)
+# Without "J" no JetPack token can form, and without "r" no "arm64Nvidia".
+_NAMES_WITHOUT_JETPACK = _names(("arm64Nvidia", "amd64Nvidia", "Nvidia"), without="J")
+_NAMES_WITHOUT_ARM64_NVIDIA = _names(("JP6", "JP5", "JP7", "amd64Nvidia", "Nvidia"), without="r")
 _GPU_ENV = st.sampled_from([None, "0", "1"])
 
 
@@ -245,22 +257,22 @@ class TestDerivationProperty:
         assert sum(got[f] == "1" for f in FLAGS) <= 1, (name, got)
 
     @settings(max_examples=100, deadline=None)
-    @given(before=_NAMES, after=_NAMES)
+    @given(before=_NAMES_WITHOUT_JETPACK, after=_NAMES_WITHOUT_JETPACK)
     def test_arm64nvidia_without_a_jetpack_token_is_never_the_x86_target(self, before, after):
         """**Validates: Requirements 1.1, 1.2** (Property 1)"""
         name = before + "arm64Nvidia" + after
-        assume(not any(token in name for token in JETPACK_TOKENS))
+        assert not any(token in name for token in JETPACK_TOKENS), name
         got = derive(name)
         assert got["IS_X86_NVIDIA"] == "0", name
         assert got["IS_ARM64_NVIDIA"] == "1", name
         assert (got["JETPACK_ARG"], got["BACKEND_DOCKERFILE"]) == ("7", "Dockerfile.jp7"), name
 
     @settings(max_examples=100, deadline=None)
-    @given(before=_NAMES, after=_NAMES)
+    @given(before=_NAMES_WITHOUT_ARM64_NVIDIA, after=_NAMES_WITHOUT_ARM64_NVIDIA)
     def test_amd64nvidia_is_never_the_arm64_target(self, before, after):
         """**Validates: Requirements 1.2** (Property 1)"""
         name = before + "amd64Nvidia" + after
-        assume("arm64Nvidia" not in name)
+        assert "arm64Nvidia" not in name, name
         got = derive(name)
         assert got["IS_ARM64_NVIDIA"] == "0", name
         assert all(got[var] == "" for var in TARGET_ONLY), (name, got)
