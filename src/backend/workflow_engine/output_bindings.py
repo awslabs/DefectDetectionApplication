@@ -75,6 +75,11 @@ from workflow_engine.llm_inference import (
     UnresolvedPlaceholderError,
     render_prompt,
 )
+# The ``nibbler_inference`` binding kind. It is handled by
+# NibblerInferenceProcessor (``workflow_engine.nibbler_inference``) BEFORE
+# the output bindings run, as the Bedrock and LLM bindings are; skipped
+# here. That module imports nothing from this one at module level.
+from workflow_engine.nibbler_inference import BINDING_NIBBLER_INFERENCE
 from workflow_engine.payload_fetch import (
     MAX_DOCUMENT_BYTES,
     MAX_REFERENCE_BYTES,
@@ -5428,6 +5433,8 @@ class OutputBindingProcessor:
                 if kind == BINDING_BEDROCK_INFERENCE:
                     continue  # ran before this processor; fields merged
                 if kind == BINDING_LLM_INFERENCE:
+                    continue  # ran before this processor; fields merged
+                if kind == BINDING_NIBBLER_INFERENCE:
                     continue  # ran before this processor; fields merged
                 if kind == BINDING_METADATA:
                     continue  # resolved before the loop; attaches, no action
