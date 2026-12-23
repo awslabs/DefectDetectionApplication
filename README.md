@@ -1445,6 +1445,12 @@ compilation), packaged and published as a Greengrass model component, and
 served through device text-generation APIs and the `llm_inference` workflow
 node.
 
+A workflow can also call a [Nibbler](https://github.com/HelgeMagnusKeck/Nibbler-App) server
+that already runs on the device or on the local network, with the **Nibbler
+Inference** node (`nibbler_inference`). That node needs no vLLM runtime and no
+model component, and DDA does not install or load Nibbler; see
+[Nibbler Inference: server address and API key](docs/user-guide/08-workflows.md#nibbler-inference-server-address-and-api-key).
+
 **Hardware requirement**: vLLM runs on **JetPack 6 and JetPack 7 devices**
 (`arm64_jp6`, e.g. AGX Orin; `arm64_jp7`, e.g. Jetson Thor). The JP6
 LocalServer image installs `vllm==0.9.3+cu126` from the Jetson AI Lab index

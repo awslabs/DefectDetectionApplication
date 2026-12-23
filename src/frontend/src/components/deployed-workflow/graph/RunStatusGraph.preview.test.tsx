@@ -505,3 +505,72 @@ describe("RunStatusGraph model_inference preview", () => {
     expect(RegistrationAPI.getWorkflowExecutionResults).not.toHaveBeenCalled();
   });
 });
+
+// --------------------------------------------------------------------------
+// Nibbler Inference: the text preview of a nibbler_inference node
+// --------------------------------------------------------------------------
+
+describe("RunStatusGraph nibbler_inference preview", () => {
+  /** The shared graph plus one Nibbler Inference node. */
+  const NIBBLER_GRAPH: WorkflowGraph = {
+    ...GRAPH,
+    nodes: [
+      ...GRAPH.nodes,
+      { id: "nibbler1", type: "nibbler_inference", position: { x: 0, y: 240 } },
+    ],
+  };
+
+  function mockNibblerAPIs(opts: Parameters<typeof mockAPIs>[0]): void {
+    mockAPIs(opts);
+    (
+      RegistrationAPI.getWorkflowRegistrationGraph as jest.Mock
+    ).mockResolvedValue(NIBBLER_GRAPH);
+  }
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("fetches the run metadata and shows the nibbler generated-text snippet", async () => {
+    mockNibblerAPIs({
+      statusMap: { nibbler1: { status: "success" } },
+      metadata: {
+        nibbler: { nibbler1: { generated_text: "The part looks fine." } },
+      },
+    });
+
+    renderGraph();
+    userEvent.click(await screen.findByTestId("node-nibbler1"));
+
+    const text = await screen.findByTestId("preview-text");
+    expect(text).toHaveTextContent("The part looks fine.");
+    expect(RegistrationAPI.getWorkflowExecutionMetadata).toHaveBeenCalledWith(
+      EXECUTION_ID,
+    );
+  });
+
+  it("shows the fallback message when the metadata has no entry for the node", async () => {
+    mockNibblerAPIs({
+      statusMap: { nibbler1: { status: "success" } },
+      metadata: {},
+    });
+
+    renderGraph();
+    userEvent.click(await screen.findByTestId("node-nibbler1"));
+
+    const unavailable = await screen.findByTestId("preview-unavailable");
+    expect(unavailable).toHaveTextContent(UNAVAILABLE_MESSAGE);
+  });
+
+  it("fetches nothing and shows the in-progress placeholder while the node runs", async () => {
+    mockNibblerAPIs({ statusMap: { nibbler1: { status: "running" } } });
+
+    renderGraph();
+    userEvent.click(await screen.findByTestId("node-nibbler1"));
+
+    expect(await screen.findByTestId("preview-pending")).toHaveTextContent(
+      PENDING_MESSAGE,
+    );
+    expect(RegistrationAPI.getWorkflowExecutionMetadata).not.toHaveBeenCalled();
+  });
+});
