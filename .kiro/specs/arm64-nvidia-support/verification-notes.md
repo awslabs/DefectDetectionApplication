@@ -111,10 +111,76 @@ The amended D1 works on the Reference_Device. Whether the new wheel also runs on
 - From 00:35 to 00:46 UTC, with no process on any terminal, the distribution kept running: the logger kept writing and the SSM agent kept checking in. Before the setting the owner saw the distribution stop when the windows closed.
 - Not settled: because `/init` still held the old terminal, it is possible that Windows still counted a connection. A Windows restart after which the distribution starts without a terminal would settle it, and would also answer how a device starts the distribution after a restart.
 
-## Task 1.5: vLLM for the device's GPU (2026-12-23, in progress)
+## Task 1.5: vLLM for the device's GPU (2026-12-23)
 
 The owner decided on 2026-12-23 to ship vLLM and PyTorch on this target.
 
+Assumption A7 holds: vLLM v0.11.2 built for compute capability 12.1 runs on the Reference_Device and generates the same text as a CPU reference. The image's existing vLLM, built for Thor, does not: it generates wrong text without reporting an error. This replaces the note of 2026-12-22 that vLLM stays off for this target, and it answers what that day's scan left untested: the PTX in vLLM's `_C` and `_moe_C` does not make the Thor build run on a 12.1 GPU.
+
+Before the build:
+
 - PyTorch 2.9.0+cu130 in the JP7 image runs on the device's GPU with its sm_120 code (task 1.2).
 - Triton, the JIT compiler that torch and vLLM use, asks the assembler for `sm_121a` on a 12.1 GPU (`triton/backends/nvidia/compiler.py`, `sm_arch_from_capability`). The image's assembler at `/opt/dda/cuda-bin/ptxas`, copied from the base image's CUDA 13.0, accepts `sm_110a`, `sm_120`, `sm_120a`, `sm_121` and `sm_121a`. Checked in the JP7 image on the build host.
-- vLLM v0.11.2 is being built with `install_vllm_gpu.sh` and `CUDA_ARCHITECTURES=12.1` in the JP7 image on the build host. It has not run on the device yet.
+
+### Build
+
+- `src/backend/edge_ml1_p_camera_management/install_vllm_gpu.sh` from the branch, unchanged, run in the published JP7 image `dda/flask-app:arm64JP7-1.0.62` on the arm64 build host (48 cores, no GPU) with `CUDA_ARCHITECTURES=12.1 VLLM_BUILD_JOBS=24`. The script passes the value on as `TORCH_CUDA_ARCH_LIST`.
+- It built in 2242 s. Its own post-install checks passed (import, classic engine symbols, torch unchanged at 2.9.0+cu130).
+- Wheel: `vllm-0.11.3.dev0+g275de3417.d20261223.cu130-cp311-cp311-linux_aarch64.whl`, 504,886,950 bytes, sha256 `7738b25902b88032a12256611b3bf694cdf181285ecda5f807af181235f87663`. `vllm.__version__` is `0.11.3.dev0+g275de3417.d20261223`; the image's own build reports `...d20261213`, the same commit.
+
+### GPU code in the compiled extensions
+
+`cuobjdump --list-elf` (SASS) and `--list-ptx` from the image's CUDA 13.0 toolkit.
+
+| Extension | Image's build (Thor, `11.0`) | Build for `12.1` |
+|---|---|---|
+| `vllm/_C.abi3.so` | SASS sm_110, sm_89, sm_90; PTX sm_89, sm_90 | SASS sm_120, sm_120a, sm_89, sm_90; PTX sm_89, sm_90 |
+| `vllm/_moe_C.abi3.so` | SASS sm_110, sm_90; PTX sm_90 | SASS sm_120, sm_90; PTX sm_90 |
+| `vllm/vllm_flash_attn/_vllm_fa2_C.abi3.so` | SASS sm_80; PTX sm_80 | the same |
+| `vllm/vllm_flash_attn/_vllm_fa3_C.abi3.so` | SASS sm_75; PTX sm_75 | the same |
+| `vllm/cumem_allocator.abi3.so` | no GPU code | no GPU code |
+
+Two things follow.
+
+- **A build for 12.1 yields `sm_120`, not `sm_121`.** vLLM's build picked the nearest architecture it supports at or below the requested one (seen in the result; its CMake was not read). Code for sm_120 runs on a 12.1 GPU (below). `sm_120a` code is an architecture-specific variant with no guarantee to run on 12.1, so it does not count.
+- **Only `_C` and `_moe_C` follow the requested architecture.** The flash-attention extensions are built for a fixed architecture with PTX, which the driver compiles for the device at run time. That works on the device (below).
+
+The raw line format, for a gate that greps it: `ELF file    1: _C.abi3.1.sm_120.cubin`.
+
+### On the Reference_Device
+
+Container settings of the `backend_generic_nvidia` service, as in task 1.2. Each test ran twice: with the image as it is, and with the 12.1 wheel installed over the image's vLLM (`pip install --no-deps --force-reinstall`).
+
+| Check | Image's build (Thor) | Build for 12.1 |
+|---|---|---|
+| `permute_cols`, a CUDA kernel of `_C`, result compared with torch | Fails: `CUDA error: no kernel image is available for execution on the device` | OK |
+| `topk_softmax`, a CUDA kernel of `_moe_C`, result compared with torch | Fails, same error | OK |
+| Text generation, `facebook/opt-125m`, classic engine surface (`AsyncEngineArgs`, `AsyncLLMEngine.from_engine_args`, `generate`), greedy, 32 tokens | Runs, `errored` is False, no error in the log. The tokens differ from the CPU reference from the first one (`" you can't you can't ..."`), the same in both calls | All 32 tokens equal the CPU reference |
+| Seeded sampling (temperature 0.7, seeds 1 and 2) | Incoherent text, the same in two engine starts | Coherent text, the same in two engine starts |
+
+- CPU reference: the same model and prompt ("The three primary colors are") with `transformers` on the CPU, fp32, greedy.
+- Engine with the 12.1 wheel: attention backend FLASH_ATTN, model loaded in 11.5 s, engine constructed in 83 s (30 s of it capturing CUDA graphs), first call 16.5 s, second call 64 tokens in 0.29 s. `nvidia-smi` showed 1,646 MiB used before and 18,428 MiB with the model loaded.
+- Why the Thor build is wrong without an error (read from the code, not traced at run time): the kernel that writes the KV cache, `reshape_and_cache_flash`, is part of `_C`, and the FLASH_ATTN backend calls it for every model (`vllm/v1/attention/backends/flash_attn.py:620`). In the Thor build it exists for sm_110 only. Its launch fails and nothing checks the launch, so attention reads a cache that was never written.
+
+### Settled for task 2.4
+
+- **Form of `VLLM_CUDA_ARCHITECTURES`:** the compute capability as torch writes it, `12.1`. `install_vllm_gpu.sh` takes it as `CUDA_ARCHITECTURES` with no change to the script.
+- **Gate for vLLM's extensions (Requirement 2.6):** for each Supported_Compute_Capability `M.m`, each of `vllm/_C.abi3.so` and `vllm/_moe_C.abi3.so` in the installed package must list, under `cuobjdump --list-elf`, code for an architecture `sm_M<n>` with `n` not above `m` and no letter suffix. For 12.1 that is `sm_120` or `sm_121`.
+  - It must not require `sm_121`: the correct build has none.
+  - It must not count PTX or code of another major version: the Thor build has both and fails on the device.
+  - It must not be applied to the flash-attention extensions: they carry sm_80 or sm_75 code only and work.
+- The same rule fits ONNX Runtime's CUDA provider, which lists `sm_121` when built with `CUDA_ARCHITECTURES=121` (task 1.2 follow-up). `Dockerfile.jp7` applies the one rule in both of its GPU code gates.
+
+### Findings beyond the build
+
+1. **Returned text is not proof.** A vLLM built for another GPU generation loads the model on the GPU and returns text. Requirement 12.8 and task 16.6 as written ("load the model on the GPU and return generated text") would pass it. The validation in task 16.6 will compare a greedy generation with a CPU reference.
+2. **vLLM's memory check uses the RAM of the WSL distribution.** vLLM treats capability (12, 1) as a device whose GPU shares system memory (`vllm/utils/mem_utils.py:86`, the list `((8, 7), (11, 0), (12, 1))  # Orin, Thor, Spark`) and takes free memory from the system. In the distribution that is 25.14 GiB in total and about 23 GiB available, while CUDA reports 109.73 GiB in total and 99.23 GiB free, and `nvidia-smi` 76,800 MiB. At start vLLM compares `gpu_memory_utilization` times 109.73 GiB with those 23 GiB:
+   - 0.3, the smoke-test value of the README and of `test/on-hardware/jp7_vllm_validation.md`, stops with `Free memory on device (22.56/109.73 GiB) on startup is less than desired GPU memory utilization (0.3, 32.92 GiB)`.
+   - 0.15 starts, and the memory it then takes is GPU memory (the `nvidia-smi` figures above).
+   - So with WSL's default memory (50% of Windows memory), `gpu_memory_utilization` has to stay below about 0.2 on this device. Raising `[wsl2] memory` in `.wslconfig` should raise that bound. Not tested.
+   - How `src/backend/vllm_runtime/memory_budget.py` behaves with these figures was not tested. Task 16.6 will show it.
+3. Each engine start waits 10 s on a host name lookup (`[c10d] The hostname of the client socket cannot be retrieved`), and vLLM logs `Using 'pin_memory=False' as WSL is detected`.
+
+### Evidence
+
+In `.agents/tasks/arm64-nvidia-spike/vllm121/`: `inspect.out` (the wheel's extensions; its last block lists the unpacked wheel again, not the image's build, whose figures are in `../fatbin-scan.out`), `vllm-test.out` (kernels; generation stopped at the memory check), `generate-log-1.out` (that log), `vllm-test-2.out` (memory figures; generation at 0.15), `vllm-test-3.out` (CPU reference, greedy and seeded generation for both builds), and the scripts that produced them. The wheel is in `wheel/` there and in the spike's temporary S3 bucket. Full logs are on the device under `/var/tmp/dda-spike/vllm121/logs/`.

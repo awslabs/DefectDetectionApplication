@@ -13,7 +13,7 @@ Everything else is identity: a component name, a recipe, a build target, an arch
 
 ### Key design decisions
 
-- **D1. No new Dockerfile, but its own ONNX Runtime build (amended after the spike).** The target builds from `src/backend/Dockerfile.jp7` and `src/edgemlsdk/Dockerfile.jp7`. A copy would have to be kept in step with JP7's pinned CUDA, cuDNN, TensorRT, ONNX Runtime and vLLM versions by hand. The Derivation_Helper selects the JP7 inputs for the new component name. The spike showed that the JP7 image's ONNX Runtime CUDA provider contains GPU code for Thor (compute capability 11.0) only, so on a 12.1 GPU every model fails at its first inference. The target therefore passes a CUDA architecture list for 12.1 to the ONNX Runtime build that `Dockerfile.jp7` runs, and uses its own wheel. The JetPack 7 build keeps its architecture and its wheel. vLLM, which the image also compiles for Thor, is built for the target's capabilities the same way.
+- **D1. No new Dockerfile, but its own ONNX Runtime build (amended after the spike).** The target builds from `src/backend/Dockerfile.jp7` and `src/edgemlsdk/Dockerfile.jp7`. A copy would have to be kept in step with JP7's pinned CUDA, cuDNN, TensorRT, ONNX Runtime and vLLM versions by hand. The Derivation_Helper selects the JP7 inputs for the new component name. The spike showed that the JP7 image's ONNX Runtime CUDA provider contains GPU code for Thor (compute capability 11.0) only, so on a 12.1 GPU every model fails at its first inference. The target therefore passes a CUDA architecture list for 12.1 to the ONNX Runtime build that `Dockerfile.jp7` runs, and uses its own wheel. The JetPack 7 build keeps its architecture and its wheel. vLLM, which the image also compiles for Thor, is built for the target's capabilities the same way. The image build then checks the compiled GPU code of both libraries against the supported capabilities and stops when a library lacks it (component 1, "Gate"). Spike task 1.5 showed that vLLM needs the check as well: the Thor build loads a model on a 12.1 GPU and returns wrong text without reporting an error.
 - **D2. Lifecycle from `recipe-amd64-nvidia.yaml`, configuration from `recipe-arm64-jp7.yaml`.** The x86 GPU recipe hard-codes `--profile generic_nvidia` and runs no Jetson service. The JP7 recipe's configuration matches the image. `TextGenerationGpus` is not carried over: it configures the llama.cpp GPU engine, which `Dockerfile.x86_64_nvidia` installs (`install_llamacpp_gpu.sh`) and `Dockerfile.jp7` does not.
 - **D3. `src/docker-compose.yaml` is not changed.** `backend_generic_nvidia` has no `platform:` pin and no `build:` section; it runs the `flask-app` image the build produced. If the device spike shows that the JP7 image needs something the service lacks, the change must keep `amd64Nvidia` behavior (Requirement 3.7).
 - **D4. Derivation precedence.** `arm64Nvidia` contains the token `Nvidia`, which today selects the x86 GPU target. The new case is tested before `*Nvidia*`.
@@ -21,7 +21,7 @@ Everything else is identity: a component name, a recipe, a build target, an arch
 - **D6. Model publish targets `arm64-cuda` and `onnx-arm64-cuda`.** They mirror `jetson-xavier-jp7` and `onnx-jetson-xavier-jp7` and follow the naming of `x86_64-cuda` and `arm64-cpu`. Each carries its own HARD dependency on `arm64Nvidia`, because a Greengrass component has one top-level dependency list.
 - **D7. Feature floors wait for a device run; vLLM and PyTorch ship from the first version.** Feature floors get no `arm64_nvidia` entry until a build has run the feature on the Reference_Device, as the existing convention has it. vLLM is different by the owner's decision: the image keeps the PyTorch and vLLM layers, builds vLLM for the supported capabilities, and the Portal offers vLLM models for `arm64_nvidia` without a flag. The device validation (Requirement 12.8) comes before the merge.
 - **D8. WSL2 is a host condition and a documented reference setup, not a separate target.** The target is "arm64, NVIDIA GPU of a supported capability, Ubuntu 24.04, no L4T". WSL2 adds prerequisites that Station_Setup checks (systemd, GPU access in containers) or prints (the idle timeout), and that the documentation lists. The documentation describes WSL2 as the setup that was validated, not as general support.
-- **D9. One list of supported compute capabilities.** `ARM64_NVIDIA_COMPUTE_CAPS` (first version: `12.1`) is defined in the Derivation_Helper. The ONNX Runtime and vLLM builds take their CUDA architectures from it, and the image build's gates check for it. The Detection_Helper, which ships to devices, carries a copy, and a test fails when the two differ. Supporting another GPU generation means adding its capability to the list and rebuilding.
+- **D9. One list of supported compute capabilities.** `ARM64_NVIDIA_COMPUTE_CAPS` (first version: `12.1`) is defined in the Derivation_Helper. Its function `arm64_nvidia_cuda_architectures` gives the list in the two forms the builds take: `ORT_CUDA_ARCHITECTURES` for ONNX Runtime (CMake's form, `121`) and `VLLM_CUDA_ARCHITECTURES` for vLLM (torch's form, `12.1`). The Build_Script passes both to the image build, together with the list itself as the build argument `ARM64_NVIDIA_COMPUTE_CAPS`, and the image build's gates check for each capability of the list. The Detection_Helper, which ships to devices, carries a copy, and a test fails when the two differ. Supporting another GPU generation means adding its capability to the list and rebuilding.
 
 ### What was verified on `main`
 
@@ -44,7 +44,7 @@ Read or run on `main` at `d35d7952` from an arm64 build host. Line numbers are o
 
 ### Assumptions tested on the Reference_Device
 
-Task 1 (the spike) tested these on 2026-12-22. The evidence is in `verification-notes.md`.
+Task 1 (the spike) tested these on 2026-12-22, and A7 on 2026-12-23. The evidence is in `verification-notes.md`.
 
 | Id | Assumption | Result |
 |---|---|---|
@@ -54,13 +54,13 @@ Task 1 (the spike) tested these on 2026-12-22. The evidence is in `verification-
 | A4 | The cuDNN, TensorRT and ONNX Runtime builds in the JP7 image run on this GPU | cuBLAS, cuDNN, TensorRT and PyTorch: hold. ONNX Runtime's CUDA provider: fails (`cudaErrorSymbolNotFound`), which amends D1 |
 | A5 | Under WSL2, systemd can run Greengrass as a service, and privileged containers with host networking behave as on bare metal | Partly tested: systemd services (the SSM agent, Docker) run and survive the laptop's sleep. Greengrass not installed yet. Once, WSL stopped the distribution while the laptop was idle (cause not known) |
 | A6 | WSL2 exposes `nvidia-smi` at `/usr/lib/wsl/lib/nvidia-smi`, and the kernel release contains `microsoft` | Holds; that `nvidia-smi` is not on root's PATH |
-| A7 | vLLM v0.11.2 built for compute capability 12.1 runs a model on this GPU (added with the decision to ship vLLM) | Being tested: spike task 1.5 |
+| A7 | vLLM v0.11.2 built for compute capability 12.1 runs a model on this GPU (added with the decision to ship vLLM) | Holds: built with `CUDA_ARCHITECTURES=12.1`, it generates the tokens of a CPU reference. The image's Thor build does not: it returns wrong text without reporting an error |
 
 Cameras under WSL2 (USB passthrough, GigE discovery) and reaching the LocalServer UI from the LAN are not assumptions of the design. They are observed and documented (Requirement 12.5).
 
 ### Out of scope
 
-- A llama.cpp GPU engine for arm64, and any change to what the JP7 image contains. `Dockerfile.jp7` gains the `ORT_CUDA_ARCHITECTURES` and `VLLM_CUDA_ARCHITECTURES` arguments, whose defaults leave the JP7 image as it is; its baselines are re-captured by the existing protocol.
+- A llama.cpp GPU engine for arm64, and any change to what the JP7 image contains. `Dockerfile.jp7` gains four build arguments (`ORT_CUDA_ARCHITECTURES`, `ORT_WHEEL_LINE`, `VLLM_CUDA_ARCHITECTURES`, `ARM64_NVIDIA_COMPUTE_CAPS`), whose empty defaults leave the JP7 image as it is, and two gate steps that a JP7 build skips; its baselines are re-captured by the existing protocol. The text of its ONNX Runtime and vLLM steps changes, so the next JP7 build runs its layers again from the ONNX Runtime step on, once.
 - DDA's GPU-fallback visibility treats a session that lists the CUDA provider as running on the GPU. The spike found a case where such a session fails every inference instead (verification notes, finding 3). Reporting that case is a separate change.
 - CSI cameras and other Jetson hardware interfaces.
 - A SageMaker Neo compilation target (the JP7 target has none either).
@@ -76,14 +76,16 @@ Builds page: ARM64_NVIDIA
   -> build host (Ubuntu 24.04 arm64), scripts/portal-build-agent.sh: aarch64 nvidia
   -> portal-build.sh: COMPONENT_NAME=...arm64Nvidia, RECIPE_FILE=recipe-arm64-nvidia.yaml
   -> gdk component build -> build-custom.sh
-       derive_build_target: IS_ARM64_NVIDIA=1, JETPACK_ARG=7, BACKEND_DOCKERFILE=Dockerfile.jp7
+       derive_build_target: IS_ARM64_NVIDIA=1, JETPACK_ARG=7, BACKEND_DOCKERFILE=Dockerfile.jp7,
+                            ORT_CUDA_ARCHITECTURES=121, VLLM_CUDA_ARCHITECTURES=12.1, ORT_WHEEL_LINE=arm64nvidia
        src/edgemlsdk/build.sh -j 7        (Dockerfile.jp7)
-       docker-compose build               (flask-app from Dockerfile.jp7, react-webapp)
+       stage the wheel line               (its manifest, and its wheel when the component bucket holds it)
+       docker-compose build               (flask-app from Dockerfile.jp7 with the four build arguments, react-webapp)
        package aws.edgeml.dda.LocalServer.arm64Nvidia-aarch64.zip
   -> gdk component publish
 ```
 
-The only steps that differ from a JP7 build are the names and the recipe.
+What differs from a JP7 build: the names, the recipe, the ONNX Runtime wheel line, and the CUDA architectures of the ONNX Runtime and vLLM builds with their two gates.
 
 ### Device runtime
 
@@ -107,43 +109,47 @@ Short paths are relative to `edge-cv-portal/backend/functions/` for the backend 
 
 ### 1. `scripts/build-target-derivation.sh`
 
-Add `IS_ARM64_NVIDIA` (initialized to 0) and one case before `*Nvidia*`:
+Add `IS_ARM64_NVIDIA` (initialized to 0), the list `ARM64_NVIDIA_COMPUTE_CAPS` with the function `arm64_nvidia_cuda_architectures`, which gives the list in the form a build takes, and one case before `*Nvidia*`:
 
 ```bash
+ARM64_NVIDIA_COMPUTE_CAPS="12.1"   # at file level: the one list (D9)
+
     *arm64Nvidia*)
       IS_ARM64_NVIDIA=1
       JETPACK_ARG="7"          # the CUDA 13 / Ubuntu 24.04 image line
       export BACKEND_DOCKERFILE="Dockerfile.jp7"
-      export ARM64_NVIDIA_COMPUTE_CAPS="12.1"
-      export ORT_CUDA_ARCHITECTURES="121"     # the list in CMake's form
-      export VLLM_CUDA_ARCHITECTURES="12.1"   # the list in torch's form
-      export ORT_WHEEL_LINE="arm64nvidia"
+      ORT_CUDA_ARCHITECTURES="$(arm64_nvidia_cuda_architectures cmake)" || return 2    # "121"
+      VLLM_CUDA_ARCHITECTURES="$(arm64_nvidia_cuda_architectures torch)" || return 2   # "12.1"
+      ORT_WHEEL_LINE="arm64nvidia"
       ;;
 ```
 
+`derive_build_target` empties `ORT_CUDA_ARCHITECTURES`, `VLLM_CUDA_ARCHITECTURES` and `ORT_WHEEL_LINE` before the case, so they are empty for every other target, whatever the caller's environment holds. `arm64_nvidia_cuda_architectures` returns 2 for a malformed entry and for an empty list, which stops the build of this target.
+
 `JETPACK_ARG` selects the edgemlsdk Dockerfile (`build.sh -j 7`) and the ONNX Runtime version line, which is why it is "7" although the device has no JetPack. `resolve_onnxruntime_gpu` gives the new flag the GPU default it gives the JetPack flags. The header's derivation table gets the new row.
 
-The ONNX Runtime build (amended D1):
+The ONNX Runtime build (amended D1). Nothing under `src/backend/edge_ml1_p_camera_management/` changes for it: an edit there reruns every install of every variant at its next build (`.kiro/steering/builds.md`), and the scripts of that directory already take the two inputs the target needs, `CUDA_ARCHITECTURES` and `ORT_MANIFEST_FILE`.
 
 - **Architectures.** `Dockerfile.jp7` gets a build argument, `ORT_CUDA_ARCHITECTURES`, empty by default, which it passes to `install_onnxruntime_gpu.sh` as `CUDA_ARCHITECTURES`. The script already defaults an empty value to `110` for JetPack 7, so the JP7 build is unchanged. With `110` the JP7 build contains GPU code and no PTX, so a value of `121` is not expected to carry PTX either: the kernels then run on 12.1 GPUs only.
-- **Wheel.** `onnxruntime-wheels.manifest` gets a row for the line `arm64nvidia`: the same ONNX Runtime version and release commit as line 7, and the sha256 of the wheel built for 12.1. `install_onnxruntime_gpu.sh` and `onnxruntime_wheel_manifest.sh` select the row by `ORT_WHEEL_LINE` when it is set, and by `JETPACK_MAJOR` otherwise.
+- **Wheel.** The line `arm64nvidia` has a manifest of its own, `scripts/onnxruntime-wheels-arm64nvidia.manifest`, in the format of `onnxruntime-wheels.manifest`. It holds one row: the ONNX Runtime version and release commit of line 7, and the sha256 of the wheel built for 12.1. The row's first column is 7, because the unchanged scripts find a row by the JetPack line they build with, and the target builds with `JETPACK_ARG` and `JETPACK_MAJOR` 7. The line's name selects the file and the bucket key, not a row. The unchanged reader `onnxruntime_wheel_manifest.sh` takes the manifest's path from `ORT_MANIFEST_FILE`. The Build_Script sets it for the target and copies the manifest into the staging directory `src/backend/edge_ml1_p_camera_management/onnxruntime-wheels/`, which is gitignored and which `Dockerfile.jp7` already copies with the rest of that directory. `Dockerfile.jp7` gets a build argument `ORT_WHEEL_LINE`, empty by default. When it is set, the ONNX Runtime step exports `ORT_MANIFEST_FILE` as the staged copy, and stops when the copy is missing.
 - **Staging key.** The 12.1 wheel has the same file name as JP7's (`onnxruntime_gpu-1.23.2-cp311-cp311-linux_aarch64.whl`), so its key in the component bucket includes the line: `onnxruntime-wheels/arm64nvidia/<file>`. JP7's key does not change.
-- **First build.** Until the row exists, the first ARM64 NVIDIA build compiles ONNX Runtime from source, which the JP7 notes put at 1 to 2 hours. Its wheel then fills the row, by the procedure of README "ONNX Runtime wheels for the Jetson images".
-- **Gate.** The image build's ONNX Runtime checks gain one for this target: the CUDA provider library contains code for 12.1 (`cuobjdump --list-elf` lists `sm_121`). A wheel built for Thor then fails the build instead of every inference on the device.
-- **vLLM.** `Dockerfile.jp7` gets a second argument, `VLLM_CUDA_ARCHITECTURES`, empty by default, which it passes to `install_vllm_gpu.sh` as `CUDA_ARCHITECTURES` (the script defaults to `11.0`, Thor). The image's assembler for Triton's JIT (`/opt/dda/cuda-bin/ptxas`, CUDA 13.0) accepts `sm_121a`, the name Triton asks for on a 12.1 GPU; checked in the JP7 image. The value's exact form and the gate for vLLM's extensions follow from spike task 1.5.
+- **The row before a build of the target is published.** `install_onnxruntime_gpu.sh` takes the version and the release commit from the row and stops without one, so the row exists from the start. Its sha256 is that of the wheel the spike built with the unchanged script (`verification-notes.md`, "The amended D1, tried"), which an operator can stage. No published image has shipped that wheel. A build that finds no staged wheel compiles ONNX Runtime from source, which the JP7 notes put at 1 to 2 hours, and does not use the sha256. The row is replaced by the procedure of README "ONNX Runtime wheels for the Jetson images".
+- **Gate.** `Dockerfile.jp7` gets a build argument `ARM64_NVIDIA_COMPUTE_CAPS`, empty by default, and two gate steps: one directly after the ONNX Runtime step and one directly after the vLLM step. One rule for both, from spike task 1.5: for each capability `M.m` of the list, the library's compiled GPU code (`cuobjdump --list-elf`) must name an architecture `sm_M<n>` with `n` from 0 to `m` and no letter suffix. For 12.1 that is `sm_120` or `sm_121`. Code of another major version, an architecture-specific variant (`sm_120a`) and PTX do not count. The first gate reads the CUDA provider library, which lists `sm_121` when it is built with `121`. A wheel built for Thor then fails the build instead of every inference on the device. With an empty list, as in a JetPack 7 build, both gates are skipped.
+- **vLLM.** `Dockerfile.jp7` gets an argument `VLLM_CUDA_ARCHITECTURES`, empty by default, which it passes to `install_vllm_gpu.sh` as `CUDA_ARCHITECTURES` (the script defaults to `11.0`, Thor). Its form is the compute capability as torch writes it, `12.1` (spike task 1.5). The second gate reads `vllm/_C.abi3.so` and `vllm/_moe_C.abi3.so`, the two extensions that follow the requested architecture. A build for 12.1 yields `sm_120` in them and no `sm_121`, which is why the rule accepts an earlier minor version. The flash-attention extensions are built for a fixed architecture with PTX, run as they are, and are not checked. The image's assembler for Triton's JIT (`/opt/dda/cuda-bin/ptxas`, CUDA 13.0) accepts `sm_121a`, the name Triton asks for on a 12.1 GPU; checked in the JP7 image.
 
 ### 2. `build-custom.sh`
 
 - Line 99: the Ubuntu 22.04 pin for aarch64 names tests the JetPack flags. Add `IS_ARM64_NVIDIA` to that test, so the new target keeps the build host's release.
-- Line 229: the staged ONNX Runtime wheel is used for the JetPack flags. Add `IS_ARM64_NVIDIA`, staging the `arm64nvidia` row's wheel from its own key (component 1), and pass `ORT_CUDA_ARCHITECTURES` and `VLLM_CUDA_ARCHITECTURES` to the backend image build.
+- Line 229: the staged ONNX Runtime wheel is used for the JetPack flags. Add `IS_ARM64_NVIDIA`. For it the Build_Script sets `ORT_MANIFEST_FILE` to the line's manifest, copies the manifest into the staging directory, and looks for the wheel under the line's own key (component 1). The manifest is copied also when no wheel is staged: the image build takes the release of a source build from it.
+- The aarch64 image build gets, for the target only, the build arguments `ORT_CUDA_ARCHITECTURES`, `VLLM_CUDA_ARCHITECTURES`, `ORT_WHEEL_LINE` and `ARM64_NVIDIA_COMPUTE_CAPS`. The command line of every other target is unchanged.
 - Log `arm64 NVIDIA: $IS_ARM64_NVIDIA` with the other flags.
-- `test/backend-test/build_save_pkgs/baselines/build_custom_save_masked.txt` is a baseline of this script. If the edit moves it, re-baseline by the existing protocol.
+- `test/backend-test/build_save_pkgs/baselines/build_custom_save_masked.txt` is a baseline of this script. The edit moves it, so it is re-baselined by the existing protocol.
 
 ### 3. `portal-build.sh`, `scripts/portal-build-agent.sh`, interactive scripts
 
 - `portal-build.sh`: accept the target `nvidia` (aliases `--nvidia`, `NVIDIA`) for `aarch64`, mapping to `recipe-arm64-nvidia.yaml` and `aws.edgeml.dda.LocalServer.arm64Nvidia`. `ARTIFACT_ARCH` stays `aarch64`. The x86 form `x86_64_nvidia` is unchanged. The target `nvidia` with any other architecture is an error that names `x86_64_nvidia`, so `x86_64 nvidia` cannot build the CPU component by mistake.
-- `scripts/portal-build-agent.sh`: `ARM64_NVIDIA) BUILD_ARGS=(aarch64 nvidia) ;;` and the two messages that list the supported targets.
-- `gdk-component-build-and-publish.sh`, `publish-ecr-only.sh`: add the target where they enumerate aarch64 targets. `run_jp_builds.sh` builds the JetPack targets only and is not changed.
+- `scripts/portal-build-agent.sh`: `ARM64_NVIDIA) BUILD_ARGS=(aarch64 nvidia) ;;`, the two messages that list the supported targets, and the preflight's architecture check, which holds `ARM64_NVIDIA` with the JetPack targets (an arm64 build host).
+- `gdk-component-build-and-publish.sh`: the same target and aarch64 mapping. It has no x86 NVIDIA form, so its error for `nvidia` with another architecture says that the target is for aarch64. `publish-ecr-only.sh` takes the component name as its argument, so it has no mapping: its comments that list the aarch64 components name the new one. `run_jp_builds.sh` builds the JetPack targets only and is not changed.
 
 ### 4. `recipe-arm64-nvidia.yaml` (new)
 
@@ -249,7 +255,7 @@ A property is a statement that holds for every valid input of a component. Each 
 
 ### Property 1: Build-target derivation
 
-For any component name, exactly one row of the derivation table applies, chosen by the first matching token in the order JP6, JP5, JP7, arm64Nvidia, Nvidia. A name containing `arm64Nvidia` and no JetPack token never sets `IS_X86_NVIDIA`, and a name containing `amd64Nvidia` never sets `IS_ARM64_NVIDIA`.
+For any component name, exactly one row of the derivation table applies, chosen by the first matching token in the order JP6, JP5, JP7, arm64Nvidia, Nvidia. A name containing `arm64Nvidia` and no JetPack token never sets `IS_X86_NVIDIA`, and a name containing `amd64Nvidia` and not `arm64Nvidia` never sets `IS_ARM64_NVIDIA`.
 
 **Validates: Requirements 1.1, 1.2, 1.3**
 
@@ -304,7 +310,8 @@ The compute capabilities the Detection_Helper accepts are exactly those of `ARM6
 
 ## Testing Strategy
 
-- **Offline suites.** Properties 1 to 8, plus example tests of the two script mappings (`portal-build.sh` arguments, Build_Agent target), the detection cases in `station_install/quick_setup/tests/detect_arch.bats`, and the new recipe in the suites that enumerate recipes (`test/backend-test/deploy_reliability/`, `triton_cleanup_wedge/`, `workflow_engine/test_recipe_*`, `csi_nvargus_optional/goldens/recipe_sha256.json`).
+- **Offline suites.** Properties 1 to 8, plus example tests of the two script mappings (`portal-build.sh` arguments, Build_Agent target), the detection cases in `station_install/quick_setup/tests/detect_arch.bats`, and the new recipe in the suites that enumerate recipes (`test/backend-test/deploy_reliability/`, `triton_cleanup_wedge/`, `workflow_engine/test_recipe_*`, `mqtt_authz/`, `csi_nvargus_optional/` with `goldens/recipe_sha256.json`).
+- **Build scripts and image inputs.** Three files in `test/backend-test/build_save_pkgs/`, which the build gate workflow runs: `test_build_target_derivation.py` (Property 1), `test_arm64_nvidia_onnxruntime.py` (the wheel line, the build arguments and the two gates) and `test_arm64_nvidia_entry_points.py` (the script mappings). They run the real code without a build: blocks cut out of `build-custom.sh` and of the Build_Agent, and the `RUN` instructions of `Dockerfile.jp7`, with stand-ins for `aws`, `docker-compose` and `cuobjdump`. Property 6 is in `deploy_reliability/test_amd64_nvidia_lifecycle_parity.py`, which that workflow runs by name. No image is built before task 16.
 - **Existing suites that pin the vocabulary.** `test/backend-test/portal_builds/test_preflight_target_matrix_properties.py`, `edge-cv-portal/backend/tests/test_quick_setup_arch_recording.py`, the feature-floor coverage tests, and the infrastructure and frontend tests of the lists in section 8.
 - **On the Reference_Device.** The spike (task 1) and the validation (Requirement 12) are manual. Their results go to `verification-notes.md`.
 - **Not tested here.** A bare-metal DGX Spark. The design covers it, and the validation does not.
@@ -324,7 +331,6 @@ The owner decided the design's open questions on 2026-12-23.
 
 Still open:
 
-- Whether vLLM built for the supported capability runs on the Reference_Device (spike task 1.5).
 - How the WSL distribution is started after Windows restarts. Not tested.
 
 ## Requirements Traceability

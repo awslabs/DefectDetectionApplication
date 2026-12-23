@@ -8,7 +8,7 @@ Feature floors are entered after the validation, in a separate change (task 17).
 
 ## Tasks
 
-- [ ] 1. Spike on the Reference_Device (go or no-go). 1.1, 1.2 and 1.4 done on 2026-12-22: go, with D1 amended (see `verification-notes.md`); 1.3 and 1.5 open
+- [ ] 1. Spike on the Reference_Device (go or no-go). 1.1, 1.2 and 1.4 done on 2026-12-22: go, with D1 amended (see `verification-notes.md`); 1.5 done on 2026-12-23: A7 holds; 1.3 open
   - [ ] 1.1 Check the host under WSL2
     - Run `nvidia-smi`, `systemctl is-system-running`, `docker info` and `docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-devel-ubuntu24.04 nvidia-smi`
     - Record the Windows and WSL versions, the WSL settings in use, the NVIDIA driver version, where `nvidia-smi` lives, whether it is on root's PATH under `sudo`, and the kernel release string
@@ -24,7 +24,7 @@ Feature floors are entered after the validation, in a separate change (task 17).
     - Write the outcome of 1.1 to 1.3 to `.kiro/specs/arm64-nvidia-support/verification-notes.md`
     - If A3 or A4 fails, amend design decisions D1 and D3 before task 4; if A1 or A2 fails, stop and report
     - _Requirements: 12.7_
-  - [ ] 1.5 vLLM for the Reference_Device's GPU (added with the decision to ship vLLM)
+  - [x] 1.5 vLLM for the Reference_Device's GPU (added with the decision to ship vLLM)
     - Build vLLM v0.11.2 with `install_vllm_gpu.sh` in the JP7 image for compute capability 12.1, install it into the image on the device and generate text with a small model
     - Record the architecture value the build took, which of vLLM's compiled extensions carry code for 12.x, and the result
     - _Requirements: 2.8, 12.8. Assumptions: A7_
@@ -32,35 +32,38 @@ Feature floors are entered after the validation, in a separate change (task 17).
 - [ ] 2. Build-target derivation and the Build_Script
   - [ ] 2.1 Add the ARM64 NVIDIA row to `scripts/build-target-derivation.sh`
     - `IS_ARM64_NVIDIA` initialized to 0; the case `*arm64Nvidia*` before `*Nvidia*`, setting `JETPACK_ARG="7"` and `BACKEND_DOCKERFILE="Dockerfile.jp7"`; the GPU ONNX Runtime default applies to the new flag; update the derivation table in the header
-    - `ARM64_NVIDIA_COMPUTE_CAPS` (first version `12.1`), and the ONNX Runtime and vLLM architecture values derived from it
+    - `ARM64_NVIDIA_COMPUTE_CAPS` (first version `12.1`) and `arm64_nvidia_cuda_architectures`, which gives the list in CMake's form and in torch's form; the row sets `ORT_CUDA_ARCHITECTURES`, `VLLM_CUDA_ARCHITECTURES` and `ORT_WHEEL_LINE`, which are empty for every other row
     - _Requirements: 1.1, 1.2, 1.3, 2.4, 2.8_
   - [ ] 2.2 Write the derivation test
     - **Property 1: Build-target derivation**
     - Source the helper and check every row of the table, including names that contain `arm64Nvidia`, `amd64Nvidia`, and generated strings with and without each token
     - **Validates: Requirements 1.1, 1.2, 1.3, 13.2**
   - [ ] 2.3 Update `build-custom.sh`
-    - The Ubuntu 22.04 pin for aarch64 names does not apply to the new flag; the staged ONNX Runtime wheel does, from the `arm64nvidia` key; pass `ORT_CUDA_ARCHITECTURES` to the backend build; log the new flag with the others
-    - Re-baseline `test/backend-test/build_save_pkgs/baselines/build_custom_save_masked.txt` by the existing protocol if the edit moves it
+    - The Ubuntu 22.04 pin for aarch64 names does not apply to the new flag; the staged ONNX Runtime wheel does, from the `arm64nvidia` key, verified against the line's manifest, which the script names in `ORT_MANIFEST_FILE` and copies into the staging directory; log the new flag with the others
+    - Pass `ORT_CUDA_ARCHITECTURES`, `VLLM_CUDA_ARCHITECTURES`, `ORT_WHEEL_LINE` and `ARM64_NVIDIA_COMPUTE_CAPS` to the backend build, for this target only
+    - Re-baseline `test/backend-test/build_save_pkgs/baselines/build_custom_save_masked.txt` by the existing protocol: the edit moves it
     - _Requirements: 1.4, 2.1, 2.2, 2.3, 2.4, 2.5_
   - [ ] 2.4 Build ONNX Runtime and vLLM for the supported compute capabilities (amended D1)
-    - `Dockerfile.jp7`: the `ORT_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_onnxruntime_gpu.sh` as `CUDA_ARCHITECTURES`; a gate that fails the build when the target's CUDA provider lacks `sm_121` code
-    - `install_onnxruntime_gpu.sh`, `onnxruntime_wheel_manifest.sh`, `onnxruntime-wheels.manifest`: the `arm64nvidia` line, selected by `ORT_WHEEL_LINE`, staged under `onnxruntime-wheels/arm64nvidia/`; its row is filled after the first source build
-    - `Dockerfile.jp7`: the `VLLM_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_vllm_gpu.sh` as `CUDA_ARCHITECTURES`; the gate for vLLM's extensions as task 1.5 defines it
+    - `Dockerfile.jp7`: the `ORT_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_onnxruntime_gpu.sh` as `CUDA_ARCHITECTURES`
+    - The `arm64nvidia` line: its manifest `scripts/onnxruntime-wheels-arm64nvidia.manifest`, with one row for line 7 that holds the sha256 of the wheel the spike built, and its key `onnxruntime-wheels/arm64nvidia/`; `Dockerfile.jp7` gets the `ORT_WHEEL_LINE` build argument, empty by default, and names the staged manifest in `ORT_MANIFEST_FILE`. `install_onnxruntime_gpu.sh`, `onnxruntime_wheel_manifest.sh` and `onnxruntime-wheels.manifest` do not change: nothing under `src/backend/edge_ml1_p_camera_management/` does
+    - `Dockerfile.jp7`: the `VLLM_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_vllm_gpu.sh` as `CUDA_ARCHITECTURES`, in torch's form (task 1.5)
+    - `Dockerfile.jp7`: the `ARM64_NVIDIA_COMPUTE_CAPS` build argument, empty by default, and two gates with one rule (task 1.5), one directly after the ONNX Runtime step and one directly after the vLLM step: the build fails when a library's compiled GPU code names, for a capability `M.m` of the list, no architecture `sm_M<n>` with `n` from 0 to `m` and no letter suffix. The libraries are the CUDA provider of ONNX Runtime, and `vllm/_C.abi3.so` and `vllm/_moe_C.abi3.so`
     - Re-capture the JP7 Dockerfile baselines by the existing protocol; the JP7 image's contents do not change
     - _Requirements: 2.4, 2.6, 2.7, 2.8, 13.1_
-  - [ ] 2.5 Write tests of the ONNX Runtime selection
-    - The manifest row chosen for JetPack 7 and for `arm64nvidia`, the staging keys, and the default `CUDA_ARCHITECTURES` of JetPack 7 when `ORT_CUDA_ARCHITECTURES` is empty
-    - _Requirements: 2.4, 2.7_
+  - [ ] 2.5 Write tests of the ONNX Runtime selection and of the two gates
+    - `test/backend-test/build_save_pkgs/test_arm64_nvidia_onnxruntime.py`: the manifest row chosen for JetPack 7 and for `arm64nvidia`, the staging keys, the build arguments, and the default `CUDA_ARCHITECTURES` of JetPack 7, for ONNX Runtime and for vLLM, when the arguments are empty
+    - The two gates, run with a stand-in for `cuobjdump`: the rule, the Thor builds, and the cases in which a gate is skipped
+    - _Requirements: 2.4, 2.6, 2.7, 2.8_
 
 - [ ] 3. Build entry points
   - [ ] 3.1 Add the target to `portal-build.sh`
     - `aarch64 nvidia` selects `recipe-arm64-nvidia.yaml` and `aws.edgeml.dda.LocalServer.arm64Nvidia`; usage, header and error texts list it; the target `nvidia` with another architecture is an error that names `x86_64_nvidia`
     - _Requirements: 4.1, 4.2, 4.3_
   - [ ] 3.2 Add the target to `scripts/portal-build-agent.sh`
-    - `ARM64_NVIDIA` maps to `aarch64 nvidia`; both messages that list the supported targets name it
+    - `ARM64_NVIDIA` maps to `aarch64 nvidia`; both messages that list the supported targets name it; the preflight's architecture check holds it with the JetPack targets
     - _Requirements: 4.4_
   - [ ] 3.3 Add the target to the interactive scripts
-    - `gdk-component-build-and-publish.sh` and `publish-ecr-only.sh`, where they enumerate aarch64 targets
+    - `gdk-component-build-and-publish.sh`: the target and its aarch64 mapping. `publish-ecr-only.sh` takes the component name as its argument: its comments that list the aarch64 components name the new one
     - _Requirements: 4.9_
   - [ ] 3.4 Write tests of the two script mappings
     - The argument mapping of `portal-build.sh` (including the two error cases) and the Build_Agent's target mapping, without running a build
@@ -72,10 +75,11 @@ Feature floors are entered after the validation, in a separate change (task 17).
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5_
   - [ ] 4.2 Write the recipe parity test
     - **Property 6: Recipe lifecycle parity**
-    - Extend `test/backend-test/deploy_reliability/test_amd64_nvidia_lifecycle_parity.py`, or add a sibling, comparing the lifecycle scripts after the name and suffix substitution
+    - Extend `test/backend-test/deploy_reliability/test_amd64_nvidia_lifecycle_parity.py`, which the build gate workflow runs by name: the Install, Startup and Shutdown blocks after the name and suffix substitution, and the header and configuration against `recipe-arm64-jp7.yaml`
     - **Validates: Requirements 3.2, 3.3, 3.4**
   - [ ] 4.3 Add the recipe to the suites that enumerate recipes
-    - `test/backend-test/deploy_reliability/test_f2325_recipes_declare_tes.py`, `triton_cleanup_wedge/test_recipes_soft_cli.py`, `workflow_engine/test_recipe_ipc_authorization.py`, `workflow_engine/test_recipe_override_keys.py`, and the goldens in `csi_nvargus_optional/goldens/recipe_sha256.json`
+    - `test/backend-test/deploy_reliability/test_f2325_recipes_declare_tes.py`, `triton_cleanup_wedge/test_recipes_soft_cli.py`, `triton_cleanup_wedge/test_exploration_cli_dependency.py`, `mqtt_authz/test_publish_authorization_exploration.py`, `csi_nvargus_optional/test_exploration_csi_exposure.py` (the list of recipes without a Jetson step), `workflow_engine/test_recipe_ipc_authorization.py`, `workflow_engine/test_recipe_override_keys.py`, and the goldens in `csi_nvargus_optional/goldens/recipe_sha256.json`
+    - `vllm_hf_cache/test_hf_cache_preservation.py` pins five files of one past fix and is not extended
     - Check that the hashes of the existing recipes are unchanged
     - _Requirements: 13.1, 13.4_
 
@@ -220,5 +224,5 @@ Feature floors are entered after the validation, in a separate change (task 17).
 ## Notes
 
 - Tasks 2 to 15 need no device. Task 1 comes first because a failed assumption changes the design.
-- The existing targets' recipes, Dockerfiles and derivations are not edited, apart from the shared scripts named above. Requirement 13.1 is checked at each checkpoint.
+- The existing targets' recipes, Dockerfiles and derivations are not edited, apart from the shared scripts and `Dockerfile.jp7` named above. Requirement 13.1 is checked at each checkpoint.
 - `shared_components.py` has no `arm64JP7` entry on `main` at `d35d7952`. That is outside this plan (design, "Open Questions").
