@@ -29,6 +29,8 @@ import { render, screen, waitFor } from '@testing-library/react';
 
 import CreateDeployment from './CreateDeployment';
 
+const escapeRegExp = (value: string) => value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+
 const { apiMocks, routerState } = vi.hoisted(() => ({
   apiMocks: {
     listUseCases: vi.fn(),
@@ -775,7 +777,7 @@ describe('CreateDeployment — gated-component architecture filter', () => {
       });
       const reasons = screen.getAllByText(
         new RegExp(
-          `^${LOCAL_SERVER_NVIDIA.replace(/[.]/g, '\\.')} is not supported by `
+          `^${escapeRegExp(LOCAL_SERVER_NVIDIA)} is not supported by `
         )
       );
       expect(reasons.filter((node) => node.tagName !== 'LI')).toHaveLength(1);
@@ -787,7 +789,7 @@ describe('CreateDeployment — gated-component architecture filter', () => {
       expect(
         screen.queryByText(
           new RegExp(
-            `^${LOCAL_SERVER_JP7.replace(/[.]/g, '\\.')} is not supported by `
+            `^${escapeRegExp(LOCAL_SERVER_JP7)} is not supported by `
           )
         )
       ).toBeNull();
