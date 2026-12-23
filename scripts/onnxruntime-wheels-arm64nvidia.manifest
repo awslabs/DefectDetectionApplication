@@ -1,0 +1,50 @@
+# onnxruntime-gpu for the arm64 NVIDIA LocalServer image
+# (aws.edgeml.dda.LocalServer.arm64Nvidia): the wheel line "arm64nvidia".
+#
+# The target builds from the JetPack 7 image inputs (src/backend/Dockerfile.jp7)
+# with GPU code of its own. Its onnxruntime is the release of the JetPack 7
+# line, compiled for the CUDA compute capabilities of ARM64_NVIDIA_COMPUTE_CAPS
+# (scripts/build-target-derivation.sh) and not for Thor's. That wheel has the
+# file name of the JetPack 7 wheel and other bytes, so it is listed in a
+# manifest of its own: this file, in the format of
+# src/backend/edge_ml1_p_camera_management/onnxruntime-wheels.manifest and read
+# by the same reader (onnxruntime_wheel_manifest.sh takes the manifest's path
+# from ORT_MANIFEST_FILE).
+#
+# Who reads this file, for this target only:
+#   1. build-custom.sh on the build host. It looks for the wheel in the
+#      account's component bucket under onnxruntime-wheels/arm64nvidia/<file>
+#      (the JetPack wheels are under onnxruntime-wheels/<file>), checks a
+#      download against the sha256 here and stops on a mismatch. It also copies
+#      this file beside the staged wheel, into
+#      src/backend/edge_ml1_p_camera_management/onnxruntime-wheels/, the
+#      gitignored directory that the image build copies with the rest of
+#      edge_ml1_p_camera_management.
+#   2. install_onnxruntime_gpu.sh in the image build. Dockerfile.jp7 names the
+#      staged copy in ORT_MANIFEST_FILE when its build argument ORT_WHEEL_LINE
+#      is "arm64nvidia". A staged wheel is installed only when its sha256
+#      equals the value here. Without one, the source build checks out the
+#      release commit recorded here.
+#
+# Why the file is here and not beside the JetPack manifest: a change under
+# src/backend/edge_ml1_p_camera_management/ reruns every install step of every
+# LocalServer image at its next build (.kiro/steering/builds.md), and this line
+# concerns one target.
+#
+# Why the first column is 7: the two scripts find a row by the JetPack line they
+# build with, and this target builds with JETPACK_ARG=7 and JETPACK_MAJOR=7. The
+# line's name selects this file and the bucket key, not a row.
+#
+# The row: the version and the release commit are those of row 7 of the JetPack
+# manifest. The sha256 is that of the wheel that the unchanged
+# install_onnxruntime_gpu.sh built from that commit with JETPACK_MAJOR=7 and
+# CUDA_ARCHITECTURES=121 in the published JetPack 7 image 1.0.62, and that ran
+# on the reference device
+# (.kiro/specs/arm64-nvidia-support/verification-notes.md, "The amended D1,
+# tried"). No published image has shipped this wheel yet. A build that finds no
+# staged wheel compiles from source and does not use the sha256. To stage the
+# wheel, or to replace the row with the wheel of a published image of this
+# target, see README.md "ONNX Runtime wheels for the Jetson images".
+#
+# Columns: <jetpack major> <ort version> <wheel file name> <sha256 of the wheel> <upstream release commit>
+7 1.23.2 onnxruntime_gpu-1.23.2-cp311-cp311-linux_aarch64.whl a1def2c2352a74c02f5c321e248875d1bbf6f8a0b5cda0ad71a25cbd24b1a153 a83fc4d58cb48eb68890dd689f94f28288cf2278

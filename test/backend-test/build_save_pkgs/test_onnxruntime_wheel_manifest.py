@@ -293,10 +293,10 @@ class TestBuildCustom:
             assert re.search(rf"aws s3api {call} .*--expected-bucket-owner \"\$ORT_ACCOUNT\"", block), call
         assert 'ort_manifest_verify "$ORT_STAGED_DIR/$ORT_WHEEL_NAME" "$JETPACK_ARG"' in block
         # mismatch stops the build; absence falls through to the source build
-        assert "does not match onnxruntime-wheels.manifest; aborting build." in block
+        assert "does not match $ORT_MANIFEST_NAME; aborting build." in block
         assert block.count("compiles onnxruntime from source") >= 3
         # only GPU Jetson targets, and the staged dir is cleared first
-        assert '[ "$ONNXRUNTIME_GPU" = "1" ] && [ "$IS_JP5$IS_JP6$IS_JP7" != "000" ]' in block
+        assert '[ "$ONNXRUNTIME_GPU" = "1" ] && [ "$IS_JP5$IS_JP6$IS_JP7$IS_ARM64_NVIDIA" != "0000" ]' in block
         assert 'rm -rf "$ORT_STAGED_DIR"' in block
         # the block runs before the compose build
         assert block_end > block_start
