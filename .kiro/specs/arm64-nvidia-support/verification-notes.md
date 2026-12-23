@@ -110,3 +110,11 @@ The amended D1 works on the Reference_Device. Whether the new wheel also runs on
 - 00:33 UTC: the owner closed every terminal window on Windows (Ubuntu, PowerShell, Command Prompt), but the session stayed: `login` and an idle `-bash`, unused since 16:35:52 local, environment without `TERM`, no child processes. At 00:35:13 UTC I ended it with `loginctl terminate-session`. WSL's `/init` (PID 2) still held the terminal's master side afterwards.
 - From 00:35 to 00:46 UTC, with no process on any terminal, the distribution kept running: the logger kept writing and the SSM agent kept checking in. Before the setting the owner saw the distribution stop when the windows closed.
 - Not settled: because `/init` still held the old terminal, it is possible that Windows still counted a connection. A Windows restart after which the distribution starts without a terminal would settle it, and would also answer how a device starts the distribution after a restart.
+
+## Task 1.5: vLLM for the device's GPU (2026-12-23, in progress)
+
+The owner decided on 2026-12-23 to ship vLLM and PyTorch on this target.
+
+- PyTorch 2.9.0+cu130 in the JP7 image runs on the device's GPU with its sm_120 code (task 1.2).
+- Triton, the JIT compiler that torch and vLLM use, asks the assembler for `sm_121a` on a 12.1 GPU (`triton/backends/nvidia/compiler.py`, `sm_arch_from_capability`). The image's assembler at `/opt/dda/cuda-bin/ptxas`, copied from the base image's CUDA 13.0, accepts `sm_110a`, `sm_120`, `sm_120a`, `sm_121` and `sm_121a`. Checked in the JP7 image on the build host.
+- vLLM v0.11.2 is being built with `install_vllm_gpu.sh` and `CUDA_ARCHITECTURES=12.1` in the JP7 image on the build host. It has not run on the device yet.

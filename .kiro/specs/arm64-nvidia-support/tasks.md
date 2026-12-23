@@ -4,11 +4,11 @@
 
 Add the `aws.edgeml.dda.LocalServer.arm64Nvidia` target (architecture `arm64_nvidia`, Build_Target `ARM64_NVIDIA`). The plan starts with a spike on the Reference_Device, because the design rests on assumptions that only the device can confirm (design, "Assumptions to verify on the Reference_Device"). Then it follows a build from the inside out: derivation and build scripts, the recipe, station setup, the Portal build target, the architecture vocabulary, packaging, plugins, and finally a build and validation on the device.
 
-Feature floors and the vLLM flag are changed after the validation, in a separate change (task 17).
+Feature floors are entered after the validation, in a separate change (task 17). The change is merged only after the validation of task 16 has passed, vLLM included.
 
 ## Tasks
 
-- [ ] 1. Spike on the Reference_Device (go or no-go). 1.1, 1.2 and 1.4 done on 2026-12-22: go, with D1 amended (see `verification-notes.md`); 1.3 open
+- [ ] 1. Spike on the Reference_Device (go or no-go). 1.1, 1.2 and 1.4 done on 2026-12-22: go, with D1 amended (see `verification-notes.md`); 1.3 and 1.5 open
   - [ ] 1.1 Check the host under WSL2
     - Run `nvidia-smi`, `systemctl is-system-running`, `docker info` and `docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-devel-ubuntu24.04 nvidia-smi`
     - Record the Windows and WSL versions, the WSL settings in use, the NVIDIA driver version, where `nvidia-smi` lives, whether it is on root's PATH under `sudo`, and the kernel release string
@@ -24,11 +24,16 @@ Feature floors and the vLLM flag are changed after the validation, in a separate
     - Write the outcome of 1.1 to 1.3 to `.kiro/specs/arm64-nvidia-support/verification-notes.md`
     - If A3 or A4 fails, amend design decisions D1 and D3 before task 4; if A1 or A2 fails, stop and report
     - _Requirements: 12.7_
+  - [ ] 1.5 vLLM for the Reference_Device's GPU (added with the decision to ship vLLM)
+    - Build vLLM v0.11.2 with `install_vllm_gpu.sh` in the JP7 image for compute capability 12.1, install it into the image on the device and generate text with a small model
+    - Record the architecture value the build took, which of vLLM's compiled extensions carry code for 12.x, and the result
+    - _Requirements: 2.8, 12.8. Assumptions: A7_
 
 - [ ] 2. Build-target derivation and the Build_Script
   - [ ] 2.1 Add the ARM64 NVIDIA row to `scripts/build-target-derivation.sh`
     - `IS_ARM64_NVIDIA` initialized to 0; the case `*arm64Nvidia*` before `*Nvidia*`, setting `JETPACK_ARG="7"` and `BACKEND_DOCKERFILE="Dockerfile.jp7"`; the GPU ONNX Runtime default applies to the new flag; update the derivation table in the header
-    - _Requirements: 1.1, 1.2, 1.3, 2.4_
+    - `ARM64_NVIDIA_COMPUTE_CAPS` (first version `12.1`), and the ONNX Runtime and vLLM architecture values derived from it
+    - _Requirements: 1.1, 1.2, 1.3, 2.4, 2.8_
   - [ ] 2.2 Write the derivation test
     - **Property 1: Build-target derivation**
     - Source the helper and check every row of the table, including names that contain `arm64Nvidia`, `amd64Nvidia`, and generated strings with and without each token
@@ -37,11 +42,12 @@ Feature floors and the vLLM flag are changed after the validation, in a separate
     - The Ubuntu 22.04 pin for aarch64 names does not apply to the new flag; the staged ONNX Runtime wheel does, from the `arm64nvidia` key; pass `ORT_CUDA_ARCHITECTURES` to the backend build; log the new flag with the others
     - Re-baseline `test/backend-test/build_save_pkgs/baselines/build_custom_save_masked.txt` by the existing protocol if the edit moves it
     - _Requirements: 1.4, 2.1, 2.2, 2.3, 2.4, 2.5_
-  - [ ] 2.4 Build ONNX Runtime for compute capability 12.1 (amended D1)
+  - [ ] 2.4 Build ONNX Runtime and vLLM for the supported compute capabilities (amended D1)
     - `Dockerfile.jp7`: the `ORT_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_onnxruntime_gpu.sh` as `CUDA_ARCHITECTURES`; a gate that fails the build when the target's CUDA provider lacks `sm_121` code
     - `install_onnxruntime_gpu.sh`, `onnxruntime_wheel_manifest.sh`, `onnxruntime-wheels.manifest`: the `arm64nvidia` line, selected by `ORT_WHEEL_LINE`, staged under `onnxruntime-wheels/arm64nvidia/`; its row is filled after the first source build
+    - `Dockerfile.jp7`: the `VLLM_CUDA_ARCHITECTURES` build argument, empty by default, passed to `install_vllm_gpu.sh` as `CUDA_ARCHITECTURES`; the gate for vLLM's extensions as task 1.5 defines it
     - Re-capture the JP7 Dockerfile baselines by the existing protocol; the JP7 image's contents do not change
-    - _Requirements: 2.4, 2.6, 2.7, 13.1_
+    - _Requirements: 2.4, 2.6, 2.7, 2.8, 13.1_
   - [ ] 2.5 Write tests of the ONNX Runtime selection
     - The manifest row chosen for JetPack 7 and for `arm64nvidia`, the staging keys, and the default `CUDA_ARCHITECTURES` of JetPack 7 when `ORT_CUDA_ARCHITECTURES` is empty
     - _Requirements: 2.4, 2.7_
@@ -78,12 +84,13 @@ Feature floors and the vLLM flag are changed after the validation, in a separate
 
 - [ ] 6. Station setup
   - [ ] 6.1 Classify arm64 GPU hosts in `station_install/quick_setup/detect_arch.sh`
-    - An aarch64 host with no L4T signal and a detectable NVIDIA GPU prints `arm64_nvidia`; add `_detect_has_wsl_nvidia_gpu` with the path recorded in task 1.1, overridable for tests, used in the aarch64 branch only
-    - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5_
+    - An aarch64 host with no L4T signal whose GPUs all report a supported compute capability prints `arm64_nvidia`; any other GPU, or a capability that cannot be read, prints `arm64_cpu`
+    - `_detect_arm64_nvidia_supported` reads `nvidia-smi --query-gpu=compute_cap` from PATH or from `/usr/lib/wsl/lib/nvidia-smi` (task 1.1), both overridable for tests, and is used in the aarch64 branch only
+    - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.7_
   - [ ] 6.2 Extend `station_install/quick_setup/tests/detect_arch.bats`
     - **Property 2: Detection is a function of machine, L4T signal and GPU probe**
-    - The four aarch64 cases (L4T supported, L4T unsupported, no L4T with GPU, no L4T without GPU), the WSL probe, and the unchanged x86_64 cases
-    - **Validates: Requirements 5.1, 5.2, 5.3, 5.4, 5.5, 13.3**
+    - The aarch64 cases (L4T supported, L4T unsupported, no L4T with a supported GPU, with an unsupported GPU, with an unreadable capability, without a GPU), the WSL probe, and the unchanged x86_64 cases
+    - **Validates: Requirements 5.1, 5.2, 5.3, 5.4, 5.5, 5.7, 13.3**
   - [ ] 6.3 Add the systemd check to `station_install/setup_station.sh`
     - Stop before the Greengrass installer when `/run/systemd/system` is absent; under WSL2 the message names the `/etc/wsl.conf` setting
     - _Requirements: 6.1, 6.5_
@@ -95,6 +102,13 @@ Feature floors and the vLLM flag are changed after the validation, in a separate
   - [ ] 6.5 Write tests of the two checks
     - With stubbed `docker` and a fake systemd marker: no systemd stops, a failing GPU container stops with its error, other architectures skip the GPU check
     - _Requirements: 6.1, 6.2, 6.3, 6.5_
+  - [ ] 6.6 Add the unsupported-GPU message and the WSL2 reminder to `station_install/setup_station.sh`
+    - The reminder names `instanceIdleTimeout=-1` and the Windows sleep setting; the script reads and changes nothing on the Windows side
+    - _Requirements: 6.6, 6.7_
+  - [ ] 6.7 Write the capability parity test
+    - **Property 8: Detection accepts what the image is built for**
+    - Compares the list in `detect_arch.sh` with `ARM64_NVIDIA_COMPUTE_CAPS` in `scripts/build-target-derivation.sh`
+    - **Validates: Requirements 5.8**
 
 - [ ] 7. Portal build target
   - [ ] 7.1 Define `ARM64_NVIDIA` in `edge-cv-portal/backend/functions/build_domain.py`
@@ -137,18 +151,18 @@ Feature floors and the vLLM flag are changed after the validation, in a separate
     - A workflow packaged for `arm64_nvidia` alone and with another architecture; a model published for each new target depends on `arm64Nvidia`; a JetPack 7 model component is not accepted for an `arm64_nvidia` workflow
     - _Requirements: 8.1, 8.2, 8.3, 8.5_
 
-- [ ] 10. Floors and the vLLM flag
+- [ ] 10. Floors and vLLM
   - [ ] 10.1 Add the workflow floor and leave the feature floors empty
     - `compute-stack.ts`: `arm64_nvidia: '1.0.0'` in `WORKFLOW_MIN_LOCAL_SERVER_VERSIONS`; list `arm64_nvidia` as unverified in the stream camera, RF-DETR-Seg and Layout Check coverage tests
     - _Requirements: 9.1, 9.2_
   - [ ] 10.2 Make the deployment gate read the `arm64_nvidia` key
     - Read the gate in `deployments.py` (`LOCAL_SERVER_ARCH_IDS`, `local_server_component_arch`) and the note at `WORKFLOW_MIN_LOCAL_SERVER_VERSIONS` first; `arm64_nvidia` is classified from the component name `arm64Nvidia` and is not folded into another architecture
     - _Requirements: 9.3_
-  - [ ] 10.3 Add the vLLM flag, off by default
-    - `ARM64_NVIDIA_VLLM_ENABLED`, defined like `JP5_VLLM_ENABLED`; with it on, the vLLM maps in `packaging.py`, `deployments.py`, `greengrass_publish.py` and `pages/deployments/vllmArchGate.ts` include `arm64_nvidia` and `arm64-cuda`
+  - [ ] 10.3 Offer vLLM models for `arm64_nvidia`
+    - `packaging.vllm_supported_architectures()` and the vLLM maps in `packaging.py`, `deployments.py`, `greengrass_publish.py` and `pages/deployments/vllmArchGate.ts` include `arm64_nvidia` and `arm64-cuda`; no flag
     - _Requirements: 9.4_
   - [ ] 10.4 Write the gating tests
-    - **Property 7: Unverified features are refused**
+    - **Property 7: Unverified features are refused**, and a test that a vLLM model packages for `arm64_nvidia` with the Publish_Target `arm64-cuda`
     - **Validates: Requirements 9.2, 9.3, 9.4**
 
 - [ ] 11. Plugins
@@ -190,14 +204,17 @@ Feature floors and the vLLM flag are changed after the validation, in a separate
     - _Requirements: 12.3_
   - [ ] 16.5 Deploy a workflow packaged for `arm64_nvidia` with a static image source
     - _Requirements: 12.4_
-  - [ ] 16.6 Record what was observed for cameras and for reaching the UI
+  - [ ] 16.6 Deploy a vLLM model component packaged for `arm64_nvidia`
+    - The model loads on the GPU and returns generated text
+    - _Requirements: 12.8_
+  - [ ] 16.7 Record what was observed for cameras and for reaching the UI
     - Which camera sources work under WSL2 and which were not tried; how the UI is reached from the Windows host
     - _Requirements: 12.5_
-  - [ ] 16.7 Complete `verification-notes.md` and the documentation of task 15
+  - [ ] 16.8 Complete `verification-notes.md` and the documentation of task 15
     - _Requirements: 12.6, 12.7_
 
-- [ ] 17. After the validation: feature floors and the vLLM flag
-  - For each feature verified in task 16, enter its `arm64_nvidia` floor and remove it from that coverage test's unverified set; turn on `ARM64_NVIDIA_VLLM_ENABLED` only after a vLLM model has run on the device; one change, naming the verification record
+- [ ] 17. After the validation: feature floors
+  - For each feature verified in task 16, enter its `arm64_nvidia` floor and remove it from that coverage test's unverified set; one change, naming the verification record
   - _Requirements: 9.5_
 
 ## Notes

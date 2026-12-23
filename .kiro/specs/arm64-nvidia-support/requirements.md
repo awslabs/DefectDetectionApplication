@@ -4,9 +4,9 @@
 
 This feature adds a LocalServer target for arm64 devices that have an NVIDIA GPU and run stock Ubuntu 24.04, not Jetson Linux: `aws.edgeml.dda.LocalServer.arm64Nvidia`, recorded on a device as the architecture `arm64_nvidia`. The reference device is an NVIDIA "Spark"-class Windows on Arm machine that runs Ubuntu 24.04 under WSL2; a bare-metal DGX Spark is the same target. Today such a device is detected as `arm64_cpu` and receives the CPU-only `aws.edgeml.dda.LocalServer.arm64`.
 
-The target reuses what the JetPack 7 (Thor) target already builds. `src/backend/Dockerfile.jp7` and `src/edgemlsdk/Dockerfile.jp7` start from `nvcr.io/nvidia/cuda:13.0.2-devel-ubuntu24.04` (CUDA 13.0, Ubuntu 24.04, arm64) and contain no Jetson-specific instruction, so no new image is defined. What is new is everything that ties `arm64JP7` to Jetson hardware and to its own identity: the component name and recipe, the device lifecycle (GPU access through the NVIDIA Container Toolkit, no CSI camera service), device detection and station setup, the Portal build target, and the Portal's architecture vocabulary for workflows, models, plugins and deployment compatibility.
+The target reuses what the JetPack 7 (Thor) target already builds. `src/backend/Dockerfile.jp7` and `src/edgemlsdk/Dockerfile.jp7` start from `nvcr.io/nvidia/cuda:13.0.2-devel-ubuntu24.04` (CUDA 13.0, Ubuntu 24.04, arm64) and contain no Jetson-specific instruction, so no new Dockerfile is defined. What is new is everything that ties `arm64JP7` to Jetson hardware and to its own identity: the component name and recipe, the device lifecycle (GPU access through the NVIDIA Container Toolkit, no CSI camera service), device detection and station setup, the Portal build target, and the Portal's architecture vocabulary for workflows, models, plugins and deployment compatibility.
 
-Whether the JP7 image runs on the reference device's GPU under WSL2 has not been tested. The first task is a spike on the device, and Requirement 12 records the validation that closes the work.
+A spike on the Reference_Device (task 1, recorded in `verification-notes.md`) showed that containers can use the device's GPU under WSL2 and that the JP7 image's CUDA, cuDNN, TensorRT and PyTorch run on it. The image's ONNX Runtime does not: it carries GPU code for Thor only. The target therefore builds its own GPU code for the compute capabilities it supports. Requirement 12 records the validation that closes the work.
 
 ## Glossary
 
@@ -18,7 +18,8 @@ Whether the JP7 image runs on the reference device's GPU under WSL2 has not been
 - **JP7_Image_Inputs**: `src/backend/Dockerfile.jp7` and `src/edgemlsdk/Dockerfile.jp7`, with the build arguments the Build_Script passes for the JetPack 7 target.
 - **ARM64_NVIDIA_Component**: The Greengrass component `aws.edgeml.dda.LocalServer.arm64Nvidia`.
 - **ARM64_NVIDIA_Recipe**: The new recipe file `recipe-arm64-nvidia.yaml`.
-- **ARM64_NVIDIA_Device**: An arm64 host with an NVIDIA GPU that runs Ubuntu 24.04 without Jetson Linux (L4T), on bare metal or as a WSL2 distribution on Windows on Arm.
+- **Supported_Compute_Capability**: A CUDA compute capability that the ARM64_NVIDIA_Component's image carries GPU code for. The first version supports one: 12.1, the Reference_Device's.
+- **ARM64_NVIDIA_Device**: An arm64 host with an NVIDIA GPU of a Supported_Compute_Capability that runs Ubuntu 24.04 without Jetson Linux (L4T), on bare metal or as a WSL2 distribution on Windows on Arm.
 - **Reference_Device**: The Spark-class Windows on Arm machine running Ubuntu 24.04 under WSL2 on which this target is validated.
 - **Target_Architecture**: The fixed set of device architecture ids the Portal records and matches by exact name. This feature adds `arm64_nvidia`.
 - **Build_Target**: A Portal build target name (`JP5`, `JP6`, `JP7`, `AMD64`, `AMD64_NVIDIA`). This feature adds `ARM64_NVIDIA`.
@@ -51,10 +52,11 @@ Whether the JP7 image runs on the reference device's GPU under WSL2 has not been
 1. WHEN the Build_Script builds the ARM64_NVIDIA_Component, THE Build_Script SHALL build the edgemlsdk and backend images from the JP7_Image_Inputs, passing the build arguments it passes for the JetPack 7 target.
 2. THE Build_System SHALL NOT add a copy of `src/backend/Dockerfile.jp7` or `src/edgemlsdk/Dockerfile.jp7` for this target.
 3. WHEN the Build_Script builds the ARM64_NVIDIA_Component, THE Build_Script SHALL take the base-image Ubuntu release from the build host, as for the JetPack 7 target, and SHALL NOT apply the Ubuntu 22.04 pin it applies to arm64 component names without a JetPack token.
-4. WHEN the Build_Script builds the ARM64_NVIDIA_Component, THE Build_Script SHALL enable the GPU ONNX Runtime build by default, SHALL honor the existing `ONNXRUNTIME_GPU=0` opt-out, SHALL build ONNX Runtime with GPU code for compute capability 12.1, and SHALL stage and verify a wheel that `onnxruntime-wheels.manifest` lists for the ARM64 NVIDIA target, distinct from the JetPack 7 wheel.
+4. WHEN the Build_Script builds the ARM64_NVIDIA_Component, THE Build_Script SHALL enable the GPU ONNX Runtime build by default, SHALL honor the existing `ONNXRUNTIME_GPU=0` opt-out, SHALL build ONNX Runtime with GPU code for every Supported_Compute_Capability, and SHALL stage and verify a wheel that `onnxruntime-wheels.manifest` lists for the ARM64 NVIDIA target, distinct from the JetPack 7 wheel.
 5. WHEN the ARM64_NVIDIA_Component build completes, THE Build_Script SHALL produce the archive `aws.edgeml.dda.LocalServer.arm64Nvidia-aarch64.zip` containing the backend image tar, the frontend image tar, `docker-compose.yaml` and the staged host scripts, with the integrity verification it applies to the other targets.
-6. IF the ONNX Runtime CUDA provider in the ARM64_NVIDIA_Component's backend image contains no GPU code for compute capability 12.1, THEN THE image build SHALL fail with a message naming the missing architecture.
-7. WHEN the JetPack 7 target is built after this change, THE Build_System SHALL build its ONNX Runtime for the same CUDA architectures and stage the same wheel as before this change.
+6. IF a GPU library that the image build compiles (ONNX Runtime's CUDA provider, vLLM's extensions) contains no GPU code that runs on a Supported_Compute_Capability, THEN THE image build of the ARM64_NVIDIA_Component SHALL fail with a message naming the library and the capability.
+7. WHEN the JetPack 7 target is built after this change, THE Build_System SHALL build its ONNX Runtime and its vLLM for the same CUDA architectures and stage the same ONNX Runtime wheel as before this change.
+8. WHEN the Build_Script builds the ARM64_NVIDIA_Component, THE Build_Script SHALL keep the PyTorch and vLLM layers of the JP7_Image_Inputs enabled and SHALL build vLLM's GPU code for every Supported_Compute_Capability.
 
 ### Requirement 3: Greengrass Recipe and Device Lifecycle
 
@@ -92,12 +94,14 @@ Whether the JP7 image runs on the reference device's GPU under WSL2 has not been
 
 #### Acceptance Criteria
 
-1. WHEN the Detection_Helper runs on an aarch64 host that carries no L4T signal and on which an NVIDIA GPU is detectable, THE Detection_Helper SHALL print `arm64_nvidia`.
+1. WHEN the Detection_Helper runs on an aarch64 host that carries no L4T signal and on which every NVIDIA GPU that `nvidia-smi` lists reports a Supported_Compute_Capability, THE Detection_Helper SHALL print `arm64_nvidia`.
 2. WHEN the Detection_Helper runs on an aarch64 host that carries no L4T signal and on which no NVIDIA GPU is detectable, THE Detection_Helper SHALL print `arm64_cpu`, as before this change.
 3. WHEN the Detection_Helper runs on an aarch64 host that carries any L4T signal, THE Detection_Helper SHALL print what it prints today for that host, whatever the GPU probes report.
 4. WHEN the Detection_Helper runs on an x86_64 host, THE Detection_Helper SHALL print what it prints today for that host.
 5. WHERE the host runs under WSL2, THE Detection_Helper SHALL also probe the `nvidia-smi` that WSL provides when `nvidia-smi` is not on the PATH of the invoking user.
-6. THE Station_Setup documentation SHALL state that a non-Jetson arm64 host with an NVIDIA GPU, recorded as `arm64_cpu` until now, is recorded as `arm64_nvidia` at its next quick setup, and that the recorded architecture can be changed on the device's page in the Portal.
+6. THE Station_Setup documentation SHALL state that a non-Jetson arm64 host with an NVIDIA GPU of a Supported_Compute_Capability, recorded as `arm64_cpu` until now, is recorded as `arm64_nvidia` at its next quick setup, that hosts with other NVIDIA GPUs stay `arm64_cpu`, and that the recorded architecture can be changed on the device's page in the Portal.
+7. WHEN the Detection_Helper runs on an aarch64 host that carries no L4T signal and on which an NVIDIA GPU is detectable whose compute capability is not a Supported_Compute_Capability or cannot be read, THE Detection_Helper SHALL print `arm64_cpu`.
+8. THE compute capabilities that the Detection_Helper accepts SHALL be the ones that the Build_System builds the ARM64_NVIDIA_Component's GPU code for.
 
 ### Requirement 6: Station Setup Prerequisites for GPU Hosts and WSL2
 
@@ -109,7 +113,9 @@ Whether the JP7 image runs on the reference device's GPU under WSL2 has not been
 2. WHEN the host is detected as `arm64_nvidia` and Docker is installed, THE Station_Setup SHALL verify that a container started with all GPUs requested can run `nvidia-smi`.
 3. IF that verification fails, THEN THE Station_Setup SHALL stop before it provisions the Greengrass core device, with a message naming the NVIDIA driver, the NVIDIA Container Toolkit and Docker's GPU support as the prerequisites, and SHALL include the error of the failed container.
 4. WHEN the host is detected as `arm64_nvidia`, THE Station_Setup SHALL NOT run the steps it reserves for L4T hosts.
-5. WHEN the host is detected as any other Target_Architecture, THE Station_Setup SHALL perform the steps it performs today, apart from the systemd check of criterion 1.
+5. WHEN the host is detected as any other Target_Architecture, THE Station_Setup SHALL perform the steps it performs today, apart from the systemd check of criterion 1 and the messages of criteria 6 and 7.
+6. WHEN an aarch64 host without L4T has an NVIDIA GPU whose compute capability is not a Supported_Compute_Capability, THE Station_Setup SHALL state that the GPU LocalServer does not support that GPU and that the device is set up for the CPU LocalServer.
+7. WHERE the host runs under WSL2, THE Station_Setup SHALL print the WSL settings that the documentation lists for a device, and SHALL NOT read or change files on the Windows side.
 
 ### Requirement 7: Portal Architecture Vocabulary and Deployment Compatibility
 
@@ -139,15 +145,15 @@ Whether the JP7 image runs on the reference device's GPU under WSL2 has not been
 
 ### Requirement 9: Feature Floors and Text-Generation Engines
 
-**User Story:** As a release owner, I want features that have not run on the Reference_Device to stay off for `arm64_nvidia`, so that the Portal does not offer a deployment that was never verified.
+**User Story:** As a release owner, I want workflow features that have not run on the Reference_Device to stay off for `arm64_nvidia`, and vLLM model components to be offered for it, so that the Portal offers what the device can run.
 
 #### Acceptance Criteria
 
 1. THE Portal SHALL carry an `arm64_nvidia` entry of `1.0.0` in the workflow minimum LocalServer version map and SHALL name `arm64_nvidia` among the architectures a floor map may name.
 2. WHILE no ARM64_NVIDIA_Component build has been verified on the Reference_Device for a workflow feature, THE Portal SHALL carry no `arm64_nvidia` entry in that feature's Feature_Floor map, SHALL refuse such workflows for `arm64_nvidia` with the existing unsupported-architecture finding, and SHALL list `arm64_nvidia` as unverified in that feature's coverage test.
 3. WHEN the deployment gate evaluates a floor for a device running the ARM64_NVIDIA_Component, THE Portal SHALL read the `arm64_nvidia` key and no other architecture's key.
-4. WHILE the vLLM enablement flag for `arm64_nvidia` is off, which is the default, THE Portal SHALL NOT offer or package vLLM model components for `arm64_nvidia`.
-5. WHEN a feature or the vLLM engine has been verified on the Reference_Device, THE Feature_Floor entry or the flag SHALL be changed in one change that names the verification record.
+4. THE Portal SHALL offer and package vLLM model components for `arm64_nvidia` wherever it does so for `arm64_jp7`, published for the Publish_Target `arm64-cuda`.
+5. WHEN a workflow feature has been verified on the Reference_Device, its Feature_Floor entry SHALL be added in one change that names the verification record.
 
 ### Requirement 10: Custom Node Plugins
 
@@ -180,9 +186,10 @@ Whether the JP7 image runs on the reference device's GPU under WSL2 has not been
 2. WHEN the ARM64_NVIDIA_Component is deployed to the Reference_Device, THE ARM64_NVIDIA_Component SHALL reach RUNNING without a manual step that the documentation does not list.
 3. WHEN an ONNX model published for `arm64-cuda` is deployed to the Reference_Device, THE ARM64_NVIDIA_Component SHALL load it with a GPU execution provider, and the device's model status SHALL report no CPU fallback.
 4. WHEN a workflow packaged for `arm64_nvidia` with a static image source is deployed to the Reference_Device, THE ARM64_NVIDIA_Component SHALL run it to a result.
-5. THE documentation SHALL list, for an ARM64_NVIDIA_Device, the host prerequisites (NVIDIA driver, NVIDIA Container Toolkit, Docker, systemd), the WSL2 settings the Reference_Device needed, which camera sources were verified on the Reference_Device and which were not, how the LocalServer UI is reached from the Windows host, and that CSI cameras are not supported.
+5. THE documentation SHALL list, for an ARM64_NVIDIA_Device, the host prerequisites (NVIDIA driver, NVIDIA Container Toolkit, Docker, systemd), the WSL2 settings the Reference_Device needed (systemd, the idle timeout that keeps the distribution running without a terminal, no sleep on the Windows side), how the distribution is started after Windows restarts, which camera sources were verified on the Reference_Device and which were not, how the LocalServer UI is reached from the Windows host, and that CSI cameras are not supported.
 6. IF the backend container fails to start on an ARM64_NVIDIA_Device because of a missing host library or driver interface, THEN the backend container logs SHALL retain the startup error and the documentation SHALL name the prerequisite.
 7. THE Build_System SHALL record the validation results in `.kiro/specs/arm64-nvidia-support/verification-notes.md`, naming the component version, the device and each check's outcome.
+8. WHEN a vLLM model component packaged for `arm64_nvidia` is deployed to the Reference_Device, THE ARM64_NVIDIA_Component SHALL load the model on the GPU and return generated text.
 
 ### Requirement 13: Preservation of Existing Targets and Test Coverage
 
