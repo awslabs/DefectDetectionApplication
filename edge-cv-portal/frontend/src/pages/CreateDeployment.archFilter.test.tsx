@@ -578,7 +578,7 @@ describe('CreateDeployment — gated-component architecture filter', () => {
 
     /** The exclusion reason of one component, as the grouping lists it. */
     function exclusionReason(componentName: string): HTMLElement | null {
-      const escaped = componentName.replace(/[.]/g, '\\.');
+      const escaped = componentName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return screen.queryByText(
         (_c, node) =>
           node?.tagName === 'LI' &&
