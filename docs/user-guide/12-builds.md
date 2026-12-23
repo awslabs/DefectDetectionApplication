@@ -28,10 +28,11 @@ The page has the **Submit build** form at the top and the **Builds** table below
 | **JP5** | `aws.edgeml.dda.LocalServer.arm64JP5` | Jetson on JetPack 5 (`arm64_jp5`) |
 | **JP6** | `aws.edgeml.dda.LocalServer.arm64JP6` | Jetson on JetPack 6 (`arm64_jp6`) |
 | **JP7** | `aws.edgeml.dda.LocalServer.arm64JP7` | Jetson Thor on JetPack 7 (`arm64_jp7`) |
+| **ARM64_NVIDIA** | `aws.edgeml.dda.LocalServer.arm64Nvidia` | arm64 with an NVIDIA GPU of compute capability 12.1 on Ubuntu 24.04, without Jetson Linux (`arm64_nvidia`); see README [7.7](../../README.md#77-arm64-nvidia-devices) |
 | **AMD64** | `aws.edgeml.dda.LocalServer.amd64` | x86_64 CPU (`x86_64`) |
 | **AMD64_NVIDIA** | `aws.edgeml.dda.LocalServer.amd64Nvidia` | x86_64 with an NVIDIA GPU (`x86_64_nvidia`) |
 
-Click **Submit build request**. The page confirms how many build jobs were created. Portal builds always use the default build options: the JetPack targets compile the GPU ONNX Runtime from source, and JP6 and JP7 include vLLM, so a Jetson build takes a few hours. The generic ARM64 CPU component (`LocalServer.arm64`, for Graviton-class devices) cannot be built from the Portal.
+Click **Submit build request**. The page confirms how many build jobs were created. Portal builds always use the default build options: the JetPack targets and ARM64_NVIDIA compile the GPU ONNX Runtime from source, and JP6, JP7 and ARM64_NVIDIA include vLLM, so a Jetson build takes a few hours. An ARM64_NVIDIA build compiles the same libraries as a JP7 build; none has run yet. The generic ARM64 CPU component (`LocalServer.arm64`, for Graviton-class devices) cannot be built from the Portal.
 
 ![Dedicated build server mode](images/14-builds-submit-dedicated.png)
 
@@ -66,8 +67,8 @@ Actions: **Cancel** (table) or **Cancel build** (detail) while a job is queued, 
 
 ## 12.4 After the build
 
-Each successful build publishes the next patch version of its component (the first build publishes `1.0.0`), tagged `dda-portal:managed=true`. In a single-account setup the version appears on **Create Deployment** right away under **Recommended** and **Portal Components**. In a multi-account setup the Portal copies LocalServer components into each use case account: creating a use case copies the latest versions, and after a later build a UseCaseAdmin or PortalAdmin runs **Use Cases → Actions → Re-provision Shared Components** (or **Update All Usecases**). The copy currently covers the `arm64JP5`, `arm64JP6`, `amd64`, `amd64Nvidia` and generic `arm64` variants, so `arm64JP7` builds appear only in single-account setups.
+Each successful build publishes the next patch version of its component (the first build publishes `1.0.0`), tagged `dda-portal:managed=true`. In a single-account setup the version appears on **Create Deployment** right away under **Recommended** and **Portal Components**. In a multi-account setup the Portal copies LocalServer components into each use case account: creating a use case copies the latest versions, and after a later build a UseCaseAdmin or PortalAdmin runs **Use Cases → Actions → Re-provision Shared Components** (or **Update All Usecases**). The copy currently covers the `arm64JP5`, `arm64JP6`, `arm64Nvidia`, `amd64`, `amd64Nvidia` and generic `arm64` variants, so `arm64JP7` builds appear only in single-account setups.
 
 To move a device to the new version, revise its deployment and click **Update to latest** on the LocalServer row ([13.4](13-deployments.md#134-revise-a-deployment)).
 
-JetPack 7 builds need an Ubuntu 24.04 arm64 host: ephemeral JP7 builds select it automatically, dedicated JP7 builds need an ARM64 server launched with **Ubuntu 24.04**. If JP7 builds fail on the runtime limit, a PortalAdmin can raise **Max runtime (hours)** or add a JP7 entry under **Runtime budgets** in **Settings → Build Infrastructure**.
+JP7 and ARM64_NVIDIA builds need an Ubuntu 24.04 arm64 host: ephemeral builds of these targets select it automatically, dedicated ones need an ARM64 server launched with **Ubuntu 24.04**. If they fail on the runtime limit, a PortalAdmin can raise **Max runtime (hours)** or add an entry for the target under **Runtime budgets** in **Settings → Build Infrastructure**.

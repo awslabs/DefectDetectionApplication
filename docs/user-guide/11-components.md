@@ -12,7 +12,7 @@ The page lists the components visible to the use case (132 in the screenshot; th
 
 | Column | Meaning |
 |--------|---------|
-| **Component Name** | The Greengrass component name. DDA components follow fixed patterns: `aws.edgeml.dda.LocalServer.<variant>` (the edge application per architecture: `arm64JP5`, `arm64JP6`, `arm64JP7`, `amd64`, `amd64Nvidia`, generic `aarch64`), `aws.edgeml.dda.InferenceUploader`, `model-<name>-<target>` for published models, `dda.workflow.<id>` for packaged workflows and `dda.plugin.<id>` for custom node plugins. |
+| **Component Name** | The Greengrass component name. DDA components follow fixed patterns: `aws.edgeml.dda.LocalServer.<variant>` (the edge application per architecture: `arm64JP5`, `arm64JP6`, `arm64JP7`, `arm64Nvidia`, `amd64`, `amd64Nvidia`, generic `aarch64`), `aws.edgeml.dda.InferenceUploader`, `model-<name>-<target>` for published models, `dda.workflow.<id>` for packaged workflows and `dda.plugin.<id>` for custom node plugins. |
 | **Latest Version** | The newest published version. |
 | **Status** | **Deployable** when the latest version is deployable. |
 | **Platforms** | The OS/architecture pairs the component supports (`linux/aarch64`, `linux/amd64`). A component with no matching platform is hidden from a device's deployment. |
