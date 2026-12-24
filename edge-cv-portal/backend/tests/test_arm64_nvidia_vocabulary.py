@@ -24,8 +24,12 @@ value is spelled here and not read back from the module under test.
    gate return that feature's unsupported-architecture finding for
    ``arm64_nvidia``, and the pre-submit gate refuse a device that runs
    ``arm64Nvidia`` with a reason that names the architecture. This holds
-   for the deployed stream camera and RF-DETR-Seg floors, and for the
-   Layout Check floor, which is per-deployment configuration.
+   for the deployed RF-DETR-Seg floor, and for the Layout Check floor,
+   which is per-deployment configuration. The deployed stream camera floor
+   carries ``arm64_nvidia: 1.0.0`` since task 17 (Requirement 9.5): a
+   stream camera workflow passes the packager's gate for ``arm64_nvidia``,
+   and the pre-submit gate holds a device that runs ``arm64Nvidia`` to
+   that version.
 5. Publish targets (Requirements 7.1, 8.1, 8.2): the platform, LocalServer
    and publish-target maps of the workflow packager and of the model
    publisher.
@@ -389,6 +393,61 @@ class TestWorkflowFloor:
             greengrass, things, "1.0.0", floors) == []
 
 
+class TestStreamCameraFloorIsEntered:
+    """The deployed stream camera floor carries ``arm64_nvidia`` (task 17)."""
+
+    def test_deployed_stream_floor_carries_arm64_nvidia(self, deployed):
+        # Validates: Requirements 9.5
+        assert deployed.stream[ARCH] == "1.0.0"
+        assert "arm64_jp7" in deployed.stream
+
+    def test_packager_gate_passes_a_stream_workflow(self, workflow, deployed,
+                                                    monkeypatch):
+        """Under the deployed floors the gate has no finding for
+        arm64_nvidia, for an RTSP and for an RTMP source."""
+        # Validates: Requirements 9.5
+        monkeypatch.setattr(workflow, "STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS",
+                            dict(deployed.stream))
+        for node_type in ("rtsp_camera_source", "rtmp_stream_source"):
+            graph = graph_of(workflow, stream_definition(node_type))
+            assert workflow.stream_feature_arch_gate_findings(
+                graph, [ARCH]) == [], node_type
+
+    def test_packager_resolves_the_deployed_stream_floor(
+            self, workflow, deployed, monkeypatch):
+        # Validates: Requirements 9.5
+        monkeypatch.setattr(workflow, "MIN_LOCAL_SERVER_VERSIONS",
+                            dict(deployed.floors))
+        monkeypatch.setattr(workflow, "MIN_LOCAL_SERVER_VERSION",
+                            deployed.scalar)
+        monkeypatch.setattr(workflow, "STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS",
+                            dict(deployed.stream))
+        assert workflow.min_local_server_version_for(
+            ARCH, stream_features=True) == "1.0.0"
+
+    @pytest.mark.parametrize("installed,accepted", [
+        ("1.0.0", True), ("1.0.1", True), ("0.9.9", False),
+    ])
+    def test_gate_holds_a_device_to_the_deployed_stream_floor(
+            self, deployments, deployed, monkeypatch, installed, accepted):
+        """A device that runs arm64Nvidia is admitted a stream camera
+        workflow from 1.0.0 on."""
+        # Validates: Requirements 9.3, 9.5
+        monkeypatch.setattr(
+            deployments, "WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS",
+            dict(deployed.stream))
+        incompatible = deployments.check_local_server_compatibility(
+            arm64_nvidia_device(installed), ["thor-wsl2"], deployed.scalar,
+            dict(deployed.floors), stream_features=True)
+        if accepted:
+            assert incompatible == []
+        else:
+            (entry,) = incompatible
+            assert entry["device"] == "thor-wsl2"
+            assert entry["local_server_version"] == installed
+            assert entry["min_local_server_version"] == "1.0.0"
+
+
 # --------------------------------------------------------------------------
 # 4. Property 7: unverified features are refused
 # --------------------------------------------------------------------------
@@ -398,31 +457,10 @@ class TestUnverifiedFeaturesAreRefused:
 
     # ---- the deployed feature floors ------------------------------------
 
-    def test_deployed_stream_floor_has_no_arm64_nvidia_entry(self, deployed):
-        # Validates: Requirements 9.2
-        assert deployed.stream, "the stream camera floor literal is missing"
-        assert ARCH not in deployed.stream
-        assert "arm64_jp7" in deployed.stream
-
     def test_deployed_seg_floor_has_no_arm64_nvidia_entry(self, deployed):
         # Validates: Requirements 9.2
         assert deployed.seg, "the RF-DETR-Seg floor literal is missing"
         assert ARCH not in deployed.seg
-
-    def test_stream_workflow_is_refused_under_the_deployed_floor(
-            self, workflow, deployed, monkeypatch):
-        # Validates: Requirements 9.2
-        monkeypatch.setattr(workflow, "STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS",
-                            dict(deployed.stream))
-        graph = graph_of(workflow, stream_definition())
-        (finding,) = workflow.stream_feature_arch_gate_findings(graph, [ARCH])
-        assert finding["code"] == STREAM_CODE
-        assert finding["arch"] == ARCH
-        assert finding["nodeIds"] == ["stream"]
-        assert "'arm64_nvidia'" in finding["message"]
-        # JetPack 7, whose image arm64_nvidia runs, is verified and passes.
-        assert workflow.stream_feature_arch_gate_findings(
-            graph, ["arm64_jp7"]) == []
 
     def test_seg_workflow_is_refused_under_the_deployed_floor(
             self, workflow, deployed, monkeypatch):
@@ -529,8 +567,8 @@ class TestUnverifiedFeaturesAreRefused:
     def test_gate_refuses_each_feature_under_the_deployed_floors(
             self, deployments, deployed, monkeypatch):
         """A device that runs arm64Nvidia, on a version far above every
-        floor, is refused a stream, an RF-DETR-Seg and a Layout Check
-        workflow with a reason that names arm64_nvidia."""
+        floor, is refused an RF-DETR-Seg and a Layout Check workflow with a
+        reason that names arm64_nvidia."""
         # Validates: Requirements 9.2, 9.3
         monkeypatch.setattr(
             deployments, "WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS",
@@ -540,8 +578,7 @@ class TestUnverifiedFeaturesAreRefused:
             dict(deployed.seg))
         monkeypatch.setattr(
             deployments, "WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS", {})
-        for flag, feature in (("stream_features", "stream camera"),
-                              ("rfdetr_seg", "RF-DETR-Seg"),
+        for flag, feature in (("rfdetr_seg", "RF-DETR-Seg"),
                               ("layout_check", "layout_check")):
             (entry,) = deployments.check_local_server_compatibility(
                 arm64_nvidia_device("9.9.9"), ["thor-wsl2"], deployed.scalar,

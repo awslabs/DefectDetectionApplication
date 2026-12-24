@@ -38,10 +38,10 @@ The rule
 
     A fixed number of lines does not work as the block. The entries of
     ``BUILD_PLATFORMS`` for the two architectures stand almost as many lines
-    apart as the stream camera floor of ``compute-stack.ts``, which has no
-    ``arm64_nvidia`` entry on purpose, stands below the ``arm64_nvidia``
+    apart as the stream camera floor of ``compute-stack.ts``, which had no
+    ``arm64_nvidia`` entry until task 17, stood below the ``arm64_nvidia``
     entry of the map before it: a window wide enough for the first would
-    come to cover the second. A blank line separates the two maps.
+    have come to cover the second. A blank line separates the two maps.
 
 JetPack-only sites (``JETPACK_ONLY_SITES``)
     A site that names a JetPack 7 id without the counterpart on purpose is
@@ -204,14 +204,6 @@ JETPACK_ONLY_SITES = {
         "other consumers hold, per architecture. It is read for an "
         "architecture that has a memory profile, and arm64_nvidia has none "
         "(design, component 10).",
-    ("edge-cv-portal/infrastructure/lib/compute-stack.ts",
-     "arm64_jp7: '1.0.52',"):
-        "The stream camera feature floor. A feature floor gets its "
-        "arm64_nvidia entry in the change that names the run of the feature "
-        "on the Reference_Device (Requirements 9.2 and 9.5); until then the "
-        "packager refuses such a workflow for arm64_nvidia, and "
-        "test_stream_camera_feature_floor_coverage.py lists the "
-        "architecture as unverified.",
 }
 
 
