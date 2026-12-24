@@ -23,7 +23,9 @@ records each request and records when each connection closes.
   share; the reasoning text; images, and a model without a projector.
 * The reasoning effort of a request: the device's level when the call
   starts, ``high`` without a setting, and a level the template does not
-  list.
+  list. The level a request names, which takes the place of the device's.
+* A video: after the prompt's text, to any model, with the engine's answer
+  for a file that it cannot decode.
 * The stream: the order of the tokens, the chunks that yield nothing, the
   engine's error line, and a stream that ends early.
 * The token limit, an answer without content, and an error status.
@@ -34,7 +36,7 @@ records each request and records when each connection closes.
 Runs under ``--noconftest`` and needs pytest, Requests and httpx.
 
 **Validates: Requirements 4.1, 4.2, 4.3, 4.4, 4.5, 4.7, 4.8, 4.9, 4.10,
-4.11, 4.12, 4.13, 4.14, 4.15, 17.1, 17.5**
+4.11, 4.12, 4.13, 4.14, 4.15, 9.5, 9.6, 17.1, 17.5**
 
 Run (finite, non-watch):
     PYTHONPATH=src/backend:test/backend-test python3 -m pytest \
@@ -42,6 +44,7 @@ Run (finite, non-watch):
         -q -p no:cacheprovider --noconftest
 """
 import asyncio
+import base64
 import json
 import logging
 import threading
@@ -84,6 +87,9 @@ READY = ModelStatus(ModelState.READY)
 
 JPEG = b"\xff\xd8\xff\xe0" + b"a jpeg image"
 PNG = b"\x89PNG\r\n\x1a\n" + b"a png image"
+VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"a video"
+
+LEVELS = ("off", "low", "high", "xhigh")
 
 TOKEN_LIMIT_REASON = (
     "max_tokens 16 was used up before the answer began (reasoning effort "
@@ -193,6 +199,23 @@ def calls(manager):
 
 CALLS = ("generate", "generate_with_breakdown", "generate_with_details",
          "generate_stream")
+
+
+def calls_with(manager, **arguments):
+    """The four generation calls of :func:`calls`, each with ``arguments``
+    beside the prompt and the sampling parameters."""
+    return {
+        "generate": lambda name: manager.generate(
+            name, PROMPT, SAMPLING, **arguments),
+        "generate_with_breakdown": lambda name: (
+            manager.generate_with_breakdown(
+                name, PROMPT, SAMPLING, **arguments)),
+        "generate_with_details": lambda name: (
+            manager.generate_with_details(
+                name, PROMPT, SAMPLING, **arguments)),
+        "generate_stream": lambda name: tokens_of(
+            manager.generate_stream(name, PROMPT, SAMPLING, **arguments)),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +458,194 @@ def test_a_level_the_template_does_not_list_is_refused_before_a_request(
     assert runtime.manager.state(MODEL) == READY
     assert any("nothing was sent to the engine" in message
                for message in messages(caplog, logging.WARNING))
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_the_level_a_request_names_wins_over_every_device_setting(
+        start, call):
+    """Each of the four levels as the request's, under each of the four
+    as the device's. The device's level is not read for such a request."""
+    setting = Setting("high")
+    runtime = start(reasoning_setting=setting)
+    caps = runtime.processes[0].capabilities
+    named = []
+    for device_level in LEVELS:
+        setting.level = device_level
+        for level in LEVELS:
+            run(calls_with(
+                runtime.manager, reasoning_effort=level)[call](MODEL))
+            named.append(level)
+
+    sent = [request.json() for request in chat_requests(runtime)]
+    assert [body["chat_template_kwargs"] for body in sent] == [
+        {"enable_thinking": False},
+        {"enable_thinking": True, "reasoning_effort": "low"},
+        {"enable_thinking": True, "reasoning_effort": "high"},
+        {"enable_thinking": True, "reasoning_effort": "xhigh"}] * 4
+    # Nothing but the level differs from a request that names none.
+    assert sent == [
+        chat.build_chat_request(
+            MODEL, PROMPT, SAMPLING, level=level, caps=caps,
+            stream=call == "generate_stream")
+        for level in named]
+    assert setting.reads == 0
+
+    # A request that names none is sent at the device's level, as before.
+    setting.level = "low"
+    run(calls(runtime.manager)[call](MODEL))
+    assert chat_requests(runtime)[-1].json()["chat_template_kwargs"] == {
+        "enable_thinking": True, "reasoning_effort": "low"}
+    assert setting.reads == 1
+
+
+def test_the_level_a_request_names_is_used_without_a_setting_as_well(
+        runtime):
+    run(runtime.manager.generate(MODEL, PROMPT, reasoning_effort="off"))
+    run(tokens_of(runtime.manager.generate_stream(
+        MODEL, PROMPT, reasoning_effort="low")))
+
+    assert [request.json()["chat_template_kwargs"]
+            for request in chat_requests(runtime)] == [
+        {"enable_thinking": False},
+        {"enable_thinking": True, "reasoning_effort": "low"}]
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_the_template_is_asked_about_the_level_the_request_names(
+        start, call):
+    """The device's level is one that the template does not list. A
+    request that names a listed one is sent, and one that names an
+    unlisted one is refused when the device's level is listed."""
+    setting = Setting("xhigh")
+    runtime = start(
+        reasoning_setting=setting,
+        props={"chat_template_caps": {
+            "supports_reasoning_effort": True,
+            "reasoning_effort_levels": ["low", "high"]}})
+
+    run(calls_with(runtime.manager, reasoning_effort="low")[call](MODEL))
+
+    request, = chat_requests(runtime)
+    assert request.json()["chat_template_kwargs"] == {
+        "enable_thinking": True, "reasoning_effort": "low"}
+
+    setting.level = "low"
+    with pytest.raises(GenerationError) as raised:
+        run(calls_with(
+            runtime.manager, reasoning_effort="xhigh")[call](MODEL))
+
+    assert raised.value.reason == (
+        "reasoning effort xhigh is not supported by the chat template of "
+        "model-a (supported: low, high)")
+    # Nothing more was sent to the engine.
+    assert len(chat_requests(runtime)) == 1
+    assert setting.reads == 0
+    assert runtime.manager.state(MODEL) == READY
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_the_token_limit_reason_names_the_level_of_the_request(start, call):
+    runtime = start(reasoning_setting=Setting("xhigh"))
+    runtime.engine(MODEL).chat = [
+        Stream(stream_lines(
+            (), reasoning=["17 times 23", " is"], finish_reason="length"))
+        if call == "generate_stream" else
+        Json(completion(
+            "", reasoning="17 times 23 is", finish_reason="length"))]
+
+    with pytest.raises(GenerationError) as raised:
+        run(calls_with(runtime.manager, reasoning_effort="low")[call](MODEL))
+
+    assert raised.value.reason == (
+        "max_tokens 16 was used up before the answer began (reasoning "
+        "effort low); raise max_tokens or lower the reasoning effort")
+
+
+@pytest.mark.parametrize("value", ["medium", "HIGH", ""])
+def test_a_value_that_is_no_level_is_refused_before_a_request(runtime, value):
+    """The device API passes one of the four levels on. Another caller
+    gets the refusal of ``chat.reasoning_arguments``."""
+    for call in CALLS:
+        with pytest.raises(ValueError) as raised:
+            run(calls_with(
+                runtime.manager, reasoning_effort=value)[call](MODEL))
+        assert str(raised.value) == (
+            "{0!r} is not a reasoning effort (off, low, high, "
+            "xhigh)".format(value))
+
+    assert chat_requests(runtime) == []
+    assert runtime.manager.state(MODEL) == READY
+
+
+# ---------------------------------------------------------------------------
+# A video
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_a_video_is_sent_after_the_prompts_text(runtime, call):
+    run(calls_with(runtime.manager, video=VIDEO)[call](MODEL))
+
+    request, = chat_requests(runtime)
+    assert request.json()["messages"] == [{"role": "user", "content": [
+        {"type": "text", "text": PROMPT},
+        {"type": "input_video", "input_video": {
+            "data": base64.b64encode(VIDEO).decode("ascii")}}]}]
+    # Nothing but the content differs from a request without a video.
+    assert request.json() == chat.build_chat_request(
+        MODEL, PROMPT, SAMPLING, level="high",
+        caps=runtime.processes[0].capabilities,
+        stream=call == "generate_stream", video=VIDEO)
+    assert runtime.manager.state(MODEL) == READY
+
+
+def test_a_video_goes_with_the_system_prompt_and_the_level_of_its_request(
+        start):
+    setting = Setting("xhigh")
+    runtime = start(reasoning_setting=setting)
+
+    details = run(runtime.manager.generate_with_details(
+        MODEL, PROMPT, SAMPLING, system_prompt="Be brief.", video=VIDEO,
+        reasoning_effort="off"))
+
+    request, = chat_requests(runtime)
+    assert request.json()["messages"] == [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": [
+            chat.text_part(PROMPT), chat.video_part(VIDEO)]}]
+    assert request.json()["chat_template_kwargs"] == {
+        "enable_thinking": False}
+    assert setting.reads == 0
+    # A video is no image: the request has no image token count.
+    assert details.breakdown.image_tokens_applicable is False
+    assert details.breakdown.to_payload()["image_tokens"] == "n/a"
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_a_video_the_engine_cannot_decode_is_the_engines_error(
+        start, caplog, call):
+    """A video is passed on to any model, one without a projector
+    included: the device API refuses such a request before it gets here,
+    and for any other caller the engine's answer decides."""
+    runtime = start(projector=False)
+    runtime.engine(MODEL).chat = [Json({"error": {
+        "code": 400, "type": "invalid_request_error",
+        "message": "Failed to load image or audio file"}}, 400)]
+
+    with pytest.raises(GenerationError) as raised:
+        run(calls_with(runtime.manager, video=VIDEO)[call](MODEL))
+
+    assert raised.value.reason == (
+        "the engine answered the chat request with status 400: Failed to "
+        "load image or audio file")
+    assert not hasattr(raised.value, "retryable")
+    # The video was sent, and nothing of the request was left out.
+    request, = chat_requests(runtime)
+    assert request.json()["messages"] == [{"role": "user", "content": [
+        chat.text_part(PROMPT), chat.video_part(VIDEO)]}]
+    assert not any("left out" in message
+                   for message in messages(caplog, logging.WARNING))
+    assert runtime.manager.state(MODEL) == READY
 
 
 # ---------------------------------------------------------------------------
