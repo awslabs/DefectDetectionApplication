@@ -14,10 +14,11 @@ reads the answer the same way:
   builds each request and reads each answer with it.
 
 What it holds: the defaults and limits of the node's settings; the
-resolvers of the settings that have a rule (the address, the thinking
-level, the timeout, the API key file and the key); the request
-(:class:`NibblerInvocation`, :func:`build_nibbler_invocation`); the
-answer (:func:`parse_nibbler_response`) and the reason of an HTTP error
+resolvers of the settings that have a rule (the address, the token
+budget, the thinking level, the timeout, the API key file and the key);
+the request (:class:`NibblerInvocation`,
+:func:`build_nibbler_invocation`); the answer
+(:func:`parse_nibbler_response`) and the reason of an HTTP error
 (:func:`nibbler_http_error`).
 
 What stays with the caller: rendering the prompt template, reading the
@@ -97,9 +98,14 @@ NIBBLER_GENERATION_PARAMETERS = ("max_tokens", "temperature", "top_p")
 #: The thinking levels of the ``reasoning_effort`` setting.
 NIBBLER_REASONING_EFFORTS = ("off", "low", "high", "xhigh")
 
-#: Thinking is off unless the node says otherwise: the fastest answer,
-#: and thinking shares ``max_tokens`` with the answer.
-NIBBLER_DEFAULT_REASONING_EFFORT = "off"
+#: Thinking is high unless the node says otherwise, which is also the
+#: servers' own default; ``off`` is the fast setting.
+NIBBLER_DEFAULT_REASONING_EFFORT = "high"
+
+#: ``max_tokens`` when the node names none. Thinking counts toward the
+#: budget: answers measured with ``high`` used up to 535 tokens, so the
+#: 256 of ``anomaly_invocation.DEFAULT_MAX_TOKENS`` would cut them off.
+NIBBLER_DEFAULT_MAX_TOKENS = 1024
 
 #: The word the request carries as ``reasoning_effort`` for each level.
 #: Both servers read these words; the Mistral server maps ``none`` to
@@ -231,6 +237,29 @@ def resolve_nibbler_base_url(raw: Any) -> str:
     if not host or "@" in parts.netloc:
         raise _invalid_base_url(text)
     return text.rstrip("/")
+
+
+def resolve_nibbler_max_tokens(raw: Any) -> Tuple[int, Optional[str]]:
+    """Resolve a configured ``max_tokens`` into the node's token budget:
+    ``(budget, substitution_notice)``.
+
+    The rule of ``resolve_output_token_budget`` with the node's own
+    default: absent (``None``) ⇒ ``(NIBBLER_DEFAULT_MAX_TOKENS, None)``;
+    a value that rule accepts (an integral number >= 1, bool excluded) ⇒
+    ``(value, None)``; anything else ⇒ the node's default with a notice
+    naming the rejected value.
+    """
+    if raw is None:
+        return NIBBLER_DEFAULT_MAX_TOKENS, None
+    budget, invalid = resolve_output_token_budget(raw)
+    if invalid is None:
+        return budget, None
+    notice = (
+        "invalid max_tokens value {0!r} (expected an integral number "
+        ">= 1); substituting the default of {1} tokens".format(
+            raw, NIBBLER_DEFAULT_MAX_TOKENS)
+    )
+    return NIBBLER_DEFAULT_MAX_TOKENS, notice
 
 
 def resolve_nibbler_reasoning_effort(raw: Any) -> Tuple[str, Optional[str]]:
@@ -365,8 +394,8 @@ class NibblerInvocation:
     ``model`` the model name sent. ``prompt`` is the RENDERED prompt,
     already carrying the appended Verdict_Instruction in anomaly mode.
     ``generation`` holds only the generation parameters the body
-    forwards, with ``max_tokens`` already resolved to the
-    Output_Token_Budget. ``image_b64`` / ``reference_b64`` are the
+    forwards, with ``max_tokens`` already resolved to the node's
+    token budget. ``image_b64`` / ``reference_b64`` are the
     base64-encoded pictures actually sent (after any downscaling), each
     with its media type; a reference is only ever carried beside an input
     picture. ``reasoning_effort`` is the thinking level, one of
@@ -476,9 +505,10 @@ def build_nibbler_invocation(
       ``LLM_REFERENCE_PORT``); a reference is only carried when an input
       picture is present. The media type of a picture is read from the
       bytes that are sent.
-    - ``max_tokens`` is resolved to the Output_Token_Budget and
-      ``reasoning_effort`` to a thinking level; ``temperature`` and
-      ``top_p`` are forwarded when the node has them.
+    - ``max_tokens`` is resolved to the node's token budget
+      (:func:`resolve_nibbler_max_tokens`) and ``reasoning_effort`` to a
+      thinking level; ``temperature`` and ``top_p`` are forwarded when
+      the node has them.
 
     The notices about substituted settings are reported to
     ``notice_sink``, when supplied, in the order picture dimension, token
@@ -517,7 +547,7 @@ def build_nibbler_invocation(
             reference_b64, reference_media_type = _encode(
                 reference_image, LLM_REFERENCE_PORT)
 
-    budget, budget_notice = resolve_output_token_budget(
+    budget, budget_notice = resolve_nibbler_max_tokens(
         parameters.get("max_tokens"))
     if budget_notice is not None and notice_sink is not None:
         notice_sink(budget_notice)

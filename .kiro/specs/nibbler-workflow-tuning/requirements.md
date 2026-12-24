@@ -102,7 +102,7 @@ Terms of `.kiro/specs/quality-prompt-tuning/requirements.md` keep their meaning:
 
 1. THE Tuning_API SHALL read and write the prompt of a Nibbler_Node under the setting name `prompt_template`.
 2. THE Tuning_API SHALL build the Baseline_Candidate of a Nibbler_Node from its `prompt_template`, `system_prompt` and `max_tokens`.
-3. THE Tuning_API SHALL accept a Candidate's `max_tokens` from 1 upward, the bound of the node's catalog descriptor, and SHALL use 256 for an empty value.
+3. THE Tuning_API SHALL accept a Candidate's `max_tokens` from 1 upward, the bound of the node's catalog descriptor, and SHALL use the node's default, 1024 (`NIBBLER_DEFAULT_MAX_TOKENS`), for an empty value.
 4. THE Tuning_API SHALL compute a Candidate's fingerprint so that the Baseline_Candidate's fingerprint equals the fingerprint the device records for a sample exported under the same Prompt_Set.
 5. THE Tuning_API SHALL treat `base_url`, `model`, `api_key_file`, `send_images`, `max_image_dimension`, `reasoning_effort`, `temperature`, `top_p` and `timeout_s` as Node_Parameters that a Candidate does not change.
 6. WHEN a Candidate of a Nibbler_Node is previewed, THE Tuning_API SHALL return the final user message as the Nibbler_Request_Builder builds it, with the Verdict_Instruction appended and the template shown unrendered, the system text or none when it is blank, the resolved `max_tokens` and the node's `model`.

@@ -5719,12 +5719,12 @@
             "xhigh"
           ]
         },
-        "default": "off",
+        "default": "high",
         "depends_on": null,
-        "description": "How much the model thinks before it answers: off (default, the fastest), low, high or xhigh. Thinking counts toward max_tokens, so raise max_tokens with it. Mistral 5 Nano has no off: its server treats off as low.",
+        "description": "How much the model thinks before it answers: off, low, high (default) or xhigh. Each node has its own level. With thinking on, the model judges a short rule more reliably and takes longer to answer; off is the fast setting, for a prompt that spells the rule out or compares the frame with a reference frame. Thinking counts toward max_tokens, so raise max_tokens with xhigh. Mistral 5 Nano has no off: its server treats off as low.",
         "examples": [
-          "off",
-          "high"
+          "high",
+          "off"
         ],
         "multiline": false,
         "name": "reasoning_effort",
@@ -5735,12 +5735,12 @@
         "constraints": {
           "min": 1
         },
-        "default": 256,
+        "default": 1024,
         "depends_on": null,
-        "description": "Maximum tokens the model may generate, thinking included, e.g. 256. A short verdict needs 20-30 tokens. When the budget is used up before the answer begins, the node records an error that says so.",
+        "description": "Maximum tokens the model may generate, thinking included, e.g. 1024. A short verdict needs 20-30 tokens, and thinking adds a few hundred. When the budget is used up before the answer begins, the node records an error that says so.",
         "examples": [
-          256,
-          512
+          1024,
+          256
         ],
         "multiline": false,
         "name": "max_tokens",

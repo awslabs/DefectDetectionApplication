@@ -5,9 +5,9 @@ Covered:
 
 - the published defaults and limits of the node's settings;
 - the resolvers: the address (accepted, refused, never more permissive
-  than the catalog pattern, and never showing a credential), the thinking
-  level, the timeout, the key file path and the key (whose reasons never
-  repeat the key);
+  than the catalog pattern, and never showing a credential), the token
+  budget, the thinking level, the timeout, the key file path and the key
+  (whose reasons never repeat the key);
 - the exact ``request_body()`` for text only, one picture, a picture and
   a reference, a system prompt, each thinking level, anomaly mode, PNG
   bytes, ``send_images`` off and a reference without an input frame, and
@@ -120,8 +120,8 @@ def parameters(**overrides):
         "anomaly_mode": False,
         "send_images": True,
         "max_image_dimension": None,
-        "reasoning_effort": "off",
-        "max_tokens": 256,
+        "reasoning_effort": "high",
+        "max_tokens": 1024,
         "temperature": 0.7,
         "top_p": 1.0,
         "timeout_s": 60,
@@ -194,7 +194,7 @@ class TestPublishedConstants:
 
     def test_thinking_levels_and_their_wire_words(self):
         assert NIBBLER_REASONING_EFFORTS == ("off", "low", "high", "xhigh")
-        assert NIBBLER_DEFAULT_REASONING_EFFORT == "off"
+        assert NIBBLER_DEFAULT_REASONING_EFFORT == "high"
         assert NIBBLER_REASONING_EFFORT_WIRE == {
             "off": "none", "low": "low", "high": "high", "xhigh": "xhigh"}
         assert set(NIBBLER_REASONING_EFFORT_WIRE) == \
@@ -350,12 +350,41 @@ class TestResolveBaseUrl:
 
 
 # ---------------------------------------------------------------------------
-# The thinking level and the timeout
+# The token budget, the thinking level and the timeout
 # ---------------------------------------------------------------------------
+
+class TestThinkingAndBudgetDefaults:
+    def test_the_node_thinks_high_with_a_budget_of_1024(self):
+        assert NIBBLER_DEFAULT_REASONING_EFFORT == "high"
+        assert nibbler_invocation.NIBBLER_DEFAULT_MAX_TOKENS == 1024
+
+
+class TestResolveMaxTokens:
+    def test_absent_is_the_default_without_a_notice(self):
+        assert nibbler_invocation.resolve_nibbler_max_tokens(None) == \
+            (1024, None)
+
+    @pytest.mark.parametrize("raw, expected", [
+        (1, 1), (256, 256), (1024, 1024), (4096, 4096), (512.0, 512)])
+    def test_a_valid_value_is_kept(self, raw, expected):
+        budget, notice = nibbler_invocation.resolve_nibbler_max_tokens(raw)
+        assert (budget, notice) == (expected, None)
+        assert type(budget) is int
+
+    @pytest.mark.parametrize("raw", [
+        0, -1, "256", "", 1.5, True, False, float("inf"), float("nan"),
+        [512]])
+    def test_anything_else_is_the_default_with_a_notice(self, raw):
+        budget, notice = nibbler_invocation.resolve_nibbler_max_tokens(raw)
+        assert budget == 1024
+        assert notice == (
+            "invalid max_tokens value {0!r} (expected an integral number "
+            ">= 1); substituting the default of 1024 tokens".format(raw))
+
 
 class TestResolveReasoningEffort:
     def test_absent_is_the_default_without_a_notice(self):
-        assert resolve_nibbler_reasoning_effort(None) == ("off", None)
+        assert resolve_nibbler_reasoning_effort(None) == ("high", None)
 
     @pytest.mark.parametrize("level", ["off", "low", "high", "xhigh"])
     def test_each_level_is_accepted(self, level):
@@ -365,10 +394,10 @@ class TestResolveReasoningEffort:
         "", "none", "medium", "HIGH", " high ", 3, True, ["high"]])
     def test_anything_else_is_the_default_with_a_notice(self, raw):
         level, notice = resolve_nibbler_reasoning_effort(raw)
-        assert level == "off"
+        assert level == "high"
         assert notice == (
             "invalid reasoning_effort value {0!r} (expected one of off, "
-            "low, high, xhigh); substituting the default 'off'".format(raw))
+            "low, high, xhigh); substituting the default 'high'".format(raw))
 
 
 class TestResolveTimeout:
@@ -512,11 +541,11 @@ class TestRequestBody:
         assert built.request_body() == {
             "model": QWEN,
             "messages": [{"role": "user", "content": PROMPT}],
-            "max_tokens": 256,
+            "max_tokens": 1024,
             "temperature": 0.7,
             "top_p": 1.0,
             "stream": False,
-            "reasoning_effort": "none",
+            "reasoning_effort": "high",
         }
         assert list(built.request_body()) == BODY_KEYS
 
@@ -528,11 +557,11 @@ class TestRequestBody:
                 picture("image/jpeg", JPEG),
                 text(PROMPT),
             ]}],
-            "max_tokens": 256,
+            "max_tokens": 1024,
             "temperature": 0.7,
             "top_p": 1.0,
             "stream": False,
-            "reasoning_effort": "none",
+            "reasoning_effort": "high",
         }
         assert built.request_body()["messages"][0]["content"][0] == {
             "type": "image_url",
@@ -550,11 +579,11 @@ class TestRequestBody:
                 picture("image/jpeg", OTHER_JPEG),
                 text(PROMPT),
             ]}],
-            "max_tokens": 256,
+            "max_tokens": 1024,
             "temperature": 0.7,
             "top_p": 1.0,
             "stream": False,
-            "reasoning_effort": "none",
+            "reasoning_effort": "high",
         }
         assert list(built.request_body()) == BODY_KEYS
 
@@ -585,12 +614,27 @@ class TestRequestBody:
         assert built.reasoning_effort == level
         assert built.request_body()["reasoning_effort"] == wire
 
-    def test_thinking_is_off_when_the_binding_names_no_level(self):
+    def test_a_binding_without_level_and_budget_thinks_high_with_1024(self):
         values = parameters()
         del values["reasoning_effort"]
-        built = build_nibbler_invocation(values, PROMPT)
+        del values["max_tokens"]
+        notices = []
+        built = build_nibbler_invocation(
+            values, PROMPT, notice_sink=notices.append)
+        assert notices == []
+        assert built.reasoning_effort == "high"
+        assert built.generation["max_tokens"] == 1024
+        body = built.request_body()
+        assert body["reasoning_effort"] == "high"
+        assert body["max_tokens"] == 1024
+
+    def test_a_binding_with_thinking_off_still_sends_none(self):
+        built = build_nibbler_invocation(
+            parameters(reasoning_effort="off"), PROMPT)
         assert built.reasoning_effort == "off"
-        assert built.request_body()["reasoning_effort"] == "none"
+        body = built.request_body()
+        assert body["reasoning_effort"] == "none"
+        assert body["max_tokens"] == 1024
 
     @pytest.mark.parametrize("anomaly_mode", [True, "true", 1])
     def test_anomaly_mode_appends_the_verdict_instruction(self, anomaly_mode):
@@ -654,11 +698,11 @@ class TestRequestBody:
         assert built.request_body() == {
             "model": QWEN,
             "messages": [{"role": "user", "content": PROMPT}],
-            "max_tokens": 256,
+            "max_tokens": 1024,
             "temperature": 0.7,
             "top_p": 1.0,
             "stream": False,
-            "reasoning_effort": "none",
+            "reasoning_effort": "high",
         }
 
     @pytest.mark.parametrize("send_images", [None, "", True, "true"])
@@ -686,7 +730,7 @@ class TestRequestBody:
             "model": QWEN,
             "messages": [{"role": "user", "content": PROMPT}],
             "stream": False,
-            "reasoning_effort": "none",
+            "reasoning_effort": "high",
         }
 
     def test_generation_settings_of_the_node_reach_the_body(self):
@@ -699,13 +743,13 @@ class TestRequestBody:
     def test_absent_temperature_and_top_p_are_left_out(self):
         built = build_nibbler_invocation(
             {"prompt_template": PROMPT, "temperature": None}, PROMPT)
-        assert built.generation == {"max_tokens": 256}
+        assert built.generation == {"max_tokens": 1024}
         assert built.request_body() == {
             "model": QWEN,
             "messages": [{"role": "user", "content": PROMPT}],
-            "max_tokens": 256,
+            "max_tokens": 1024,
             "stream": False,
-            "reasoning_effort": "none",
+            "reasoning_effort": "high",
         }
 
     @pytest.mark.parametrize("raw", [0, -1, "256", 1.5, True])
@@ -713,7 +757,7 @@ class TestRequestBody:
         notices = []
         built = build_nibbler_invocation(
             parameters(max_tokens=raw), PROMPT, notice_sink=notices.append)
-        assert built.request_body()["max_tokens"] == 256
+        assert built.request_body()["max_tokens"] == 1024
         assert len(notices) == 1 and "invalid max_tokens value" in notices[0]
 
     def test_the_body_is_json_and_freshly_built_each_call(self):
@@ -776,7 +820,7 @@ class TestAddressAndModelOfTheInvocation:
         assert bare.generation == {}
         assert bare.image_b64 is None and bare.reference_b64 is None
         assert bare.system_prompt is None
-        assert bare.reasoning_effort == "off"
+        assert bare.reasoning_effort == "high"
         assert bare.anomaly_mode is False
         with pytest.raises(dataclasses.FrozenInstanceError):
             bare.model = MISTRAL
@@ -850,8 +894,8 @@ class TestNotices:
         assert "invalid max_image_dimension value 0" in notices[0]
         assert "invalid max_tokens value 0" in notices[1]
         assert "invalid reasoning_effort value 'loud'" in notices[2]
-        assert built.generation["max_tokens"] == 256
-        assert built.reasoning_effort == "off"
+        assert built.generation["max_tokens"] == 1024
+        assert built.reasoning_effort == "high"
 
     def test_valid_settings_report_nothing(self):
         notices = []
@@ -864,7 +908,7 @@ class TestNotices:
         built = build_nibbler_invocation(
             parameters(max_image_dimension=0, max_tokens=0,
                        reasoning_effort="loud"), PROMPT)
-        assert built.request_body()["max_tokens"] == 256
+        assert built.request_body()["max_tokens"] == 1024
 
 
 # ---------------------------------------------------------------------------

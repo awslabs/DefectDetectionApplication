@@ -47,6 +47,7 @@ from ..stream_url import STREAM_URL_PATTERN
 from ..nibbler_invocation import (
     NIBBLER_BASE_URL_REGEX,
     NIBBLER_DEFAULT_BASE_URL,
+    NIBBLER_DEFAULT_MAX_TOKENS,
     NIBBLER_DEFAULT_MODEL,
     NIBBLER_DEFAULT_REASONING_EFFORT,
     NIBBLER_DEFAULT_TIMEOUT_SEC,
@@ -3282,23 +3283,30 @@ NIBBLER_INFERENCE = NodeTypeDescriptor(
                                         "image-token prefill cost; smaller frames are never "
                                         "upscaled. Empty sends frames unmodified.",
                             examples=[1024, 640]),
-        # Thinking is off unless the node says otherwise; the servers' own
-        # default is high.
+        # Thinking is high unless the node says otherwise, which is also the
+        # servers' own default; off is the fast setting.
         ParameterDescriptor("reasoning_effort", "enum", required=False,
                             default=NIBBLER_DEFAULT_REASONING_EFFORT,
                             constraints={"values": list(NIBBLER_REASONING_EFFORTS)},
-                            description="How much the model thinks before it answers: off "
-                                        "(default, the fastest), low, high or xhigh. Thinking "
-                                        "counts toward max_tokens, so raise max_tokens with it. "
-                                        "Mistral 5 Nano has no off: its server treats off as low.",
-                            examples=["off", "high"]),
-        ParameterDescriptor("max_tokens", "int", required=False, default=256,
+                            description="How much the model thinks before it answers: off, low, "
+                                        "high (default) or xhigh. Each node has its own level. "
+                                        "With thinking on, the model judges a short rule more "
+                                        "reliably and takes longer to answer; off is the fast "
+                                        "setting, for a prompt that spells the rule out or "
+                                        "compares the frame with a reference frame. Thinking "
+                                        "counts toward max_tokens, so raise max_tokens with "
+                                        "xhigh. Mistral 5 Nano has no off: its server treats off "
+                                        "as low.",
+                            examples=["high", "off"]),
+        ParameterDescriptor("max_tokens", "int", required=False,
+                            default=NIBBLER_DEFAULT_MAX_TOKENS,
                             constraints={"min": 1},
                             description="Maximum tokens the model may generate, thinking "
-                                        "included, e.g. 256. A short verdict needs 20-30 tokens. "
-                                        "When the budget is used up before the answer begins, the "
-                                        "node records an error that says so.",
-                            examples=[256, 512]),
+                                        "included, e.g. 1024. A short verdict needs 20-30 tokens, "
+                                        "and thinking adds a few hundred. When the budget is used "
+                                        "up before the answer begins, the node records an error "
+                                        "that says so.",
+                            examples=[1024, 256]),
         ParameterDescriptor("temperature", "float", required=False, default=0.7,
                             constraints={"min": 0.0, "max": 2.0},
                             description="Sampling temperature between 0.0 (deterministic) and "

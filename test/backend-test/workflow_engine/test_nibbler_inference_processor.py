@@ -123,8 +123,8 @@ def nibbler_binding(node_id, base_url, capture_paths=None, **parameters):
         "anomaly_mode": False,
         "send_images": True,
         "max_image_dimension": None,
-        "reasoning_effort": "off",
-        "max_tokens": 256,
+        "reasoning_effort": "high",
+        "max_tokens": 1024,
         "temperature": 0.7,
         "top_p": 1.0,
         "timeout_s": 60,
@@ -342,11 +342,11 @@ class TestBothModels:
         assert request.body == {
             "model": model,
             "messages": [{"role": "user", "content": PROMPT}],
-            "max_tokens": 256,
+            "max_tokens": 1024,
             "temperature": 0.7,
             "top_p": 1.0,
             "stream": False,
-            "reasoning_effort": "none",
+            "reasoning_effort": "high",
         }
         assert list(request.body) == [
             "model", "messages", "max_tokens", "temperature", "top_p",
@@ -377,11 +377,11 @@ class TestBothModels:
             "model": model,
             "messages": [{"role": "user", "content": [
                 picture_part(picture), text_part(PROMPT)]}],
-            "max_tokens": 256,
+            "max_tokens": 1024,
             "temperature": 0.7,
             "top_p": 1.0,
             "stream": False,
-            "reasoning_effort": "none",
+            "reasoning_effort": "high",
         }
 
     @pytest.mark.parametrize("model", MODELS)
@@ -1601,8 +1601,8 @@ class TestProcessContract:
 
         assert_valid_result(metadata[METADATA_SECTION]["nib1"])
         body = qwen.requests[0].body
-        assert body["max_tokens"] == 256
-        assert body["reasoning_effort"] == "none"
+        assert body["max_tokens"] == 1024
+        assert body["reasoning_effort"] == "high"
         warnings = node_log(caplog, logging.WARNING)
         assert len(warnings) == 3
         assert warnings[0].startswith(

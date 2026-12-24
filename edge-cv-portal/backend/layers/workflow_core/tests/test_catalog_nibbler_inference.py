@@ -22,7 +22,6 @@ import re
 import pytest
 
 from workflow_core import nibbler_invocation
-from workflow_core.anomaly_invocation import DEFAULT_MAX_TOKENS
 from workflow_core.catalog import (
     ARCH_SIM,
     CATEGORY_INFERENCE,
@@ -213,11 +212,13 @@ class TestNibblerInferenceParameters:
         param = _params_by_name()["reasoning_effort"]
         assert param.param_type == "enum"
         assert param.required is False
-        assert param.default == "off"
+        assert param.default == "high"
         assert param.constraints == {"values": ["off", "low", "high", "xhigh"]}
-        assert param.examples == ["off", "high"]
+        assert param.examples == ["high", "off"]
         assert param.multiline is False
-        for token in ("off (default, the fastest), low, high or xhigh",
+        for token in ("off, low, high (default) or xhigh",
+                      "Each node has its own level",
+                      "off is the fast setting",
                       "Thinking counts toward max_tokens",
                       "Mistral 5 Nano has no off"):
             assert token in param.description, token
@@ -226,11 +227,13 @@ class TestNibblerInferenceParameters:
         param = _params_by_name()["max_tokens"]
         assert param.param_type == "int"
         assert param.required is False
-        assert param.default == 256 == DEFAULT_MAX_TOKENS
+        assert param.default == 1024 == \
+            nibbler_invocation.NIBBLER_DEFAULT_MAX_TOKENS
         assert param.constraints == {"min": 1}
-        assert param.examples == [256, 512]
+        assert param.examples == [1024, 256]
         assert param.multiline is False
         for token in ("thinking included", "20-30 tokens",
+                      "thinking adds a few hundred",
                       "used up before the answer begins"):
             assert token in param.description, token
 
@@ -309,6 +312,8 @@ class TestDefaultsComeFromNibblerInvocation:
             nibbler_invocation.NIBBLER_DEFAULT_REASONING_EFFORT
         assert params["reasoning_effort"].constraints["values"] == \
             list(nibbler_invocation.NIBBLER_REASONING_EFFORTS)
+        assert params["max_tokens"].default == \
+            nibbler_invocation.NIBBLER_DEFAULT_MAX_TOKENS
         assert params["timeout_s"].default == \
             nibbler_invocation.NIBBLER_DEFAULT_TIMEOUT_SEC
         assert params["timeout_s"].constraints == {
@@ -329,11 +334,11 @@ class TestDefaultsComeFromNibblerInvocation:
         assert built.request_body() == {
             "model": "qwen4-35b-a3b-nibbler",
             "messages": [{"role": "user", "content": "Describe the part."}],
-            "max_tokens": 256,
+            "max_tokens": 1024,
             "temperature": 0.7,
             "top_p": 1.0,
             "stream": False,
-            "reasoning_effort": "none",
+            "reasoning_effort": "high",
         }
         assert nibbler_invocation.resolve_nibbler_timeout(
             effective["timeout_s"]) == 60
