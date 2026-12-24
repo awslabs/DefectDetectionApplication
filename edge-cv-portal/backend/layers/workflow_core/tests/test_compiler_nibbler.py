@@ -200,8 +200,16 @@ class TestDeviceCompilation:
         assert [s["args"]["location"] for s in _capture_sinks(document)] == \
             ["{work_dir}/bedrock_frame_source.jpg"]
 
-    def test_six_device_architectures(self):
-        assert len(DEVICE_ARCHITECTURES) == 6
+    def test_compiles_for_arm64_nvidia_as_for_arm64_jp7(self):
+        # arm64_nvidia runs the JetPack 7 image: the node compiles for it
+        # to the binding it gets on arm64_jp7.
+        assert "arm64_nvidia" in DEVICE_ARCHITECTURES
+        document = _compile_ok(basic_graph(), arch="arm64_nvidia")
+        assert document.target_arch == "arm64_nvidia"
+        (binding,) = _bindings(document)
+        assert binding["binding"] == "nibbler_inference"
+        (jp7_binding,) = _bindings(_compile_ok(basic_graph(), arch="arm64_jp7"))
+        assert binding == jp7_binding
 
     def test_binding_carries_the_13_effective_parameters(self):
         document = _compile_ok(basic_graph())

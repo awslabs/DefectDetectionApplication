@@ -5568,6 +5568,12 @@
         "plugin_dependencies": []
       },
       {
+        "arch": "arm64_nvidia",
+        "element_chain": [],
+        "executor_binding": "nibbler_inference",
+        "plugin_dependencies": []
+      },
+      {
         "arch": "sim",
         "element_chain": [],
         "executor_binding": "sim_nibbler_inference",

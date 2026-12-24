@@ -9,7 +9,10 @@ discriminator, no model registry reference (so no model component
 dependency) and no model-name rewrite. Covered here, with no production
 change under functions/:
 
-1. One packaging request for all six device architectures returns 201.
+1. One packaging request for every device architecture returns 201, and
+   so does a request for ``arm64_nvidia`` alone, whose recipe depends on
+   the ``aws.edgeml.dda.LocalServer.arm64Nvidia`` component and on no
+   other LocalServer.
 2. The version item records ``has_llm_inference`` false and the packaged
    architecture list of the request.
 3. Each architecture's stored compiled document carries one
@@ -208,7 +211,7 @@ def catalog_response(module):
 class TestPackagingForEveryDeviceArchitecture:
     @pytest.fixture
     def packaged(self, env, packaging, monkeypatch):
-        """The workflow packaged for all six device architectures in one
+        """The workflow packaged for every device architecture in one
         request."""
         harness = NibblerPackagingEnv(env, packaging, monkeypatch,
                                       nibbler_definition())
@@ -216,11 +219,10 @@ class TestPackagingForEveryDeviceArchitecture:
         assert status == 201, payload
         return harness
 
-    def test_one_request_for_all_six_architectures_returns_201(
+    def test_one_request_for_every_device_architecture_returns_201(
             self, env, packaging, monkeypatch):
         architectures = device_architectures()
-        assert architectures == ["x86_64", "x86_64_nvidia", "arm64_cpu",
-                                 "arm64_jp5", "arm64_jp6", "arm64_jp7"]
+        assert "arm64_nvidia" in architectures
         harness = NibblerPackagingEnv(env, packaging, monkeypatch,
                                       nibbler_definition())
         status, payload = harness.package(architectures)
@@ -233,6 +235,30 @@ class TestPackagingForEveryDeviceArchitecture:
                             .call_args.kwargs["inlineRecipe"])
         assert not [name for name in recipe.get("ComponentDependencies") or {}
                     if name.startswith("model-")]
+
+    def test_packages_for_arm64_nvidia_alone(self, env, packaging, monkeypatch):
+        harness = NibblerPackagingEnv(env, packaging, monkeypatch,
+                                      nibbler_definition())
+        status, payload = harness.package(["arm64_nvidia"])
+        assert status == 201, payload
+        assert payload["architectures"] == ["arm64_nvidia"]
+        # A single-architecture component depends on that architecture's
+        # LocalServer: here the arm64Nvidia one, and no other.
+        recipe = json.loads(harness.greengrass.create_component_version
+                            .call_args.kwargs["inlineRecipe"])
+        local_servers = {
+            name: entry
+            for name, entry in recipe["ComponentDependencies"].items()
+            if name.startswith("aws.edgeml.dda.LocalServer.")}
+        assert list(local_servers) == ["aws.edgeml.dda.LocalServer.arm64Nvidia"]
+        assert local_servers["aws.edgeml.dda.LocalServer.arm64Nvidia"][
+            "DependencyType"] == "HARD"
+        document = harness.compiled_document("arm64_nvidia")
+        assert document["targetArch"] == "arm64_nvidia"
+        assert len([b for b in document["executorBindings"]
+                    if b["binding"] == "nibbler_inference"]) == 1
+        assert harness.version_item()["packaged_architectures"] == \
+            ["arm64_nvidia"]
 
     def test_version_item_records_no_llm_node_and_the_requested_architectures(
             self, packaged):

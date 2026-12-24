@@ -191,7 +191,10 @@ _MQTT_RELAXED_PARAMETER = "broker_host"
 #: (``nibbler_inference``) after ``layout_check``. Only that entry was added
 #: to the recording per the same maintenance path; every other recording,
 #: ``mqtt_publish`` included, is untouched, and the additivity is pinned by
-#: ``test_catalog_nibbler_inference.py``.
+#: ``test_catalog_nibbler_inference.py``. Its recording was taken from the
+#: live descriptor after ``arm64_nvidia`` joined ``DEVICE_ARCHITECTURES``
+#: and holds that mapping, so the count of 31 in the paragraph above does
+#: not include it.
 _LLM_PRESERVED_PARAMETERS = (
     "modelName",
     "prompt_template",

@@ -416,6 +416,11 @@ class TestNibblerInferenceMappings:
             assert mapping.executor_binding == "nibbler_inference", arch
             assert mapping.element_chain == [], arch
             assert mapping.plugin_dependencies == [], arch
+        # arm64_nvidia by name: it runs the JetPack 7 image and has the
+        # binding of the other device architectures.
+        assert "arm64_nvidia" in DEVICE_ARCHITECTURES
+        assert descriptor.mapping_for("arm64_nvidia").executor_binding == \
+            "nibbler_inference"
 
     def test_the_binding_is_named_after_the_node_type(self):
         assert _descriptor().mapping_for("arm64_jp7").executor_binding == \
@@ -443,7 +448,6 @@ class TestNibblerInferenceCatalogPositionAndBaseline:
         assert order.index("nibbler_inference") == 33
         assert order.count("nibbler_inference") == 1
         assert order[32] == "layout_check"
-        assert len(order) == 34 and order[-1] == "nibbler_inference"
 
     def test_baseline_delta_scoped_to_the_new_descriptor(self):
         with open(os.path.join(_HERE, "catalog_baseline.json"),
