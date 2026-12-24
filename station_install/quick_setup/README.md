@@ -267,8 +267,11 @@ fails the step `Provision station (setup_station.sh)` and reports `failed` to
 the portal. `run.sh` writes the script's output to the installation log and not
 to the terminal, so the message that names the prerequisite is in that log.
 
-This block and the `arm64_nvidia` detection have not run on a device yet. The
-device validation of the `arm64-nvidia-support` spec is their first run.
+This block and the `arm64_nvidia` detection ran on the reference device, an
+arm64 machine with a 12.1 GPU under WSL2, in the device validation of the
+`arm64-nvidia-support` spec (its `verification-notes.md`, "16.2 Quick setup").
+A second setup on the same host, after the device was deleted in the portal and
+registered again, rewrote the device's Greengrass variant and the portal's record.
 
 ## Packages for the system Python
 

@@ -681,7 +681,8 @@ The ARM64_NVIDIA target (`aws.edgeml.dda.LocalServer.arm64Nvidia`, for `arm64_nv
 - Ephemeral JP7 and ARM64_NVIDIA builds run on an Ubuntu 24.04 arm64 build instance, selected automatically.
 - Dedicated JP7 and ARM64_NVIDIA builds need an **ARM64** server launched with **Ubuntu 24.04**. The portal rejects a request for either target for a server on another Ubuntu release.
 - No prebuilt GPU ONNX Runtime or vLLM wheels exist for Jetson Thor, so the JP7 image compiles both from source (vLLM `v0.11.2`). The ARM64_NVIDIA image compiles the same two releases for its own GPUs, CUDA compute capability 12.1 instead of Thor's 11.0, and the image build checks the compiled GPU code ([4.6](#46-onnx-runtime-wheels-for-the-jetson-images)). If JP7 or ARM64_NVIDIA builds fail on the runtime limit, a PortalAdmin can raise **Max runtime (hours)** or add an entry for the target under **Runtime budgets (per target and mode)** in **Settings** → **Build Infrastructure**, then submit the build again.
-- No ARM64_NVIDIA build has run yet, from the portal or by hand, so its build time is not known.
+- **Build time.** The first ARM64_NVIDIA build that ran to the end took 3 hours 3 minutes on a dedicated `m6g.4xlarge` server: 1 hour 58 minutes of it for vLLM, with a staged ONNX Runtime wheel ([4.6](#46-onnx-runtime-wheels-for-the-jetson-images)) and the SDK image's early layers in the server's cache. Compiling ONNX Runtime took 49 minutes in the build before it. By these figures a build on a new server without a staged wheel takes about 4 hours 15 minutes, which is above the default **Max runtime (hours)** of 4: raise it before the first build.
+- **Disk.** 200 GB, the default **Volume size (GB)**, was not enough for that build. The server's Docker (29.10) keeps an image's layers twice in its containerd image store. The volume held 184 GB once the images were saved, 34 GB of it the cache of the build before, and the archive and its copy then added about 30 GB. The volume was enlarged to 400 GB while the build ran. A dedicated server takes its volume size from **Settings** → **Build Infrastructure** when it is launched, so set **Volume size (GB)** to 400 before you launch a server for JP7 or ARM64_NVIDIA builds. A launch with that value was not tried ([verification notes](.kiro/specs/arm64-nvidia-support/verification-notes.md), "16.1 Build").
 
 #### 4.6 ONNX Runtime wheels for the Jetson images
 
@@ -992,14 +993,14 @@ For details of the setup flow, see [station_install/quick_setup/README.md](stati
 
 An arm64 machine with a supported NVIDIA GPU that runs Ubuntu 24.04 without Jetson Linux (L4T) is recorded as `arm64_nvidia` and needs `aws.edgeml.dda.LocalServer.arm64Nvidia`, the ARM64_NVIDIA build target ([4.2](#42-start-a-build)). The reference device is an NVIDIA Spark-class Windows on Arm machine that runs Ubuntu 24.04 under WSL2. This section describes WSL2 as the setup that was tried, not as general support. A bare-metal machine with the same GPU is the same target and has not been tried.
 
-> **Not yet run on a device.** No build of this LocalServer has been deployed to a device, and the setup command has not run on one with the checks described here. A spike on the reference device tried the parts: GPU containers, the image's GPU libraries, and an ONNX Runtime and a vLLM built for its GPU ([verification notes](.kiro/specs/arm64-nvidia-support/verification-notes.md)). Below, **not tested** and **not verified** mark what is still open.
+> **Validated on the reference device.** Version 1.0.0 of this LocalServer was built from a test portal and run on the reference device on 2026-12-24: the setup command, the component, an ONNX object detector on the GPU, two workflows and a vLLM model. The detector's and the LLM's results equal those of CPU references ([verification notes](.kiro/specs/arm64-nvidia-support/verification-notes.md), "Task 16"). Below, **not tested** marks what is still open.
 
 Which hosts are recorded as `arm64_nvidia`:
 
 - **Supported GPUs.** The image carries GPU code for CUDA compute capability 12.1 and for no other. `nvidia-smi --query-gpu=compute_cap --format=csv,noheader` prints a GPU's capability. The setup records `arm64_nvidia` when the host has no L4T, `nvidia-smi` lists at least one GPU, and every GPU it lists reports 12.1.
 - **Other NVIDIA GPUs stay `arm64_cpu`.** An arm64 host with an NVIDIA GPU that reports another capability, for example a Graviton instance with a T4G (7.5), or whose capability cannot be read, is set up for the CPU LocalServer, `aws.edgeml.dda.LocalServer.arm64`. The installation log says so and names the capability that was read, or that none could be read.
 - **Hosts recorded as `arm64_cpu` until now.** Before this target existed, every arm64 host without Jetson Linux was recorded as `arm64_cpu`. Such a host with a 12.1 GPU is recorded as `arm64_nvidia` at its next quick setup. Its record does not change before that.
-- **Changing the record.** The recorded architecture can be changed on the device's page in the portal: **Overview** → **Target Architecture (DDA)** → **Edit** ([7.5](#75-verify-the-device)).
+- **Changing the record.** The recorded architecture can be changed on the device's page in the portal: **Overview** → **Target Architecture (DDA)** → **Edit** ([7.5](#75-verify-the-device)). The edit changes the portal's record, which decides what Create Deployment offers. It does not change the device. The setup also writes the architecture into the device's Greengrass configuration (`platformOverride.variant`), and Greengrass matches plugin components, and workflow components packaged for more than one arm64 architecture, against that value. To change both, delete the device in the portal together with its IoT thing, register it again and run the new setup command. On the reference device that second setup rewrote the value and the record, in both directions.
 - **Create Deployment** offers a device recorded as `arm64_nvidia` this LocalServer and the model components published for it. It does not offer such a device the JetPack or CPU LocalServer or their model components. It hides this LocalServer and its model components for a device of another recorded architecture and for a device with no recorded architecture.
 
 Host and GPU access:
@@ -1013,9 +1014,10 @@ Models, workflows, and LLMs:
 
 - A model's components for this target are named `model-<name>-arm64-cuda` and, for a compiled ONNX export, `model-<name>-onnx-arm64-cuda`. They depend on `aws.edgeml.dda.LocalServer.arm64Nvidia`. A model published before the portal knew this target has no such component: package and publish it again, then package the workflows that use it for `arm64_nvidia`.
 - DLR-only (Neo-compiled) models are not supported, as on JP7. Use ONNX models instead ([Using ONNX Models](#using-onnx-models)).
+- **The first model on a new device needs one restart.** On a device that has never had a model, the first model does not load: the model component's log ends with `the load request was not accepted (last state unknown, last start answer HTTP 500)`. Restart the application once, with **Restart application** in the device web UI or with `curl -X POST http://localhost:5000/restart-dda` on the device. The model then loads, and later models need no restart. This holds for every LocalServer variant, not only this one, and a fix is in a separate change.
 - A workflow with a stream camera (RTSP or RTMP) or scene analytics node, or with an RF-DETR-Seg model, cannot be packaged for `arm64_nvidia` yet (`STREAM_CAMERAS_UNSUPPORTED_ARCH`, `RFDETR_SEG_UNSUPPORTED_ARCH`). Each feature is turned on for this target once a build has run it on a device.
 - The LocalServer includes vLLM, built for compute capability 12.1 ([Using LLMs (vLLM)](#using-llms-vllm)). Its model components are named `model-vllm-<name>-arm64-cuda`. The portal's memory fit check has no profile for this target, so it neither warns about nor blocks a model for it.
-- **vLLM's memory check under WSL2.** At start, vLLM treats a 12.1 GPU as one that shares the system's memory, and compares `gpu_memory_utilization` times the GPU's memory with the free memory of the WSL distribution. With WSL's default memory (50% of the Windows memory, about 25 GiB on the reference device against 110 GiB that CUDA reports), `gpu_memory_utilization` has to stay below about 0.2 there. The value 0.3 of the smoke test in [Using LLMs (vLLM)](#using-llms-vllm) stops with `Free memory on device ... is less than desired GPU memory utilization`, and 0.15 starts. Raising `[wsl2] memory` in `.wslconfig` should raise that bound: **not tested**. This was measured with a vLLM installed by hand into the JetPack 7 image, not with a deployed component.
+- **vLLM's memory check under WSL2.** At start, vLLM treats a 12.1 GPU as one that shares the system's memory, and compares `gpu_memory_utilization` times the GPU's memory with the free memory of the WSL distribution. With WSL's default memory (50% of the Windows memory, about 25 GiB on the reference device against 110 GiB that CUDA reports), `gpu_memory_utilization` has to stay below about 0.2 there. The value 0.3 of the smoke test in [Using LLMs (vLLM)](#using-llms-vllm) stops with `Free memory on device ... is less than desired GPU memory utilization`, and 0.15 starts. Raising `[wsl2] memory` in `.wslconfig` should raise that bound: **not tested**. The two values were measured with a vLLM installed by hand into the JetPack 7 image. A deployed vLLM model component with 0.15 loaded on the reference device, beside a loaded ONNX model.
 
 WSL2, the reference setup. The reference device needed these three settings. On a WSL2 host the setup writes them to the installation log. It reads and changes nothing on the Windows side.
 
@@ -1035,7 +1037,7 @@ WSL2, the reference setup. The reference device needed these three settings. On 
 
 - Windows power settings: the machine must not go to sleep.
 
-On the reference device the GPU container command of [7.1](#71-device-prerequisites) ran, by hand, with the NVIDIA driver 617.74 on Windows and, inside the distribution, Docker Engine 29.10.2 and NVIDIA Container Toolkit 1.20.3. Docker Desktop was not tried.
+On the reference device the setup ran the GPU container command of [7.1](#71-device-prerequisites) with the NVIDIA driver 617.74 on Windows and, inside the distribution, Docker Engine 29.10.2 and NVIDIA Container Toolkit 1.20.3. Docker Desktop was not tried.
 
 Starting the distribution after Windows restarts (**not tested**). Microsoft's `.wslconfig` reference lists no setting that starts a distribution with Windows. A scheduled task can start it when the Windows account that owns the distribution logs on. These steps have not been run on the reference device, and no Windows restart has been tested. In PowerShell, signed in as that account and not elevated (`wsl -l -v` lists the distribution's name, `Ubuntu-24.04` on the reference device):
 
@@ -1060,10 +1062,11 @@ Start-Sleep 90
 wsl -l -v
 ```
 
-Cameras and the device web UI (**not verified**):
+Cameras and the device web UI on the reference device:
 
-- No camera source has been tried on the reference device. Which sources work under WSL2 (static image, folder, USB, GigE Vision, RTSP, RTMP) will be recorded after the device validation.
-- How the device web UI (port 3000, with the API on port 5000) is reached from the Windows host has not been verified either.
+- **Verified:** the static image camera and the folder source. A workflow with each ran to a result. The static image was pinned from the device's page in the portal, and the workflow's camera node was bound to it at deployment; the portal refuses the deployment without that binding.
+- **Not tried:** USB (V4L2), GigE Vision, RTSP, RTMP, and the static video camera. Camera discovery lists Aravis' fake camera.
+- **The device web UI from Windows.** The reference device's `.wslconfig` has `networkingMode=mirrored`. With it, Windows reaches the web UI at `http://localhost:3000` (and at `https://localhost:3443`, with a self-signed certificate) and the API at `http://localhost:5000`. This was checked with Windows' `curl.exe`, not in a browser. The machine's own network address does not answer from Windows itself. Access from another machine on the network, and WSL's default NAT networking, are **not tested**.
 
 ## Deploy DDA Application to Edge Device
 

@@ -8,19 +8,20 @@ Feature floors are entered after the validation, in a separate change (task 17).
 
 ## Tasks
 
-- [ ] 1. Spike on the Reference_Device (go or no-go). 1.1, 1.2 and 1.4 done on 2026-12-22: go, with D1 amended (see `verification-notes.md`); 1.5 done on 2026-12-23: A7 holds; 1.3 open
-  - [ ] 1.1 Check the host under WSL2
+- [ ] 1. Spike on the Reference_Device (go or no-go). 1.1, 1.2 and 1.4 done on 2026-12-22: go, with D1 amended (see `verification-notes.md`); 1.5 done on 2026-12-23: A7 holds; 1.3: the first half done in task 16.2 on 2026-12-23, the second half open
+  - [x] 1.1 Check the host under WSL2
     - Run `nvidia-smi`, `systemctl is-system-running`, `docker info` and `docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-devel-ubuntu24.04 nvidia-smi`
     - Record the Windows and WSL versions, the WSL settings in use, the NVIDIA driver version, where `nvidia-smi` lives, whether it is on root's PATH under `sudo`, and the kernel release string
     - _Requirements: 6.1, 6.2, 12.5. Assumptions: A1, A2, A6_
-  - [ ] 1.2 Run the JetPack 7 backend image without Jetson mounts
+  - [x] 1.2 Run the JetPack 7 backend image without Jetson mounts
     - Take `flask-app.tar` from a published `aws.edgeml.dda.LocalServer.arm64JP7` archive and `docker load` it
     - Start a container from it with all GPUs requested and the environment of the `backend_generic_nvidia` service, and check that `onnxruntime` lists the CUDA and TensorRT execution providers and runs a small ONNX model on the GPU
     - _Requirements: 3.6, 12.3. Assumptions: A3, A4_
   - [ ] 1.3 Run Greengrass as a system service under WSL2
     - Install the Greengrass nucleus with the options `setup_station.sh` passes (`--setup-system-service true`), and check that the service is active after the WSL distribution restarts
+    - Done by quick setup in task 16.2: `greengrass.service` enabled and active, and the component ran under it. Not tested: the service after a restart of the distribution (the owner: no restart test for now)
     - _Requirements: 6.1, 12.2. Assumptions: A5_
-  - [ ] 1.4 Record the results and decide
+  - [x] 1.4 Record the results and decide
     - Write the outcome of 1.1 to 1.3 to `.kiro/specs/arm64-nvidia-support/verification-notes.md`
     - If A3 or A4 fails, amend design decisions D1 and D3 before task 4; if A1 or A2 fails, stop and report
     - _Requirements: 12.7_
@@ -212,28 +213,28 @@ Feature floors are entered after the validation, in a separate change (task 17).
   - The documentation says that no build of the target has run on a device, and marks what is not tested or not verified until task 16: the scheduled task that starts the WSL distribution at logon, a Windows restart, a larger `[wsl2] memory`, the camera sources, and how the UI is reached from the Windows host. Task 16.8 completes it
   - _Requirements: 5.6, 12.5, 12.6, 13.6_
 
-- [ ] 16. Build and validate on the Reference_Device
-  - [ ] 16.1 Build the component from a non-production Portal
+- [x] 16. Build and validate on the Reference_Device (2026-12-23 and 2026-12-24; `verification-notes.md`, "Task 16")
+  - [x] 16.1 Build the component from a non-production Portal
     - Deploy the Portal change, push the `arm64_nvidia` plugin build image, and build `ARM64_NVIDIA` from the Builds page
     - _Requirements: 4.5, 4.6, 2.5_
-  - [ ] 16.2 Provision the device with quick setup
+  - [x] 16.2 Provision the device with quick setup
     - The setup completes and the Portal records `arm64_nvidia`
     - _Requirements: 12.1_
-  - [ ] 16.3 Deploy the component
+  - [x] 16.3 Deploy the component
     - It reaches RUNNING with no step the documentation does not list
     - _Requirements: 3.6, 12.2_
-  - [ ] 16.4 Deploy an ONNX model published for `arm64-cuda`
+  - [x] 16.4 Deploy an ONNX model published for `arm64-cuda`
     - It loads with a GPU execution provider; the model status reports no CPU fallback
     - _Requirements: 12.3_
-  - [ ] 16.5 Deploy a workflow packaged for `arm64_nvidia` with a static image source
+  - [x] 16.5 Deploy a workflow packaged for `arm64_nvidia` with a static image source
     - _Requirements: 12.4_
-  - [ ] 16.6 Deploy a vLLM model component packaged for `arm64_nvidia`
+  - [x] 16.6 Deploy a vLLM model component packaged for `arm64_nvidia`
     - The model loads on the GPU and returns generated text
     - _Requirements: 12.8_
-  - [ ] 16.7 Record what was observed for cameras and for reaching the UI
+  - [x] 16.7 Record what was observed for cameras and for reaching the UI
     - Which camera sources work under WSL2 and which were not tried; how the UI is reached from the Windows host
     - _Requirements: 12.5_
-  - [ ] 16.8 Complete `verification-notes.md` and the documentation of task 15
+  - [x] 16.8 Complete `verification-notes.md` and the documentation of task 15
     - _Requirements: 12.6, 12.7_
 
 - [ ] 17. After the validation: feature floors

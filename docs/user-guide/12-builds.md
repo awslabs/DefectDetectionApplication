@@ -32,7 +32,7 @@ The page has the **Submit build** form at the top and the **Builds** table below
 | **AMD64** | `aws.edgeml.dda.LocalServer.amd64` | x86_64 CPU (`x86_64`) |
 | **AMD64_NVIDIA** | `aws.edgeml.dda.LocalServer.amd64Nvidia` | x86_64 with an NVIDIA GPU (`x86_64_nvidia`) |
 
-Click **Submit build request**. The page confirms how many build jobs were created. Portal builds always use the default build options: the JetPack targets and ARM64_NVIDIA compile the GPU ONNX Runtime from source, and JP6, JP7 and ARM64_NVIDIA include vLLM, so a Jetson build takes a few hours. An ARM64_NVIDIA build compiles the same libraries as a JP7 build; none has run yet. The generic ARM64 CPU component (`LocalServer.arm64`, for Graviton-class devices) cannot be built from the Portal.
+Click **Submit build request**. The page confirms how many build jobs were created. Portal builds always use the default build options: the JetPack targets and ARM64_NVIDIA compile the GPU ONNX Runtime from source, and JP6, JP7 and ARM64_NVIDIA include vLLM, so a Jetson build takes a few hours. An ARM64_NVIDIA build compiles the same libraries as a JP7 build; the first one took 3 hours 3 minutes with a staged ONNX Runtime wheel (README [4.5](../../README.md#45-jetpack-7-jp7-builds)). The generic ARM64 CPU component (`LocalServer.arm64`, for Graviton-class devices) cannot be built from the Portal.
 
 ![Dedicated build server mode](images/14-builds-submit-dedicated.png)
 
@@ -71,4 +71,4 @@ Each successful build publishes the next patch version of its component (the fir
 
 To move a device to the new version, revise its deployment and click **Update to latest** on the LocalServer row ([13.4](13-deployments.md#134-revise-a-deployment)).
 
-JP7 and ARM64_NVIDIA builds need an Ubuntu 24.04 arm64 host: ephemeral builds of these targets select it automatically, dedicated ones need an ARM64 server launched with **Ubuntu 24.04**. If they fail on the runtime limit, a PortalAdmin can raise **Max runtime (hours)** or add an entry for the target under **Runtime budgets** in **Settings → Build Infrastructure**.
+JP7 and ARM64_NVIDIA builds need an Ubuntu 24.04 arm64 host: ephemeral builds of these targets select it automatically, dedicated ones need an ARM64 server launched with **Ubuntu 24.04**. If they fail on the runtime limit, a PortalAdmin can raise **Max runtime (hours)** or add an entry for the target under **Runtime budgets** in **Settings → Build Infrastructure**. The default volume size of 200 GB was not enough for the first ARM64_NVIDIA build: set **Volume size (GB)** to 400 before launching a server for these targets (README [4.5](../../README.md#45-jetpack-7-jp7-builds)).

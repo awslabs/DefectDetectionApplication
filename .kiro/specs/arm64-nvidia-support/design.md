@@ -44,15 +44,15 @@ Read or run on `main` at `d35d7952` from an arm64 build host. Line numbers are o
 
 ### Assumptions tested on the Reference_Device
 
-Task 1 (the spike) tested these on 2026-12-22, and A7 on 2026-12-23. The evidence is in `verification-notes.md`.
+Task 1 (the spike) tested these on 2026-12-22, and A7 on 2026-12-23. Task 16 added to A3 and A5 on 2026-12-24. The evidence is in `verification-notes.md`.
 
 | Id | Assumption | Result |
 |---|---|---|
 | A1 | The GPU is visible in the WSL2 distribution (`nvidia-smi`) and its driver supports CUDA 13.0 | Holds: RTX Spark N1X, compute capability 12.1, driver 617.74 (CUDA 13.4) |
 | A2 | Docker in the distribution can start a container with `--gpus all`, and `nvidia-smi` runs in it | Holds, with Docker CE 29.10.2 and NVIDIA Container Toolkit 1.20.3 |
-| A3 | The JP7 backend image starts under `backend_generic_nvidia`: without the host's `/usr/local/cuda` mounted over the image's, and with that service's `LD_LIBRARY_PATH` and `PYTHONPATH` | Holds for the GPU libraries; the full application under Greengrass was not started |
+| A3 | The JP7 backend image starts under `backend_generic_nvidia`: without the host's `/usr/local/cuda` mounted over the image's, and with that service's `LD_LIBRARY_PATH` and `PYTHONPATH` | Holds for the GPU libraries. The full application started under Greengrass in task 16.3, from the target's own image |
 | A4 | The cuDNN, TensorRT and ONNX Runtime builds in the JP7 image run on this GPU | cuBLAS, cuDNN, TensorRT and PyTorch: hold. ONNX Runtime's CUDA provider: fails (`cudaErrorSymbolNotFound`), which amends D1 |
-| A5 | Under WSL2, systemd can run Greengrass as a service, and privileged containers with host networking behave as on bare metal | Partly tested: systemd services (the SSM agent, Docker) run and survive the laptop's sleep. Greengrass not installed yet. Once, WSL stopped the distribution while the laptop was idle (cause not known) |
+| A5 | Under WSL2, systemd can run Greengrass as a service, and privileged containers with host networking behave as on bare metal | Holds as far as tested: systemd services (the SSM agent, Docker) run and survive the laptop's sleep. In task 16 quick setup installed Greengrass as `greengrass.service`, and the component ran under it in a privileged container with host networking. Not tested: the service after a restart of the distribution. Once, WSL stopped the distribution while the laptop was idle (cause not known) |
 | A6 | WSL2 exposes `nvidia-smi` at `/usr/lib/wsl/lib/nvidia-smi`, and the kernel release contains `microsoft` | Holds; that `nvidia-smi` is not on root's PATH |
 | A7 | vLLM v0.11.2 built for compute capability 12.1 runs a model on this GPU (added with the decision to ship vLLM) | Holds: built with `CUDA_ARCHITECTURES=12.1`, it generates the tokens of a CPU reference. The image's Thor build does not: it returns wrong text without reporting an error |
 
@@ -244,7 +244,7 @@ The block is tested by `station_install/quick_setup/tests/setup_station_host_pre
 - `telemetry/health.py` (`variant_hint`) and `workflow_debug/views.py` (`variant_notice`) are not changed. Each returns one text, for devices recorded as `x86_64_nvidia`, about the `mqttproxy:2` statement of the `amd64Nvidia` recipe. `recipe-arm64-nvidia.yaml` carries that statement, so neither text applies to `arm64_nvidia`, and a test pins that both return nothing for it. `workflow_debug/__init__.py` names the notice in its docstring only. The frontend's `components/telemetry/HealthPanel.tsx`, `components/debug/DebugSessionsTable.tsx` and `pages/debug/DebugSessions.tsx` were read for a label or a variant map of their own and hold none: they show a recorded architecture as it is, and the one notice of `DebugSessionsTable.tsx` is for devices recorded as `x86_64_nvidia`. They are not changed, and a frontend test pins that the notice is not shown for `arm64_nvidia`.
 - Labels: `arm64_nvidia (NVIDIA GPU, Ubuntu 24.04)` on the device page, `ARM64 · NVIDIA GPU` in the workflow toolbar, `arm64 (NVIDIA GPU)` in the Node Designer and in the deployment screen (the label of `catalog/platforms.py`), and `ARM64_NVIDIA` with `arm64 with NVIDIA GPU, Ubuntu 24.04` on the Builds page.
 - Documentation. `README.md`: the target in 4.1, 4.2, 4.4, 4.5 and the feature table; the target's wheel line and the two gates in 4.6; the host prerequisites and what the setup checks in 7.1 and 7.3; and a new section 7.7, "ARM64 NVIDIA Devices", which holds every point of Requirement 12.5 and the statements of Requirement 5.6. The headings of 4.5 and 4.6 keep their names: other documents link to them, and the header of the target's wheel manifest names 4.6. `station_install/quick_setup/README.md`: the detection rule, the statements of Requirement 5.6 and the host prerequisite checks. The user guide pages that list targets or architectures: `docs/user-guide/07-models.md`, `08-workflows.md`, `10-node-designer.md`, `11-components.md`, `12-builds.md`, `13-deployments.md`, `15-devices.md`, `18-build-fleet.md` and `19-settings.md`. `edge-cv-portal/CHANGELOG.md`: an "Added" entry under `[Unreleased]`. `README_main.md`, the legacy manual guide, is not changed: a preservation baseline pins its prose.
-- What the documentation leaves open. It says that no build of the target has run on a device, and it marks as not tested or not verified: the scheduled task that starts the WSL distribution when the Windows account logs on, a Windows restart, a larger `[wsl2] memory` for vLLM's memory check, which camera sources work, and how the UI is reached from the Windows host. Task 16.8 replaces these marks with what the validation observed.
+- What the documentation leaves open. Before the validation it said that no build of the target had run on a device. Since task 16.8 it says what the validation observed: the build's time and disk use, the camera sources that were verified (static image, folder) and those not tried, and how Windows reaches the UI. It still marks as not tested: the scheduled task that starts the WSL distribution when the Windows account logs on, a Windows restart, a larger `[wsl2] memory` for vLLM's memory check, and access to the UI from another machine. It also names one restart that a new device needs before its first model loads, which holds for every LocalServer variant (`verification-notes.md`, "Findings").
 
 ## Data Models
 
@@ -372,7 +372,7 @@ The owner decided the design's open questions on 2026-12-23.
 
 Still open:
 
-- How the WSL distribution is started after Windows restarts. README 7.7 gives a scheduled task that starts it when the Windows account that owns it logs on, with the limits of that approach. Neither the task nor a Windows restart has been tested (task 16).
+- How the WSL distribution is started after Windows restarts. README 7.7 gives a scheduled task that starts it when the Windows account that owns it logs on, with the limits of that approach. Neither the task nor a Windows restart has been tested; task 16 did not test them.
 
 ## Requirements Traceability
 

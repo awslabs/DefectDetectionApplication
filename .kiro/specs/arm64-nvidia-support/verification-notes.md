@@ -187,3 +187,113 @@ Container settings of the `backend_generic_nvidia` service, as in task 1.2. Each
 ### Evidence
 
 In `.agents/tasks/arm64-nvidia-spike/vllm121/`: `inspect.out` (the wheel's extensions; its last block lists the unpacked wheel again, not the image's build, whose figures are in `../fatbin-scan.out`), `vllm-test.out` (kernels; generation stopped at the memory check), `generate-log-1.out` (that log), `vllm-test-2.out` (memory figures; generation at 0.15), `vllm-test-3.out` (CPU reference, greedy and seeded generation for both builds), and the scripts that produced them. The wheel is in `wheel/` there and in the spike's temporary S3 bucket. Full logs are on the device under `/var/tmp/dda-spike/vllm121/logs/`.
+
+## Task 16: build and validation on the Reference_Device (2026-12-23 and 2026-12-24)
+
+All times are UTC. The Portal was a test portal in us-west-2, deployed from this branch with `deploy-portal.sh single-account`. Portal steps were the API calls of the Portal's pages, made as a PortalAdmin. Device steps ran as root through Systems Manager Run Command. Evidence: `.agents/tasks/arm64-nvidia-validation/`, where `validation-log.md` is the running log and `logs/` holds the outputs it names.
+
+### Outcome
+
+| Check | Requirements | Outcome |
+|---|---|---|
+| 16.1 Build `ARM64_NVIDIA` from the Portal | 4.5, 4.6, 2.5, 2.6 | Passed with the second build: `aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.0. The first build was stopped by the Portal, for a reason in `Dockerfile.jp7` that is fixed (`ca3a6408`) |
+| 16.2 Quick setup | 12.1, 5.6, 6.1 to 6.8 | Passed: the Portal records `arm64_nvidia`. Two fixes came out of it (`a702ba80`, `bbb107ba`) and ran on the device in the third setup |
+| 16.3 Deploy the component | 3.6, 12.2 | Passed: RUNNING after the backend's health check, with no step by hand |
+| 16.4 ONNX model published for `arm64-cuda` | 12.3 | Passed with an object detector: GPU execution provider active, no CPU fallback in the model status, and the result of a CPU reference. A new device needs one LocalServer restart before its first model loads (finding 1, every target) |
+| 16.5 Workflow packaged for `arm64_nvidia`, static image source | 12.4 | Passed: two runs to a result |
+| 16.6 vLLM model component | 12.8 | Passed: the model loads on the GPU, and two greedy generations equal a CPU reference token for token |
+| 16.7 Cameras and the UI | 12.5 | Recorded: static image and folder sources verified, the others not tried; the UI answers on `localhost` from Windows |
+
+Component version validated: `aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.0, built from `ca3a6408`. The commits after it change station setup, documents and tests, and no image input.
+
+### 16.1 Build
+
+- **Portal.** Deployed from `4193a079` on an arm64 build box in 1432 s, 12 stacks. The plugin build image was pushed with `./build-and-push.sh arm64_nvidia` (4.4 GB). A dedicated build server was launched from the Fleet page's API: arm64, Ubuntu 24.04, m6g.4xlarge, 200 GB. Maximum runtime was raised from 4 to 10 hours.
+- **Build 1** (ref `4193a079`, no staged ONNX Runtime wheel). The log has the lines of the target: `Starting portal-build.sh aarch64 nvidia (target ARM64_NVIDIA ...)`, `Recipe file: recipe-arm64-nvidia.yaml`, `Ubuntu version: 24.04`, `arm64 NVIDIA: 1`, `arm64 NVIDIA compute capabilities: 12.1 (onnxruntime CUDA architectures: 121, vLLM CUDA architectures: 12.1)`. The SDK image took 39 minutes. The Portal marked the job failed 3 minutes 46 seconds into the ONNX Runtime step, with `SERIALIZATION_VIOLATION`: "Two or more build processes were detected running concurrently". There was one build. The Portal's watchdog counts `pgrep -cf "build-custom.sh"` on the server, and that step of `src/backend/Dockerfile.jp7` had the script's name in an error message, so the step's own `/bin/sh -c <text>` was counted too. A JetPack 7 build that compiles ONNX Runtime would stop the same way. Fix `ca3a6408`: the message no longer names the script, and `test/backend-test/build_save_pkgs/test_image_build_watchdog_patterns.py` fails when a RUN text of an image's Dockerfile matches a pattern the watchdog counts.
+  - The stop left the image build running on the server. It finished the ONNX Runtime step: v1.23.2 compiled for CUDA architectures 121 with 6 jobs in 2947 s, then `GPU code gate: .../onnxruntime/capi/libonnxruntime_providers_cuda.so carries sm_121, which runs on compute capability 12.1`. It was then stopped by hand. That the Portal's stop leaves the image build running is older than this change and is not fixed here.
+- **Build 2** (ref `ca3a6408`, with the spike's wheel staged in the component bucket under `onnxruntime-wheels/arm64nvidia/`, its sha256 equal to the manifest row). Succeeded in 10989 s, 3 hours 3 minutes:
+
+  | Stage | Time |
+  |---|---|
+  | SDK image (its early layers from build 1's cache) | 24 min |
+  | `Installing the staged onnxruntime-gpu wheel (no source build)`, then the gate: `carries sm_121` | under 1 min |
+  | vLLM from source, `ninja -j 6` | 7088 s (1 h 58 min) |
+  | vLLM gate: `vllm/_C.abi3.so carries sm_120, which runs on compute capability 12.1`, and the same for `vllm/_moe_C.abi3.so` | 1 s |
+  | Image export | 6 min |
+  | In the image: backend unit tests (139 passed), the stream camera gate, seven security audit gates | 1.5 min |
+  | `docker save`: `flask-app.tar` 15,848,929,792 bytes, `react-webapp.tar` 31,257,088 bytes, both `tar structure OK` | 5 min |
+  | Archive `aws.edgeml.dda.LocalServer.arm64Nvidia-aarch64.zip`, 15G: `docker-compose.yaml`, the two tars, `dio.py`, the host scripts | 11 min |
+  | Publish: the archive is above 2 GB, so the images go to ECR (`dda/flask-app:arm64Nvidia-1.0.0`, `dda/react-webapp:arm64Nvidia-1.0.0`) and a 27K scripts archive to S3 | 2.5 min |
+
+  The Portal shows the job `succeeded` with `published_version 1.0.0` and both image references. The published recipe has platform `linux` / `aarch64` and no `variant`, the two `docker:` artifacts and the scripts archive, `docker compose --profile generic_nvidia ... up -d --no-build --force-recreate --wait --wait-timeout 600` followed by `compose_lifecycle.sh verify-fresh`, and hard dependencies on Nucleus, ShadowManager, TokenExchangeService and DockerApplicationManager.
+- By these figures a build on a new server that also compiles ONNX Runtime takes about 4 hours 15 minutes (39 + 13 minutes before ONNX Runtime, 49 for it, 118 for vLLM, 33 after). That sum was not run as one build. The default maximum runtime of 4 hours is below it.
+- **Disk (finding 3).** The server's Docker was 29.10.0 with the containerd image store, which keeps an image's layers twice, as snapshots and as content. Build 2 started with 103 GB used, 34 GB of it build 1's cache; the pre-build prune reclaimed nothing and its threshold of 60 GB free was met. During the vLLM compile 139 GB were used, with the export, `docker save`, the archive and its copy still to come, so the volume was grown to 400 GB while the build ran. After `docker save` 184 GB were used, and the archive and its copy added about 30 GB. The 200 GB volume (193 GB usable) would have run full in the packaging step.
+
+### 16.2 Quick setup (three runs)
+
+- **Run A** (bundle from `4193a079`): exit 0 in 150 s. Installation log: `systemd is running`; `[RUN] docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04 nvidia-smi`; `A container with all GPUs requested runs nvidia-smi`; the WSL2 lines with the three settings; `Nucleus platform variant override: arm64_nvidia`; `Detected device architecture: arm64_nvidia`. The Portal recorded `arm64_nvidia`, HEALTHY. Greengrass 2.12.0 ran as `greengrass.service`, enabled and active. This is the first half of spike task 1.3; the second half, active after the distribution restarts, was not tested.
+  - One warning mattered: `Failed to install protobuf for system python3`. Ubuntu 24.04 marks the system Python as externally managed (PEP 668), `pip` refuses, and the host scripts of model components import `google.protobuf`. Fix `a702ba80` (Requirement 6.8): on such a host the setup installs `python3-protobuf` and `python3-requests` with apt before the unchanged pip steps.
+- **Run B** (the device deleted in the Portal with its thing and registered again; the setup command run with `DETECT_ARCH_WSL_NVIDIA_SMI=/nonexistent`, which hides the GPU from the detection): `Detected device architecture: arm64_cpu`, `Nucleus platform variant override: arm64_cpu`, `effectiveConfig.yaml` variant `"arm64_cpu"`, Portal record `arm64_cpu`, and no `docker run` in the prerequisite block. So a second quick setup rewrites the device's variant and the record. Editing the architecture on the device's page changes the record only (review finding R1-4; README 7.7 now says so).
+- **Run C** (bundle from `bbb107ba`, after a second Portal deploy, 556 s): exit 0 in 70 s. The device went from `arm64_cpu` back to `arm64_nvidia`, in the variant and in the record: Requirement 5.6's case of a host recorded as `arm64_cpu` that has a 12.1 GPU.
+  - `Installing python3-protobuf for system python3 ...`, `[RUN] apt-get install -y python3-protobuf` (apt installed 3.21.12-8.2ubuntu0.4), then the unchanged block's `system python3 protobuf already supports the model-conversion script` and `system python3 already has requests`. System python3 afterwards: protobuf 4.21.12, requests 2.31.0. The model conversions of 16.4 ran with it.
+  - `[RUN] docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04@sha256:2ab6381d970b211fb93853796dc6707eb8a72575a375c422b17cf4d8b2641701 nvidia-smi`, then `A container with all GPUs requested runs nvidia-smi`: the default image pinned by digest (`bbb107ba`, review finding R1-2). The digest is the one run A pulled and the one the registry lists for the tag's manifest list (linux/arm64 and linux/amd64).
+  - Two warnings remain, from steps this change does not touch: `python3.11 -m pip install --upgrade pip` and `--force-reinstall requests==2.34.2` fail on Ubuntu 24.04.
+- What the setup added to the host in run A: 235 packages, the users `dda_admin_user`, `dda_system_user` and `ggc_user`, the owner's user in `dda_admin_group`, AWS CLI v2, `/aws_dda`, `greengrass.service`.
+
+### 16.3 Component
+
+- Deployed from the Portal (`POST /deployments`, the component at 1.0.0). The Portal added LogManager, ShadowManager and the running Nucleus version.
+- The device pulled `dda/flask-app:arm64Nvidia-1.0.0` from ECR, 15.8 GB, in about 16 minutes at 9 to 25 MB/s. From there: containers created 04:17:04, frontend `Healthy` 04:17:15, backend `Healthy` 04:17:22.112, `Startup script exited. {exitCode=0 ...}` 04:17:22.526, then RUNNING. The component reported RUNNING after the health check passed (Requirement 3.6, first half; the failure half was not provoked). No step by hand lay between quick setup and RUNNING (12.2).
+- Backend container: privileged, host network, device request `{"Driver":"nvidia","Count":-1,"Capabilities":[["gpu"]]}`. In it: `nvidia-smi` reports the GPU with compute capability 12.1 and driver 617.74; onnxruntime 1.23.2 lists `TensorrtExecutionProvider`, `CUDAExecutionProvider`, `CPUExecutionProvider`; torch 2.9.0+cu130 with CUDA available; vllm 0.11.3.dev0.
+- `GET /health` ok; `/system-health` reports `localServerVersion 1.0.0`; `/dda-component-status` HEALTHY; the frontend answers on port 3000. The Portal shows the device HEALTHY with the component installed.
+
+### 16.4 ONNX model
+
+- **Test model.** A detector in the YOLOv8 output layout built from torchvision's pretrained ResNet-18 (`models/export_resnet18_cam_detector.py` in the evidence folder): the network up to its last block, the classifier's weights as a 1x1 convolution, softmax per cell, 16 chosen classes; input `[1, 3, 320, 320]`, output `[1, 20, 100]`. Imported with Smart Import's calls as `object_detection` (`detection_arch yolo`), packaged, and published as `model-resnet18-cam-detector-arm64-cuda` 1.0.0, which depends on the new LocalServer.
+- **Loads on the GPU, no CPU fallback (12.3).** Loaded in 10 s. `GET /feature-configurations`: `READY`, `executionProviderInfo` with `activeProviders [CUDAExecutionProvider, CPUExecutionProvider]`, `gpuRequested true`, `gpuActive true`, `gpuFallback false`. The sidecar `dda_active_providers.json` says the same for the stage `yolo_object_detection`. `GET /feature-configurations/gpu-status`: `gpuDegraded false`, `gpuActiveModels 1`. The Portal's data for the device page, from the `dda-model-status` shadow: `gpuDegraded false`, the model `READY` with `gpuActive true`.
+- **The GPU computes what the CPU computes.**
+  - The deployed model file, run by ONNX Runtime in the backend container with the build box's input tensor: the CPU provider gives the build box's CPU output exactly. The CUDA provider differs by at most 0.0032 on the scores, with the same best class in all 100 cells; with `use_tf32` off the difference is 4.2e-06. So the 0.0032 is TF32, ONNX Runtime's default for the CUDA provider. 3.5 ms per run on the GPU, 17.9 ms on the CPU.
+  - Through the product's path (the workflow of 16.5, test image `chelsea.png`, 451x300): 41 detections, the 41 of a CPU reference that resizes as the device does (`cv2.resize`, `INTER_AREA`), with the same boxes and labels and scores within 0.0014. Highest score 0.9602 against 0.9603, Egyptian cat.
+
+### 16.5 Workflow
+
+- The test image was pinned on the device's static image camera through the Portal (upload URL, PUT, pin): `applied` in 6 s, and the camera registry lists `static-image-camera`.
+- Workflow: `aravis_camera_source` with `camera_id static-image-camera`, `model_inference` with the detector, `capture`. Validated without a finding and packaged for `arm64_nvidia`. The Portal refuses a deployment without a camera binding for the camera node (`CAMERA_NODE_UNBOUND`); with the binding to `static-image-camera` it completed in 42 s.
+- On the device the registration is `registered` with arch `arm64_nvidia`. Two triggered runs completed, each with an output image and an overlay. The run's log: `Aravis frame feed planned for node source: camera 'static-image-camera' (451x300)`, `Resolved workflow model 'resnet18-cam-detector' to deployed Triton model 'model-resnet18-cam-detector-arm64-cuda'`, the pipeline `appsrc ! videoconvert ! capsfilter ! emltriton ... ! jpegenc ! emlcapture ...`, `Triton confidence score: 0.960217`. The second run took 35 ms per node.
+
+### 16.6 vLLM
+
+- `facebook/opt-125m`, registered in the Portal with `gpu_memory_utilization 0.15` and `max_model_len 2048`, published as `model-vllm-opt-125m-arm64-cuda` 1.0.0 (`supported_architectures [arm64_nvidia]`). The Portal's fit check answered `unverified`.
+- Deployed beside the detector. `Model 'opt-125m' loaded successfully!` 73 s after the load request, weights downloaded in 5.7 s. Engine log: `Using FLASH_ATTN backend`, `Available KV cache memory: 15.49 GiB`, `vLLM model 'opt-125m' is READY`. `GET /text-generation/models` lists it `ready`. 0.15 passed vLLM's memory check (task 1.5, finding 2) with the detector loaded.
+- Greedy generations through `POST /text-generation/opt-125m/generate` (`temperature 0`), against transformers on the build box's CPU:
+  - "The three primary colors are", 32 tokens: `[35, 1437 x 31]` on both, the reference of task 1.5.
+  - "Paris is the capital of", 16 tokens: `[5, 1515, 3497, 4, 50118, 100, 437, 45, 686, 114, 47, 214, 145, 39580, 50, 45]` on both: " the French Republic.\nI'm not sure if you're being sarcastic or not".
+- The first call took 53.5 s (prefill 21 s, decode 30 s), the second 0.19 s. PyTorch warns, as in the spike, that capability 12.1 is above the 8.0 to 12.0 its build names.
+
+### 16.7 Cameras and the UI
+
+- **Verified:** the static image camera (16.5) and the folder source. A second workflow with `folder_source` (`/aws_dda/batch-input/`, `*.jpg`) needed no camera binding and ran to a result: `Resolved workflow frame source '/aws_dda/batch-input/' to '/aws_dda/batch-input/chelsea.jpg'`, 39 detections, highest 0.9575. The file left the folder after the run.
+- **Not tried:** USB (V4L2), GigE Vision with a real camera, RTSP, RTMP, the static video camera. Camera discovery lists Aravis' fake camera; no workflow used it. CSI cameras are not supported on this target.
+- **The UI from Windows.** The distribution runs with `networkingMode=mirrored`. The frontend listens on ports 3000 and 3443 and the API on 5000, all on every address. From Windows, with Windows' `curl.exe`: `http://localhost:3000/` answers 200 with the page "Automated Inspection", `https://localhost:3443/` 200 with its self-signed certificate, `http://localhost:5000/health` 200. The machine's own LAN address does not connect from Windows itself. Not tested: a browser session, and access from another machine on the network.
+
+### Findings
+
+Fixed in this change, each found by a step above: the Dockerfile text that the Portal's watchdog counted (`ca3a6408`), the system Python's packages on PEP 668 hosts (`a702ba80`), the GPU check image named by tag (`bbb107ba`).
+
+Not from this change, and not fixed in it:
+
+1. **Triton is not available after a device's first LocalServer start.** `src/backend/app.py` creates the Triton client when the backend starts. On a device that never had a model, `/aws_dda/dda_triton/triton_model_repo` does not exist yet, Triton answers `(TRITONSERVER_ERROR_NOT_FOUND) failed to stat file`, the client keeps no server, and nothing creates one later. `GET /feature-configurations`, `.../gpu-status` and the model's start request then answer HTTP 500, and the model component's Startup records `not_ready` and exits 0. After one restart of the application (`POST /restart-dda` on the device, which is what **Restart application** in the device web UI calls) `Triton server created` is logged and models load. The code is the same on every target and has been since the first commit; a device that has had a model is not affected. The owner decided on a separate pull request. Until it is merged, README 7.7 names the restart.
+2. **An imported "classification" model has no decoder on the device.** Smart Import offers the type and writes it as the stage type. The device knows the Lookout for Vision types, `yolo_object_detection`, RF-DETR and RF-DETR-Seg, and the model's load fails with `Model name classification is not defined in MODEL_NAME_MAP`, again about once a second (927 times in 35 minutes). While it loops, Triton's one load thread is busy, so another model stays `LOADING`, and removing the component leaves its repository entries (`skipped deleting the repository entries: a load of the model is still in flight after 300s`). A restart and `convert_model_cleanup.py` cleared it. Each attempt did create its ONNX Runtime session on the GPU. The first test model of 16.4 was such a classifier.
+3. **200 GB is not enough disk for this build** on a server whose Docker uses the containerd image store, see 16.1. The same holds for a JetPack 7 build there. README 4.5 now gives the figures.
+4. The Portal's stop of a build leaves `docker-compose` and `docker-buildx bake` running on the server (16.1).
+5. The Portal's model upload URL names the bucket's global endpoint. For the use case's bucket in us-west-2, minutes old at the first try and 6.5 hours old at the last, S3 answered the PUT with a redirect to the regional endpoint (HTTP 307). A client that follows it gets `SignatureDoesNotMatch`, because the signature covers the host name. S3 answers like this for a new bucket until its name has spread through DNS. The S3 URI source of Smart Import works, and so did the static image upload, which goes to an older bucket.
+6. The security preservation test `test_synth_iam_statements_match_fixed_baseline[EdgeCVPortalComputeStack]` fails on `main` wherever the CDK is installed, on one `sqs:SendMessage` grant. The pull request's runner skips it.
+
+### Not tested
+
+- Greengrass active again after the WSL distribution restarts (spike task 1.3, second half), a Windows restart, and the scheduled task of README 7.7.
+- A deployment whose backend does not become healthy (Requirement 3.6, second half) and a backend that cannot start for lack of a host library (12.6).
+- A bare-metal host, and a host with a GPU of another compute capability.
+- A build that compiles ONNX Runtime and runs to the end on a new server, and an ephemeral build.
+- A multi-account setup, a plugin build for `arm64_nvidia`, a compiled ONNX export (`onnx-arm64-cuda`).
+- Raising `[wsl2] memory` for a larger `gpu_memory_utilization`.
