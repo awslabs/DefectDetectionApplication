@@ -479,6 +479,73 @@ describe('PluginDetail add architectures', () => {
     expect(screen.getByRole('button', { name: 'Add and build' })).toBeInTheDocument();
   });
 
+  it('offers arm64_nvidia with its label when the registry holds it and builds just that architecture (arm64-nvidia-support Requirement 10.2)', async () => {
+    const registry = [
+      'x86_64',
+      'arm64_cpu',
+      'arm64_jp5',
+      'arm64_jp6',
+      'arm64_jp7',
+      'arm64_nvidia',
+    ];
+    getBuilds.mockResolvedValue(buildsView({ buildable_architectures: registry }));
+    addArchitectures.mockResolvedValue(
+      buildsView({
+        requested_architectures: ['arm64_jp5', 'arm64_nvidia', 'x86_64'],
+        builds: {
+          x86_64: { buildStatus: 'succeeded', logTail: '', prebuilt: false },
+          arm64_jp5: { buildStatus: 'succeeded', logTail: '', prebuilt: false },
+          arm64_nvidia: { buildStatus: 'building', logTail: '', prebuilt: false },
+        },
+        settled: false,
+        buildable_architectures: registry,
+      })
+    );
+    await renderDetail(scaffoldDetail());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add architectures' }));
+
+    const trigger = screen.getByRole('button', { name: /Select architectures to add/ });
+    fireEvent.mouseDown(trigger);
+    fireEvent.click(trigger);
+    // Registry minus requested: cpu, jp6, jp7 and arm64_nvidia.
+    expect(await screen.findAllByRole('option')).toHaveLength(4);
+    expect(screen.getByRole('option', { name: /arm64 JetPack 7/ })).toBeInTheDocument();
+
+    const nvidia = screen.getByRole('option', { name: /arm64 \(NVIDIA GPU\)/ });
+    fireEvent.mouseDown(nvidia);
+    fireEvent.mouseUp(nvidia);
+    fireEvent.click(nvidia);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add and build' }));
+
+    await waitFor(() => expect(addArchitectures).toHaveBeenCalledWith('p-1', 1, ['arm64_nvidia']));
+    await waitFor(() =>
+      expect(screen.getByText('arm64 (NVIDIA GPU): building')).toBeInTheDocument()
+    );
+    expect(screen.getByText('arm64 JetPack 5: succeeded')).toBeInTheDocument();
+  });
+
+  it('offers neither arm64_jp7 nor arm64_nvidia when the backend sends no registry (the fallback registry)', async () => {
+    // A backend that sends no Build_Target_Registry has a build project
+    // for neither architecture, so the fallback leaves both out.
+    getBuilds.mockResolvedValue(buildsView({ buildable_architectures: undefined }));
+    await renderDetail(scaffoldDetail());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add architectures' }));
+
+    const trigger = screen.getByRole('button', { name: /Select architectures to add/ });
+    fireEvent.mouseDown(trigger);
+    fireEvent.click(trigger);
+    // The other five architectures minus the two requested ones.
+    expect(await screen.findAllByRole('option')).toHaveLength(3);
+    expect(screen.getByRole('option', { name: /x86_64 \(NVIDIA GPU\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /arm64 CPU/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /arm64 JetPack 6/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /arm64 JetPack 7/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /arm64 \(NVIDIA GPU\)/ })).toBeNull();
+  });
+
   it('is disabled on prod versions with the reason (6.4)', async () => {
     await renderDetail(scaffoldDetail({ lifecycle_state: 'prod' }));
 

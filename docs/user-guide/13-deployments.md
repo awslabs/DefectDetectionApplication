@@ -28,7 +28,7 @@ Every device needs the LocalServer variant that matches its **Target Architectur
 
 ![Choosing the target device](images/16-deployments-create-devices-dropdown.png)
 
-Select the device first: the **Components** section filters itself by the device's architecture and tells you how many components it hid as incompatible (**Incompatible with the selected device(s)** expands the list). A device with no recorded architecture is flagged (**Selected device(s) have no recorded architecture**); set it on the device page before you deploy, or the JetPack variants cannot be told apart.
+Select the device first: the **Components** section filters itself by the device's architecture and tells you how many components it hid as incompatible (**Incompatible with the selected device(s)** expands the list). A device with no recorded architecture is flagged (**Selected device(s) have no recorded architecture**); set it on the device page before you deploy, or the JetPack variants cannot be told apart and the arm64 NVIDIA LocalServer (`aws.edgeml.dda.LocalServer.arm64Nvidia`) and its model components stay hidden.
 
 ![Recommended components for a Jetson](images/16-deployments-create-recommended.png)
 
@@ -49,7 +49,7 @@ Review the warnings the form shows:
 
 - **DDA LocalServer Required**: the device does not run LocalServer yet and you added model components. Either add the LocalServer variant to this deployment or deploy it first.
 - **Components will be removed**: when you submit, the Portal lists components installed on the device that are not in this deployment and asks you to **Continue Deployment**. Add anything that should stay.
-- **Selected devices are incompatible with vLLM model component(s)**: vLLM components only deploy to `arm64_jp6` and `arm64_jp7` devices.
+- **Selected devices are incompatible with vLLM model component(s)**: vLLM components only deploy to `arm64_jp6`, `arm64_jp7` and `arm64_nvidia` devices.
 - **CloudWatch Logging**: keep `aws.greengrass.LogManager` in the deployment to see component logs in the Portal; the Portal adds it automatically when LocalServer or a model is included.
 
 Click **Create Deployment**. The deployment's detail page opens. Verify on **Devices → device → Components** that `aws.edgeml.dda.LocalServer.<variant>` reaches **Running**; the first install downloads several gigabytes of container images and can take a while.

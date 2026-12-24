@@ -58,6 +58,9 @@ const RUNS = { numRuns: 100 };
 // excludes 'j' and 'p' entirely (matched case-insensitively), so neither
 // 'jp' nor 'jetpack' can appear — the only token in a composed name is the
 // one the template supplies. A smart generator, not a filtered one.
+// The arm64 NVIDIA target suffix 'arm64-cuda' (arm64-nvidia-support) is
+// spelled with letters of this alphabet, so a fragment that holds it is
+// left out: the fragments stay free of every token the inference reads.
 const TOKEN_FREE_ALPHABET = 'abcdefghikmnoqrstuvwxyz0123456789-';
 const safeFragmentArb = fc
   .array(fc.constantFrom(...TOKEN_FREE_ALPHABET.split('')), {
@@ -65,7 +68,8 @@ const safeFragmentArb = fc
     maxLength: 16,
   })
   .map((chars) => chars.join(''))
-  .filter((s) => !s.startsWith('-') && !s.endsWith('-'));
+  .filter((s) => !s.startsWith('-') && !s.endsWith('-'))
+  .filter((s) => !s.includes('arm64-cuda'));
 
 const jetpackMajorArb = fc.constantFrom('4', '5', '6', '7');
 const vllmNeoMajorArb = fc.constantFrom('5', '6', '7');
@@ -160,6 +164,7 @@ const ALL_DEVICE_ARCHS = [
   'arm64_jp5',
   'arm64_jp6',
   'arm64_jp7',
+  'arm64_nvidia',
   'arm64',
   'aarch64',
   'amd64',
@@ -269,6 +274,58 @@ describe('per-JetPack ONNX arch inference — Property 7 (fix checking, task 4.5
     fc.assert(
       fc.property(existingNameCaseArb, ({ name, expected }) => {
         expect(inferComponentTargetArchs(name)).toEqual(expected);
+      }),
+      RUNS
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// arm64-nvidia-support (Requirements 7.2, 7.3, 8.2): the compiled-ONNX
+// target of the arm64 NVIDIA LocalServer, 'onnx-arm64-cuda'
+// (packaging.ONNX_ARCH_TO_TARGET), beside the per-JetPack ones
+// ---------------------------------------------------------------------------
+
+describe('arm64 NVIDIA ONNX component arch inference (arm64-nvidia-support)', () => {
+  // Validates: Requirements 7.2
+  it('model-x-onnx-arm64-cuda infers exactly [arm64_nvidia]', () => {
+    expect(inferComponentTargetArchs('model-x-onnx-arm64-cuda')).toEqual([
+      'arm64_nvidia',
+    ]);
+  });
+
+  // Validates: Requirements 7.2, 7.3
+  it('inference is exactly [arm64_nvidia]; own arch is compatible and every other arch fails closed', () => {
+    fc.assert(
+      fc.property(safeFragmentArb, (safe) => {
+        const inferred = inferComponentTargetArchs(
+          `model-${safe}-onnx-arm64-cuda`
+        );
+        expect(inferred).toEqual(['arm64_nvidia']);
+        expect(isArchCompatible('arm64_nvidia', inferred)).toBe(true);
+        for (const other of ALL_DEVICE_ARCHS) {
+          if (other !== 'arm64_nvidia') {
+            expect(isArchCompatible(other, inferred)).toBe(false);
+          }
+        }
+        expect(isArchCompatible(null, inferred)).toBe(false);
+      }),
+      RUNS
+    );
+  });
+
+  // Validates: Requirements 7.3
+  it('a per-JetPack ONNX component is never compatible with an arm64_nvidia device, and the reverse', () => {
+    fc.assert(
+      fc.property(safeFragmentArb, onnxMajorArb, (safe, major) => {
+        const jetpack = inferComponentTargetArchs(
+          `model-${safe}-onnx-jetson-xavier-jp${major}`
+        );
+        const nvidia = inferComponentTargetArchs(
+          `model-${safe}-onnx-arm64-cuda`
+        );
+        expect(isArchCompatible('arm64_nvidia', jetpack)).toBe(false);
+        expect(isArchCompatible(`arm64_jp${major}`, nvidia)).toBe(false);
       }),
       RUNS
     );

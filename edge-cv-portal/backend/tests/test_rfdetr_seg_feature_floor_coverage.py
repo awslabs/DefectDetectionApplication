@@ -82,7 +82,9 @@ FEATURE_FLOOR_ENV = 'WORKFLOW_RFDETR_SEG_MIN_LOCAL_SERVER_VERSIONS'
 #: same change that adds its floor to compute-stack.ts. Spec group 20 filled
 #: the literal and recorded this set together (task 20.1); the JP6 hardware
 #: run (group 22) then removed the arm64_jp7 entry under 14.8 (d) iii, and the
-#: x86 GPU LocalServer fix removed the x86_64_nvidia entry.
+#: x86 GPU LocalServer fix removed the x86_64_nvidia entry. The
+#: arm64-nvidia-support spec added the architecture arm64_nvidia, which is
+#: listed here from the start.
 UNVERIFIED_RFDETR_SEG_ARCHES = {
     "arm64_cpu": (
         "spec task 18.6 fallback (Requirement 14.8 d iii): the generic arm64 "
@@ -103,6 +105,11 @@ UNVERIFIED_RFDETR_SEG_ARCHES = {
         "nothing about .amd64Nvidia; spec task 18.5 recorded the "
         "Seg-capable .amd64Nvidia build outside the floor, so no "
         ".amd64Nvidia floor has been decided yet"),
+    "arm64_nvidia": (
+        "arm64-nvidia-support Requirement 9.2: no build of "
+        "aws.edgeml.dda.LocalServer.arm64Nvidia has run a Seg workflow on "
+        "the Reference_Device; task 17 of that spec enters the floor after "
+        "a device run and names the verification record"),
 }
 
 #: Semantic version shape every floor value must carry (plain N.N.N).
@@ -273,7 +280,8 @@ class TestDeployedFeatureFloorCoverage:
         lineage = extract_env_json_map('WORKFLOW_MIN_LOCAL_SERVER_VERSIONS', source)
         assert lineage == {
             "arm64_cpu": "1.1.0", "arm64_jp5": "1.0.0", "arm64_jp6": "1.0.0",
-            "arm64_jp7": "1.0.0", "x86_64": "1.0.0", "x86_64_nvidia": "1.0.0"}
+            "arm64_jp7": "1.0.0", "arm64_nvidia": "1.0.0", "x86_64": "1.0.0",
+            "x86_64_nvidia": "1.0.0"}
 
 
 # --------------------------------------------------------------------------

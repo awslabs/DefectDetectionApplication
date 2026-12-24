@@ -253,8 +253,10 @@ describe('RF-DETR-Seg feature floor (Requirement 14.8)', () => {
   // Filled by spec group 20 (task 20.1) with the first Seg-capable LocalServer
   // build of each architecture, arm64_jp6 then raised to the rebuilt image a
   // JP6 device verified (group 22). arm64_cpu (no Portal build target),
-  // arm64_jp7 (no device verified its build, Requirement 14.8 d iii) and
-  // x86_64_nvidia (its .amd64Nvidia lineage has no Seg floor entered) are
+  // arm64_jp7 (no device verified its build, Requirement 14.8 d iii),
+  // x86_64_nvidia (its .amd64Nvidia lineage has no Seg floor entered) and
+  // arm64_nvidia (no .arm64Nvidia build has run Seg on its reference
+  // device, arm64-nvidia-support Requirement 9.2) are
   // listed as unverified in the backend coverage test, which requires every
   // other packager arch here. This expectation moves with the literal.
   const DEPLOYED_FLOOR: Record<string, string> = {
@@ -296,6 +298,7 @@ describe('RF-DETR-Seg feature floor (Requirement 14.8)', () => {
       arm64_jp5: '1.0.0',
       arm64_jp6: '1.0.0',
       arm64_jp7: '1.0.0',
+      arm64_nvidia: '1.0.0',
       x86_64: '1.0.0',
       x86_64_nvidia: '1.0.0',
     });

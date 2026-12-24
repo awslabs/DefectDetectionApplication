@@ -68,7 +68,7 @@ Click **Convert & Import** (or **Import**). The model appears in the registry as
 | **Model Name**, **Model Version**, **Description** | Name (alphanumerics and hyphens), version in `x.y.z` form, optional description. |
 | **Compilation Targets** / **Compilation Options** | The architectures to compile for. |
 
-**Register LLM (vLLM)** registers a large language or vision-language model that the JetPack 6 or 7 LocalServer serves through its vLLM runtime. Registered LLMs skip labeling, training and compilation and can be published immediately.
+**Register LLM (vLLM)** registers a large language or vision-language model that the JetPack 6, JetPack 7 or arm64 NVIDIA LocalServer serves through its vLLM runtime. Registered LLMs skip labeling, training and compilation and can be published immediately.
 
 ![Register LLM](images/07-models-register-llm.png)
 
@@ -78,7 +78,7 @@ Click **Convert & Import** (or **Import**). The model appears in the registry as
 | **Model Source** | Exactly one of **Hugging Face model ID** (`{organization}/{model_name}`, for example `facebook/opt-125m` for a smoke test or `Qwen/Qwen2.5-VL-7B-Instruct-AWQ`) or **S3 model artifact** (an `s3://` URI ending in `.tar.gz`, readable from the use case account). |
 | **Engine settings** | The vLLM engine parameters the model is loaded with on the device: **dtype** (`auto`), **gpu memory utilization**, **max model len**, **tensor parallel size**, **enforce eager** and **limit mm per prompt** (a JSON object such as `{"image": 1}` for vision models). Leave the defaults unless the model's card says otherwise; a fit check against the target device's memory runs when the component is packaged. |
 
-vLLM components can only be deployed to `arm64_jp6` and `arm64_jp7` devices; the deployment page refuses them for JetPack 5 and CPU-only targets.
+vLLM components can only be deployed to `arm64_jp6`, `arm64_jp7` and `arm64_nvidia` devices; the deployment page refuses them for JetPack 5 and CPU-only targets.
 
 ## 7.4 The model page
 

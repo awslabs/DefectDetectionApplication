@@ -8,6 +8,12 @@
  * supported set, the all-devices conjunction, twin-equivalence with the
  * gate over client-classifiable gated components, and the non-gated
  * exemption. Every property runs a minimum of 100 examples.
+ *
+ * They also hold the frontend half of arm64-nvidia-support Property 4
+ * (Requirements 7.2, 7.3, 7.4): a LocalServer or model component is
+ * matched to a device by the architecture its name stands for, by exact
+ * name, and a component for arm64_nvidia is incompatible with a device
+ * that has no recorded architecture.
  */
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
@@ -17,6 +23,7 @@ import {
   inferComponentTargetArchs,
   isArchCompatible,
   isCompatibleWithAllDevices,
+  isInferredArchCompatibleWithAllDevices,
 } from './archCompatibility';
 import {
   VLLM_TARGET_SUFFIX_TO_ARCH,
@@ -36,6 +43,7 @@ const FIXED_ARCHS = [
   'arm64_jp5',
   'arm64_jp6',
   'arm64_jp7',
+  'arm64_nvidia',
 ];
 const archArb = fc.constantFrom(...FIXED_ARCHS, 'arm64', 'aarch64', 'amd64', '');
 const supportedArb = fc.uniqueArray(archArb, { maxLength: 5 });
@@ -212,6 +220,52 @@ describe('archCompatibility twin', () => {
       expect(inferComponentTargetArchs('model-vllm-opt125m-smoke')).toEqual([]);
     });
 
+    // arm64-nvidia-support Requirements 7.2, 7.3: the arm64 NVIDIA GPU
+    // build for hosts without Jetson Linux.
+    it('infers arm64_nvidia for the arm64 NVIDIA build names', () => {
+      expect(inferComponentTargetArchs('aws.edgeml.dda.LocalServer.arm64Nvidia'))
+        .toEqual(['arm64_nvidia']);
+      // Models published for the 'arm64-cuda' and 'onnx-arm64-cuda' targets.
+      expect(inferComponentTargetArchs('model-cookies-binary-arm64-cuda'))
+        .toEqual(['arm64_nvidia']);
+      expect(inferComponentTargetArchs('model-cookies-binary-onnx-arm64-cuda'))
+        .toEqual(['arm64_nvidia']);
+      // Matched case-insensitively, like every other name.
+      expect(inferComponentTargetArchs('AWS.EDGEML.DDA.LOCALSERVER.ARM64NVIDIA'))
+        .toEqual(['arm64_nvidia']);
+      expect(inferComponentTargetArchs('model-x-ARM64-CUDA'))
+        .toEqual(['arm64_nvidia']);
+    });
+
+    it('never reads the arm64 NVIDIA LocalServer as the CPU build, or the reverse', () => {
+      // "…LocalServer.arm64Nvidia" starts with the bare CPU name.
+      expect(inferComponentTargetArchs('aws.edgeml.dda.LocalServer.arm64Nvidia'))
+        .not.toContain('arm64_cpu');
+      expect(inferComponentTargetArchs('aws.edgeml.dda.LocalServer.arm64'))
+        .toEqual(['arm64_cpu']);
+      expect(inferComponentTargetArchs('aws.edgeml.dda.LocalServer.aarch64'))
+        .toEqual(['arm64_cpu']);
+      expect(inferComponentTargetArchs('model-x-arm64-cpu')).toEqual(['arm64_cpu']);
+    });
+
+    it('reads the arm64 NVIDIA tokens only where the naming puts them', () => {
+      // The x86 GPU build and its models carry no token this module reads,
+      // as before: they are left to the coarse arm64/amd64 filter.
+      expect(inferComponentTargetArchs('aws.edgeml.dda.LocalServer.amd64Nvidia'))
+        .toEqual([]);
+      expect(inferComponentTargetArchs('model-cookies-binary-x86-64-cuda'))
+        .toEqual([]);
+      // The target suffix is the END of a published component's name: a
+      // model whose own name holds the words is judged by its real suffix.
+      expect(inferComponentTargetArchs('model-arm64-cuda-x86-64-cpu')).toEqual([]);
+      expect(inferComponentTargetArchs('model-arm64-cuda-jetson-xavier-jp6'))
+        .toEqual(['arm64_jp6']);
+      // The LocalServer name is matched whole, like the CPU names.
+      expect(inferComponentTargetArchs('aws.edgeml.dda.LocalServer.arm64NvidiaTest'))
+        .toEqual([]);
+      expect(inferComponentTargetArchs('com.example.arm64Nvidia')).toEqual([]);
+    });
+
     it('a jp5 build is incompatible with a jp6 device by exact name', () => {
       const inferred = inferComponentTargetArchs('model-x-jp5');
       expect(isArchCompatible('arm64_jp6', inferred)).toBe(false);
@@ -252,6 +306,156 @@ describe('archCompatibility twin', () => {
         ),
         RUNS
       );
+    });
+  });
+
+  // arm64-nvidia-support Property 4, the frontend half (Requirements 7.2,
+  // 7.3, 7.4). No backend gate checks the architecture of a LocalServer or
+  // of an ordinary model component: the deployment screen matches them to
+  // a device by the architecture their name stands for, with
+  // isInferredArchCompatibleWithAllDevices. For a recorded device that is
+  // exact-name matching. A device with no recorded architecture is not
+  // judged, as before, except by a component for arm64_nvidia, which is
+  // incompatible with it.
+  describe('name-inferred components (arm64-nvidia-support Property 4)', () => {
+    const ARM64_NVIDIA = 'arm64_nvidia';
+
+    // Every LocalServer variant the Portal builds or shares, with the
+    // Target_Architecture its name stands for. null: the name carries no
+    // token this module reads (the x86 builds), so the component is not
+    // judged by name, as before.
+    const LOCAL_SERVER_VARIANTS: ReadonlyArray<readonly [string, string | null]> = [
+      ['aws.edgeml.dda.LocalServer.arm64', 'arm64_cpu'],
+      ['aws.edgeml.dda.LocalServer.aarch64', 'arm64_cpu'],
+      ['aws.edgeml.dda.LocalServer.arm64JP5', 'arm64_jp5'],
+      ['aws.edgeml.dda.LocalServer.arm64JP6', 'arm64_jp6'],
+      ['aws.edgeml.dda.LocalServer.arm64JP7', 'arm64_jp7'],
+      ['aws.edgeml.dda.LocalServer.arm64Nvidia', ARM64_NVIDIA],
+      ['aws.edgeml.dda.LocalServer.amd64', null],
+      ['aws.edgeml.dda.LocalServer.amd64Nvidia', null],
+    ];
+    const variantArb = fc.constantFrom(...LOCAL_SERVER_VARIANTS);
+
+    /**
+     * The rule the deployment screen applied to name-inferred components
+     * before arm64_nvidia existed, written out independently of the
+     * module: only devices with a recorded architecture are judged.
+     */
+    function previousRule(inferred: string[], deviceArchs: (string | null)[]): boolean {
+      const recorded = deviceArchs.filter((a): a is string => a !== null);
+      return recorded.every((a) => inferred.includes(a));
+    }
+
+    it('each LocalServer name stands for exactly its own architecture', () => {
+      for (const [name, arch] of LOCAL_SERVER_VARIANTS) {
+        expect(inferComponentTargetArchs(name)).toEqual(arch === null ? [] : [arch]);
+      }
+    });
+
+    // Validates: Requirements 7.2, 7.3, 7.4
+    it('Property 4: a LocalServer variant is compatible with a recorded device only when the device records that variant', () => {
+      fc.assert(
+        fc.property(variantArb, deviceArchArb, ([name, arch], deviceArch) => {
+          const inferred = inferComponentTargetArchs(name);
+          const compatible = isInferredArchCompatibleWithAllDevices(inferred, [deviceArch]);
+          if (arch === null) {
+            // No token in the name: not judged by name.
+            expect(compatible).toBe(true);
+          } else if (deviceArch === null) {
+            // No recorded architecture: not judged, except by the arm64
+            // NVIDIA LocalServer, which is incompatible (Req 7.4).
+            expect(compatible).toBe(arch !== ARM64_NVIDIA);
+          } else {
+            // Exact name, no fallback between architectures.
+            expect(compatible).toBe(deviceArch === arch);
+          }
+        }),
+        RUNS
+      );
+    });
+
+    // Validates: Requirements 7.2, 7.4
+    it('the arm64 NVIDIA LocalServer is compatible with arm64_nvidia devices and nothing else', () => {
+      const inferred = inferComponentTargetArchs('aws.edgeml.dda.LocalServer.arm64Nvidia');
+      expect(isInferredArchCompatibleWithAllDevices(inferred, [ARM64_NVIDIA])).toBe(true);
+      for (const other of [...FIXED_ARCHS, 'arm64', 'aarch64', 'amd64', '']) {
+        if (other !== ARM64_NVIDIA) {
+          expect(isInferredArchCompatibleWithAllDevices(inferred, [other])).toBe(false);
+          // One device of another architecture among arm64_nvidia devices
+          // is enough to hide it.
+          expect(
+            isInferredArchCompatibleWithAllDevices(inferred, [ARM64_NVIDIA, other])
+          ).toBe(false);
+        }
+      }
+      // No recorded architecture: incompatible (Req 7.4), alone and beside
+      // an arm64_nvidia device.
+      expect(isInferredArchCompatibleWithAllDevices(inferred, [null])).toBe(false);
+      expect(isInferredArchCompatibleWithAllDevices(inferred, [ARM64_NVIDIA, null])).toBe(false);
+    });
+
+    // Validates: Requirements 7.3
+    it('every other LocalServer variant with an architecture in its name is incompatible with an arm64_nvidia device', () => {
+      for (const [name, arch] of LOCAL_SERVER_VARIANTS) {
+        if (arch === null || arch === ARM64_NVIDIA) continue;
+        const inferred = inferComponentTargetArchs(name);
+        expect(isInferredArchCompatibleWithAllDevices(inferred, [ARM64_NVIDIA])).toBe(false);
+        // Unchanged: its own device, and a device with none recorded.
+        expect(isInferredArchCompatibleWithAllDevices(inferred, [arch])).toBe(true);
+        expect(isInferredArchCompatibleWithAllDevices(inferred, [null])).toBe(true);
+      }
+    });
+
+    // Validates: Requirements 7.2, 7.4
+    it('a model published for arm64-cuda or onnx-arm64-cuda is matched like the arm64 NVIDIA LocalServer', () => {
+      // A sanitized model name with the target suffix appended last, as
+      // greengrass_publish.py composes it. The alphabet has no 'j' and no
+      // 'p', so the name holds no JetPack token of its own.
+      const safeNameArb = fc.stringMatching(/^[a-ik-oq-z0-9]{1,12}$/);
+      const targetSuffixArb = fc.constantFrom('arm64-cuda', 'onnx-arm64-cuda');
+      fc.assert(
+        fc.property(safeNameArb, targetSuffixArb, deviceArchArb, (safe, suffix, deviceArch) => {
+          const inferred = inferComponentTargetArchs(`model-${safe}-${suffix}`);
+          expect(inferred).toEqual([ARM64_NVIDIA]);
+          expect(isInferredArchCompatibleWithAllDevices(inferred, [deviceArch])).toBe(
+            deviceArch === ARM64_NVIDIA
+          );
+        }),
+        RUNS
+      );
+    });
+
+    // Validates: Requirements 7.3, 7.4
+    it('for every other inferred architecture the verdict is the one of before; a set with arm64_nvidia also fails closed on a device with none recorded', () => {
+      const inferableArb = fc.constantFrom(...FIXED_ARCHS, 'arm64_jp4');
+      fc.assert(
+        fc.property(
+          fc.uniqueArray(inferableArb, { maxLength: 4 }),
+          fc.array(deviceArchArb, { maxLength: 6 }),
+          (inferred, deviceArchs) => {
+            const verdict = isInferredArchCompatibleWithAllDevices(inferred, deviceArchs);
+            if (inferred.length === 0) {
+              // Nothing inferred: not judged by name, whatever the devices.
+              expect(verdict).toBe(true);
+            } else if (!inferred.includes(ARM64_NVIDIA)) {
+              expect(verdict).toBe(previousRule(inferred, deviceArchs));
+            } else {
+              expect(verdict).toBe(
+                deviceArchs.every((a) => a !== null && inferred.includes(a))
+              );
+            }
+          }
+        ),
+        { numRuns: 300 }
+      );
+    });
+
+    it('an empty device list is compatible (no constraint)', () => {
+      for (const [name] of LOCAL_SERVER_VARIANTS) {
+        expect(
+          isInferredArchCompatibleWithAllDevices(inferComponentTargetArchs(name), [])
+        ).toBe(true);
+      }
     });
   });
 
@@ -346,6 +550,43 @@ describe('archCompatibility twin', () => {
         ),
         RUNS
       );
+    });
+
+    it('the arm64-cuda component is offered to an arm64_nvidia device only, by its components entry or by its suffix', () => {
+      const base = 'model-vllm-qwen3-vl-8b-instruct';
+      const cuda = `${base}-arm64-cuda`;
+      const jp7 = `${base}-jetson-xavier-jp7`;
+      expect(VLLM_TARGET_SUFFIX_TO_ARCH['arm64-cuda']).toBe('arm64_nvidia');
+      const recordWide = { supported_architectures: ['arm64_jp7', 'arm64_nvidia'] };
+      const withComponents = {
+        ...recordWide,
+        components: [
+          { component_name: jp7, supported_architectures: ['arm64_jp7'] },
+          { component_name: cuda, supported_architectures: ['arm64_nvidia'] },
+        ],
+      };
+      // Rule 1 (the publish write-back) and rule 2 (the suffix) agree.
+      for (const published of [withComponents, recordWide]) {
+        const vllmArchs: Record<string, string[]> = {
+          [cuda]: vllmArchsForComponent(cuda, published),
+          [jp7]: vllmArchsForComponent(jp7, published),
+        };
+        const cudaArchs = componentSupportedArchs({ component_name: cuda }, vllmArchs);
+        const jp7Archs = componentSupportedArchs({ component_name: jp7 }, vllmArchs);
+        expect(cudaArchs).toEqual(['arm64_nvidia']);
+        expect(jp7Archs).toEqual(['arm64_jp7']);
+        expect(isArchCompatible('arm64_nvidia', cudaArchs)).toBe(true);
+        expect(isArchCompatible('arm64_nvidia', jp7Archs)).toBe(false);
+        expect(isArchCompatible('arm64_jp7', jp7Archs)).toBe(true);
+        expect(isArchCompatible('arm64_jp7', cudaArchs)).toBe(false);
+        // A gated component fails closed on a device with none recorded.
+        expect(isArchCompatible(null, cudaArchs)).toBe(false);
+      }
+      // A record that was not packaged for arm64-cuda: the suffixed name
+      // resolves to the empty set and no device takes it.
+      expect(
+        vllmArchsForComponent(cuda, { supported_architectures: ['arm64_jp7'] })
+      ).toEqual([]);
     });
 
     it('JP7 component is offered and JP6 rejected for an arm64_jp7 device', () => {

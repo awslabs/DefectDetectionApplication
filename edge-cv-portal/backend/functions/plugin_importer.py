@@ -1558,6 +1558,7 @@ def submit_builds(architectures: List[str]) -> Dict[str, Dict]:
 #:   - arm64_jp5:     L4T r35 (JetPack 5, Ubuntu 20.04)   -> GStreamer 1.16
 #:   - arm64_jp6:     L4T r36 (JetPack 6, Ubuntu 22.04)   -> GStreamer 1.20
 #:   - arm64_jp7:     Ubuntu 24.04 + CUDA 13 (Thor)       -> GStreamer 1.24
+#:   - arm64_nvidia:  Ubuntu 24.04 + CUDA 13 (no Jetson)  -> GStreamer 1.24
 PLATFORM_GSTREAMER_VERSIONS = platform_gstreamer_versions()
 
 #: Platforms whose build image toolchain (Ubuntu 22.04 or newer: modern
@@ -1568,8 +1569,8 @@ PLATFORM_GSTREAMER_VERSIONS = platform_gstreamer_versions()
 #: arm64_jp6 (which ship 1.20) via the fallback, while the Ubuntu
 #: 20.04 platform (arm64_jp5) fails with an obscure meson subproject
 #: error — its toolchain is too old to build a current GStreamer from
-#: source. arm64_cpu (the same Ubuntu 22.04 packages as x86_64) and
-#: arm64_jp7 (Ubuntu 24.04) have the fallback too. Shared with
+#: source. arm64_cpu (the same Ubuntu 22.04 packages as x86_64), and
+#: arm64_jp7 and arm64_nvidia (Ubuntu 24.04) have the fallback too. Shared with
 #: workflow_core.catalog.platforms.
 PLATFORMS_WITH_SUBPROJECT_FALLBACK = SHARED_PLATFORMS_WITH_SUBPROJECT_FALLBACK
 

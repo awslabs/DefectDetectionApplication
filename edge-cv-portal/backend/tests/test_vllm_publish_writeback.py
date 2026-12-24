@@ -271,7 +271,8 @@ def test_publish_success_writes_metadata_and_marks_published(
     published = stored["published_component"]
     assert published["component_name"] == "model-vllm-my-llm"
     assert published["component_version"] == "1.0.0"
-    assert published["supported_architectures"] == ["arm64_jp6", "arm64_jp7"]
+    assert published["supported_architectures"] == [
+        "arm64_jp6", "arm64_jp7", "arm64_nvidia"]
     assert published["runtime"] == "vllm"
     assert published["component_arns"]["jetson-xavier-jp6"].endswith(
         "components:model-vllm-my-llm-jetson-xavier-jp6:versions:1.0.0")

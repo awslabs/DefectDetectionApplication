@@ -359,9 +359,13 @@ export default function PluginDetail() {
   const staleArchs = builds?.stale_architectures ?? plugin.stale_architectures ?? [];
   const requestedArchs = builds?.requested_architectures ?? Object.keys(buildEntries);
   // The Build_Target_Registry (6.7): only architectures with a build
-  // project are offered anywhere on this page.
+  // project are offered anywhere on this page. The fallback is used only
+  // when the backend sends no registry; such a backend has no build
+  // project for arm64_jp7 or arm64_nvidia, so the fallback leaves both out.
   const registry: string[] = builds?.buildable_architectures
-    ?? [...DEVICE_ARCHITECTURES].filter((arch) => arch !== 'arm64_jp7');
+    ?? [...DEVICE_ARCHITECTURES].filter(
+      (arch) => arch !== 'arm64_jp7' && arch !== 'arm64_nvidia'
+    );
   const componentSummary = builds?.component ?? null;
 
   // Re-submit failed architectures to the Plugin_Build_Service (the

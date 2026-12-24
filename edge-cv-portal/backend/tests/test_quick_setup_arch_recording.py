@@ -14,6 +14,11 @@ Coverage (design "Testing Strategy" A):
   (d) Devices-table failure -> still 200;
   (e) unauthenticated / mismatched report -> no write.
 
+arm64-nvidia-support (task 8.4, Requirements 7.5, 13.3) added
+``arm64_nvidia`` to the fixed set: a completed report of that value is
+recorded like (a), a value that only resembles it is not, like (b), and the
+set spelled in this file is compared with the module's.
+
 Plus a hypothesis property (min 100 examples):
   **Feature: device-arch-compatibility, Property 7: Fixed-set write gate**
   the Devices-table write happens iff the reported value is in the fixed set,
@@ -50,7 +55,14 @@ INVALID_TOKEN_ERROR_CODE = "invalid_token"
 
 # The fixed set the write gate accepts — identical to devices.py / quick_setup.py.
 TARGET_ARCHITECTURES = ("x86_64", "x86_64_nvidia",
-                        "arm64_cpu", "arm64_jp5", "arm64_jp6", "arm64_jp7")
+                        "arm64_cpu", "arm64_jp5", "arm64_jp6", "arm64_jp7",
+                        "arm64_nvidia")
+
+# Values that resemble ``arm64_nvidia`` and are not in the fixed set: the
+# component suffix, the Build_Target, the Publish_Target, other spellings.
+NEAR_ARM64_NVIDIA = ("arm64Nvidia", "ARM64_NVIDIA", "arm64-cuda",
+                     "arm64-nvidia", "arm64_nvidia ", " arm64_nvidia",
+                     "aarch64_nvidia", "arm64_gpu")
 
 REPORTABLE_FROM = ("in_progress", "failed")
 
@@ -259,6 +271,69 @@ def test_completed_invalid_arch_no_write_still_completed(qs_stack):
 
 
 # ---------------------------------------------------------------------------
+# arm64_nvidia (arm64-nvidia-support task 8.4)
+# ---------------------------------------------------------------------------
+
+def test_fixed_set_is_the_set_quick_setup_accepts(qs_stack):
+    """The set spelled in this file is the module's, value for value, so the
+    write-gate oracle below cannot fall behind it.
+
+    **Validates: arm64-nvidia-support Requirements 7.1, 13.3**"""
+    assert tuple(qs_stack["qs"].TARGET_ARCHITECTURES) == TARGET_ARCHITECTURES
+
+
+def test_completed_arm64_nvidia_writes_device_and_audit(qs_stack):
+    """A completed report of ``arm64_nvidia``, the value quick setup detects
+    on an arm64 host with an NVIDIA GPU and no Jetson Linux, is recorded on
+    the device with its audit event.
+
+    **Validates: arm64-nvidia-support Requirements 7.5, 13.3**"""
+    qs = qs_stack["qs"]
+    seeded = _seed_registration(qs_stack["registrations"])
+    device_name = seeded["device_name"]
+
+    resp = _report(qs, seeded["registration_id"], "s3cr3t",
+                   arch="arm64_nvidia")
+    assert resp["statusCode"] == 200, resp
+    assert json.loads(resp["body"])["status"] == "completed"
+
+    item = _device_item(qs_stack["devices"], device_name)
+    assert item is not None
+    assert item["target_architecture"] == "arm64_nvidia"
+    assert item["usecase_id"] == seeded["usecase_id"]
+    assert item["updated_by"] == "quick-setup"
+
+    events = [
+        it for it in qs_stack["audit"].scan().get("Items", [])
+        if it.get("action") == "record_target_architecture"
+        and it.get("resource_id") == device_name
+    ]
+    assert len(events) == 1
+    assert events[0]["details"]["target_architecture"] == "arm64_nvidia"
+    assert events[0]["details"]["outcome"] == "success"
+
+
+@pytest.mark.parametrize("arch", NEAR_ARM64_NVIDIA)
+def test_completed_value_near_arm64_nvidia_no_write_still_completed(
+        qs_stack, arch):
+    """A value outside the fixed set is not recorded, however close to
+    ``arm64_nvidia`` it is spelled; the registration still completes.
+
+    **Validates: arm64-nvidia-support Requirements 7.5, 13.3**"""
+    qs = qs_stack["qs"]
+    seeded = _seed_registration(qs_stack["registrations"])
+
+    resp = _report(qs, seeded["registration_id"], "s3cr3t", arch=arch)
+    assert resp["statusCode"] == 200, resp
+    assert json.loads(resp["body"])["status"] == "completed"
+
+    reg = qs_stack["registrations"].get_item(
+        Key={"registration_id": seeded["registration_id"]})["Item"]
+    assert reg["status"] == "completed"
+    assert _device_item(qs_stack["devices"], seeded["device_name"]) is None
+
+
+# ---------------------------------------------------------------------------
 # (c) completed + no arch -> no write, still completed
 # ---------------------------------------------------------------------------
 
@@ -326,6 +401,7 @@ def test_unauthenticated_report_no_write(qs_stack):
 arch_values = st.one_of(
     st.sampled_from(TARGET_ARCHITECTURES),
     st.sampled_from(["arm64_jp8", "x86", "X86_64", "arm64", "aarch64", ""]),
+    st.sampled_from(NEAR_ARM64_NVIDIA),
     st.text(max_size=24),
     st.none(),
 )

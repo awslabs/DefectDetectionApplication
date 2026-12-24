@@ -101,8 +101,10 @@ LOCAL_SERVER_FOR_ARCH = {
     "arm64_jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "arm64_jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    # arm64-nvidia-support: arm64 hosts with an NVIDIA GPU, no Jetson Linux.
+    "arm64_nvidia": "aws.edgeml.dda.LocalServer.arm64Nvidia",
 }
-#: Every Jetson vLLM target is aarch64 (2.17, 2.18).
+#: Every vLLM target is aarch64 (2.17, 2.18).
 PLATFORM_FOR_ARCH = {arch: "aarch64" for arch in LOCAL_SERVER_FOR_ARCH}
 
 GREENGRASS_COMPONENT_NAME_MAX = 128
@@ -355,7 +357,7 @@ def packaged_entry(target, arch):
 
 
 def seed_vllm_record(pub_env, seeded, model_name="Qwen3-VL-8B-Instruct",
-                     archs=("arm64_jp6", "arm64_jp7")):
+                     archs=("arm64_jp6", "arm64_jp7", "arm64_nvidia")):
     """A packaged vLLM_Model_Record as packaging.py leaves it, with one
     packaged_components entry per requested architecture."""
     arch_to_target = pub_env.packaging.VLLM_ARCH_TO_TARGET

@@ -38,6 +38,17 @@ compose_lifecycle.sh.
 
 **Validates: Requirements 2.1, 2.2, 2.3, 2.4**
 
+The arm64Nvidia recipe (arm64-nvidia-support, Property 6: Recipe lifecycle
+parity). `recipe-arm64-nvidia.yaml` is for arm64 hosts with an NVIDIA GPU and
+no Jetson Linux. Its Install, Startup and Shutdown blocks are those of
+`recipe-amd64-nvidia.yaml` with the component name and the architecture suffix
+replaced, so what the tests above show of this lifecycle holds for it. Its
+header and configuration are those of `recipe-arm64-jp7.yaml`, whose image it
+carries. The tests of the last section compare the three recipes. They are in
+this file because the build gate workflow runs it by name.
+
+**Validates (arm64-nvidia-support): Requirements 3.1, 3.2, 3.3, 3.4, 3.5**
+
 Run (finite, non-watch):
     python3 -m pytest test/backend-test/deploy_reliability/test_amd64_nvidia_lifecycle_parity.py \
         -p no:cacheprovider --noconftest -q
@@ -426,3 +437,134 @@ def test_startup_fails_over_a_stale_container(tmp_path):
             calls))
     assert result.returncode != 0, (
         "Startup exited 0 over a container that started before it")
+
+
+# ---------------------------------------------------------------------------
+# The arm64Nvidia recipe (arm64-nvidia-support, Property 6)
+# ---------------------------------------------------------------------------
+
+ARM64_NVIDIA_RECIPE_NAME = "recipe-arm64-nvidia.yaml"
+ARM64_NVIDIA_COMPONENT = "aws.edgeml.dda.LocalServer.arm64Nvidia"
+JP7_RECIPE_NAME = "recipe-arm64-jp7.yaml"
+JP7_COMPONENT = "aws.edgeml.dda.LocalServer.arm64JP7"
+LIFECYCLE_BLOCKS = ("Install", "Startup", "Shutdown")
+
+
+def _recipe(name):
+    with open(os.path.join(REPO_ROOT, name), encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def _only_manifest(name):
+    manifests = _recipe(name).get("Manifests") or []
+    assert len(manifests) == 1, (
+        "{}: expected one manifest, found {}".format(name, len(manifests)))
+    return manifests[0]
+
+
+def _replaced(value, replacements):
+    """`value` with each (old, new) pair applied to every string in it,
+    mapping keys included (an access-control policy id is a key)."""
+    if isinstance(value, str):
+        for old, new in replacements:
+            value = value.replace(old, new)
+        return value
+    if isinstance(value, dict):
+        return {_replaced(key, replacements): _replaced(item, replacements)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_replaced(item, replacements) for item in value]
+    return value
+
+
+def _arm64_nvidia_scripts():
+    lifecycle = _only_manifest(ARM64_NVIDIA_RECIPE_NAME)["Lifecycle"]
+    return {block: lifecycle[block].get("Script") or ""
+            for block in LIFECYCLE_BLOCKS}
+
+
+def test_arm64_nvidia_lifecycle_is_the_amd64_nvidia_lifecycle():
+    """Property 6: the Install, Startup and Shutdown blocks (privilege,
+    timeouts, SetEnv and scripts) equal those of recipe-amd64-nvidia.yaml
+    after the component name and the architecture suffix are replaced, and
+    the lifecycle has no other block.
+
+    **Validates: Requirements 3.2, 3.3, 3.4** (arm64-nvidia-support)"""
+    amd64 = _only_manifest(RECIPE_NAME)["Lifecycle"]
+    arm64 = _only_manifest(ARM64_NVIDIA_RECIPE_NAME)["Lifecycle"]
+    assert sorted(arm64) == sorted(LIFECYCLE_BLOCKS) == sorted(amd64)
+    replacements = ((COMPONENT, ARM64_NVIDIA_COMPONENT), ("-x86_64", "-aarch64"))
+    for block in LIFECYCLE_BLOCKS:
+        assert arm64[block] == _replaced(amd64[block], replacements), (
+            "{}: the {} block is not the one of {} with the component name "
+            "and the architecture suffix replaced".format(
+                ARM64_NVIDIA_RECIPE_NAME, block, RECIPE_NAME))
+        assert COMPONENT not in str(arm64[block])
+        assert "x86_64" not in str(arm64[block])
+
+
+def test_arm64_nvidia_identity_platform_and_artifact():
+    """**Validates: Requirements 3.1** (arm64-nvidia-support)"""
+    recipe = _recipe(ARM64_NVIDIA_RECIPE_NAME)
+    assert recipe["ComponentName"] == ARM64_NVIDIA_COMPONENT
+    manifest = _only_manifest(ARM64_NVIDIA_RECIPE_NAME)
+    assert manifest["Platform"] == {"os": "linux", "architecture": "aarch64"}
+    assert manifest["Artifacts"] == [{
+        "URI": "s3://BUCKET_NAME/COMPONENT_NAME/COMPONENT_VERSION/"
+               + ARM64_NVIDIA_COMPONENT + "-aarch64.zip",
+        "Unarchive": "ZIP",
+    }]
+
+
+def test_arm64_nvidia_runs_no_jetson_step_and_names_its_profile():
+    """The device has no Jetson Linux: no CSI camera service is installed or
+    stopped. get_nvidia_libs_versions.sh writes DOCKER_PROFILE=tegra on an
+    aarch64 host that has a CUDA toolkit and generic on one that has none, so
+    no compose call may take the profile from that variable.
+
+    **Validates: Requirements 3.3, 3.4** (arm64-nvidia-support)"""
+    scripts = _arm64_nvidia_scripts()
+    for block, script in scripts.items():
+        assert "install_nvidia_csi_service.sh" not in script, block
+        assert "nvidia-csi-capture" not in script, block
+        assert "DOCKER_PROFILE" not in script, block
+    text = scripts["Startup"] + scripts["Shutdown"]
+    assert re.findall(r"--profile\s+(\S+)", text) == ["generic_nvidia"] * 4
+    component_dir = "{}/{}-aarch64/custom-build/{}".format(
+        ARTIFACTS_PLACEHOLDER, ARM64_NVIDIA_COMPONENT, ARM64_NVIDIA_COMPONENT)
+    assert re.findall(r"\s-f\s+(\S+)", text) == (
+        [component_dir + "/docker-compose.yaml"] * 4)
+
+
+def test_arm64_nvidia_configuration_is_the_jp7_configuration():
+    """The header and ComponentConfiguration are those of
+    recipe-arm64-jp7.yaml, whose image the component carries, with the
+    component name and the default station name replaced. So the
+    DefaultConfiguration keys are the JP7 recipe's (no TextGenerationGpus:
+    that key configures the llama.cpp GPU engine, which this image lacks),
+    and every access-control policy id carries this component's name.
+
+    **Validates: Requirements 3.5** (arm64-nvidia-support)"""
+    jp7 = _recipe(JP7_RECIPE_NAME)
+    arm64 = _recipe(ARM64_NVIDIA_RECIPE_NAME)
+    replacements = ((JP7_COMPONENT, ARM64_NVIDIA_COMPONENT),
+                    ("DDA_Station_ARM64_JP7", "DDA_Station_ARM64_NVIDIA"))
+    assert arm64["ComponentConfiguration"] == _replaced(
+        jp7["ComponentConfiguration"], replacements)
+    for key in ("RecipeFormatVersion", "ComponentVersion", "ComponentPublisher",
+                "ComponentDependencies"):
+        assert arm64[key] == jp7[key], key
+    default = arm64["ComponentConfiguration"]["DefaultConfiguration"]
+    assert list(default) == list(
+        jp7["ComponentConfiguration"]["DefaultConfiguration"])
+    assert default["StationName"] == "DDA_Station_ARM64_NVIDIA"
+    assert default["ComponentName"] == ARM64_NVIDIA_COMPONENT
+    assert "TextGenerationGpus" not in default
+    policy_ids = [policy_id
+                  for policies in default["accessControl"].values()
+                  for policy_id in policies]
+    assert len(policy_ids) == 6, policy_ids
+    for policy_id in policy_ids:
+        assert policy_id.startswith(ARM64_NVIDIA_COMPONENT + ":"), policy_id
+    assert JP7_COMPONENT not in str(arm64)
+    assert "JP7" not in arm64["ComponentDescription"]

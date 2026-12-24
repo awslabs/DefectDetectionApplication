@@ -36,6 +36,7 @@ import {
   splitVllmComponentName,
   vllmArchsForComponent,
   VLLM_GATE_REASON_ARCH,
+  VLLM_TARGET_SUFFIX_TO_ARCH,
   type VllmPerJetPackComponent,
   type VllmPublishedComponentArchSource,
 } from './vllmArchGate';
@@ -46,12 +47,14 @@ import {
  * Independent copy of the closed suffix vocabulary — the reverse of the
  * backend's `packaging.VLLM_ARCH_TO_TARGET` with `_` → `-` (design step
  * 9). Deliberately NOT imported from vllmArchGate.ts so a drifted module
- * map is caught.
+ * map is caught. `arm64-cuda` is the target of the arm64 NVIDIA
+ * LocalServer (arm64-nvidia-support Requirement 9.4).
  */
 const ORACLE_SUFFIX_TO_ARCH: ReadonlyArray<readonly [string, string]> = [
   ['jetson-xavier-jp5', 'arm64_jp5'],
   ['jetson-xavier-jp6', 'arm64_jp6'],
   ['jetson-xavier-jp7', 'arm64_jp7'],
+  ['arm64-cuda', 'arm64_nvidia'],
 ];
 
 const ORACLE_ARCH_TO_SUFFIX: Record<string, string> = Object.fromEntries(
@@ -101,8 +104,16 @@ function oracleArchsForComponent(
 
 // ------------------------------------------------------------- generators
 
-/** Suffix-mapped Jetson architectures the publish can produce. */
-const SUFFIXED_ARCHES = ['arm64_jp5', 'arm64_jp6', 'arm64_jp7'] as const;
+/**
+ * Suffix-mapped architectures the publish can produce: the Jetson ones
+ * and arm64_nvidia.
+ */
+const SUFFIXED_ARCHES = [
+  'arm64_jp5',
+  'arm64_jp6',
+  'arm64_jp7',
+  'arm64_nvidia',
+] as const;
 
 /** Architectures a device or record can carry, mapped and unmapped alike. */
 const ALL_ARCHES = [...SUFFIXED_ARCHES, 'arm64_cpu', 'x86_64'] as const;
@@ -199,7 +210,7 @@ const writeBackArb: fc.Arbitrary<WriteBack> = fc
     baseNameArb,
     fc.uniqueArray(fc.constantFrom(...SUFFIXED_ARCHES), {
       minLength: 1,
-      maxLength: 3,
+      maxLength: SUFFIXED_ARCHES.length,
     })
   )
   .map(([base, archs]) => ({
@@ -229,6 +240,23 @@ const deviceArchsArb: fc.Arbitrary<Record<string, string | null>> =
 // ------------------------------------------------------------------ tests
 
 describe('Property 6 twin: frontend suffix-arch resolution', () => {
+  it('the module map is exactly the oracle vocabulary, arm64-cuda included', () => {
+    // The generators below draw from the oracle, so an entry the module
+    // has and the oracle lacks (or the reverse) would go unseen by them.
+    expect(
+      Object.entries(VLLM_TARGET_SUFFIX_TO_ARCH).sort()
+    ).toEqual(ORACLE_SUFFIX_TO_ARCH.map(([suffix, arch]) => [suffix, arch]).sort());
+    expect(splitVllmComponentName('model-vllm-llama-arm64-cuda')).toEqual({
+      baseName: 'model-vllm-llama',
+      arch: 'arm64_nvidia',
+    });
+    // The x86 GPU target is not a vLLM target: its suffix is no suffix.
+    expect(splitVllmComponentName('model-vllm-llama-x86-64-cuda')).toEqual({
+      baseName: 'model-vllm-llama-x86-64-cuda',
+      arch: null,
+    });
+  });
+
   it(
     'vllmArchsForComponent applies exactly the backend three-rule order ' +
       'over any name and published_component map',

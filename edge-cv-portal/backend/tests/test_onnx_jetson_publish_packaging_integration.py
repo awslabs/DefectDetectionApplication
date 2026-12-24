@@ -11,7 +11,9 @@ fake Greengrass client (moto implements no greengrassv2):
   per-JetPack entries from one upload → `publish_component` creates three
   DEPLOYABLE components `model-{safe}-onnx-jetson-xavier-jp{N}` with
   aarch64 recipes carrying the matching `arm64JP{N}` HARD LocalServer
-  dependency, and writes the per-target `published_components` entries
+  dependency (and, since the arm64-nvidia-support spec, a fourth entry
+  and component for `onnx-arm64-cuda`, which depends on `arm64Nvidia`),
+  and writes the per-target `published_components` entries
   back to the training-jobs record → `resolve_model_components(...,
   archs=['arm64_jp7'])` resolves the JP7 ONNX component and
   `model_component_dependencies` emits its HARD workflow dependency.
@@ -59,8 +61,11 @@ _PACKAGING_PATH = os.path.join(_FUNCTIONS, "packaging.py")
 _PUBLISH_PATH = os.path.join(_FUNCTIONS, "greengrass_publish.py")
 
 #: Independent oracles, restated (not read back from the modules under
-#: test).
+#: test). Sorted, as the assertions compare them. The arm64-nvidia-support
+#: spec added the arm64 NVIDIA targets (`onnx-arm64-cuda`, `arm64-cuda`),
+#: which depend on the arm64Nvidia LocalServer.
 ONNX_TARGETS = [
+    "onnx-arm64-cuda",
     "onnx-jetson-xavier-jp5",
     "onnx-jetson-xavier-jp6",
     "onnx-jetson-xavier-jp7",
@@ -69,14 +74,17 @@ LOCAL_SERVER_FOR_TARGET = {
     "onnx-jetson-xavier-jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "onnx-jetson-xavier-jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "onnx-jetson-xavier-jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    "onnx-arm64-cuda": "aws.edgeml.dda.LocalServer.arm64Nvidia",
     "jetson-xavier-jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "jetson-xavier-jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "jetson-xavier-jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    "arm64-cuda": "aws.edgeml.dda.LocalServer.arm64Nvidia",
 }
 BYO_EXPECTED_DEFAULT = {
     "jetson-xavier-jp5",
     "jetson-xavier-jp6",
     "jetson-xavier-jp7",
+    "arm64-cuda",
     "x86_64-cpu",
 }
 MODEL_DEPENDENCY_ENTRY = {"VersionRequirement": ">=0.0.0",
@@ -438,7 +446,7 @@ def assert_recipe_stamped(gg, name, target):
 def test_trained_onnx_end_to_end_package_publish_resolve(
         integ_env, seeded, monkeypatch):
     """Trained record with a completed onnx export entry + seeded S3 →
-    package (per-JetPack fan-out from one upload) → publish (three
+    package (per-target fan-out from one upload) → publish (four
     DEPLOYABLE components with correct recipes and per-target write-back)
     → resolve_model_components(['arm64_jp7']) resolves the JP7 ONNX
     component into workflow dependencies.
@@ -449,7 +457,7 @@ def test_trained_onnx_end_to_end_package_publish_resolve(
     base = f"model-{model_name}"
     record = seed_trained_onnx_record(integ_env, seeded, model_name)
 
-    # --- package: three per-JetPack entries from ONE upload (2.6) ---------
+    # --- package: one entry per ONNX target from ONE upload (2.6) ---------
     status, body = package(integ_env, seeded, record)
     assert status == 200, f"packaging failed: {body}"
     packaged = [e for e in body["packaged_components"]
@@ -457,7 +465,7 @@ def test_trained_onnx_end_to_end_package_publish_resolve(
     assert sorted(e["target"] for e in packaged) == ONNX_TARGETS
     assert len({e["component_package_s3"] for e in packaged}) == 1
 
-    # --- publish: three DEPLOYABLE per-JetPack components (2.1-2.5) -------
+    # --- publish: one DEPLOYABLE component per ONNX target (2.1-2.5) ------
     gg = FakeGreengrass()
     status, body = publish(integ_env, seeded, record, monkeypatch, gg, base)
     assert status == 200, f"publish failed: {body}"

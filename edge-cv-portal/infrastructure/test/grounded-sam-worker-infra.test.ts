@@ -345,6 +345,7 @@ describe('DdaAutolabelWorker keeps its pre-feature configuration (Requirement 5.
         arm64_jp5: '1.0.0',
         arm64_jp6: '1.0.0',
         arm64_jp7: '1.0.0',
+        arm64_nvidia: '1.0.0',
         x86_64: '1.0.0',
         x86_64_nvidia: '1.0.0',
       })

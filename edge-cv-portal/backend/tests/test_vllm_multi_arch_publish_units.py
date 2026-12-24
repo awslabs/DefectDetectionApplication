@@ -105,6 +105,8 @@ LOCAL_SERVER_FOR_ARCH = {
     "arm64_jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "arm64_jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    # arm64-nvidia-support: arm64 hosts with an NVIDIA GPU, no Jetson Linux.
+    "arm64_nvidia": "aws.edgeml.dda.LocalServer.arm64Nvidia",
 }
 
 
@@ -593,7 +595,8 @@ def test_every_producible_jetson_target_maps_to_aarch64_and_jp_variant(stack):
     """Every target producible from `packaging.VLLM_ARCH_TO_TARGET` is a
     key of BOTH `TARGET_TO_LOCAL_SERVER` and `TARGET_TO_PLATFORM`, maps
     to platform `aarch64`, and resolves to the `arm64JP{N}` LocalServer
-    variant whose major matches its architecture. THIS is the test that
+    variant whose major matches its architecture (`arm64Nvidia` for
+    `arm64_nvidia`, which is not a JetPack). THIS is the test that
     would have caught defect 4 the day `jp7-vllm-enablement` task 6.2
     updated the packaging map without the two publish-side maps.
 
@@ -603,9 +606,13 @@ def test_every_producible_jetson_target_maps_to_aarch64_and_jp_variant(stack):
     packaging_map = stack.packaging.VLLM_ARCH_TO_TARGET
     assert packaging_map, "packaging must produce at least one vLLM target"
     for arch, target in sorted(packaging_map.items()):
-        match = re.match(r"^arm64_jp(\d+)$", arch)
-        assert match, f"unexpected vLLM architecture shape: {arch}"
-        jp_major = match.group(1)
+        if arch == "arm64_nvidia":
+            expected_variant = LOCAL_SERVER_FOR_ARCH[arch]
+        else:
+            match = re.match(r"^arm64_jp(\d+)$", arch)
+            assert match, f"unexpected vLLM architecture shape: {arch}"
+            expected_variant = (
+                f"aws.edgeml.dda.LocalServer.arm64JP{match.group(1)}")
         # Totality against BOTH module-level maps (defect 4's gap).
         assert target in module.TARGET_TO_LOCAL_SERVER, (
             f"producible target {target} missing from TARGET_TO_LOCAL_SERVER")
@@ -613,7 +620,6 @@ def test_every_producible_jetson_target_maps_to_aarch64_and_jp_variant(stack):
             f"producible target {target} missing from TARGET_TO_PLATFORM")
         # ...and to the matching platform + JetPack-tagged variant.
         assert module.TARGET_TO_PLATFORM[target] == "aarch64"
-        expected_variant = f"aws.edgeml.dda.LocalServer.arm64JP{jp_major}"
         assert module.TARGET_TO_LOCAL_SERVER[target] == expected_variant
         assert module.resolve_target_platform(target) == "aarch64"
         assert module.resolve_local_server_component(
@@ -931,7 +937,8 @@ def test_vllm_component_architectures_legacy_record_wide_path(stack):
 # ===========================================================================
 
 def test_publish_writeback_components_list_shape(stack):
-    """A successful two-arch vLLM publish writes the extended
+    """A successful vLLM publish for every supported architecture (three,
+    with the JP5 flag off) writes the extended
     `published_component` map: the top-level `component_name` (and the
     map's own `component_name`) stay the UNSUFFIXED base name, the
     `components` list carries exactly one entry per architecture with
@@ -942,7 +949,7 @@ def test_publish_writeback_components_list_shape(stack):
     # Validates: Requirements 2.5
     """
     module = stack.publish
-    archs = ["arm64_jp6", "arm64_jp7"]
+    archs = ["arm64_jp6", "arm64_jp7", "arm64_nvidia"]
     model_name = f"Writeback Shape {uuid.uuid4().hex[:8]}"
     record = seed_vllm_record(stack, model_name, archs)
     base = module.derive_vllm_component_name(model_name)

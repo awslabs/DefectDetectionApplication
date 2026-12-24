@@ -60,11 +60,17 @@ ARCH_ARM64_CPU = "arm64_cpu"
 ARCH_ARM64_JP5 = "arm64_jp5"
 ARCH_ARM64_JP6 = "arm64_jp6"
 ARCH_ARM64_JP7 = "arm64_jp7"
+#: arm64 host with an NVIDIA GPU on stock Ubuntu 24.04, without Jetson
+#: Linux (L4T): served by ``aws.edgeml.dda.LocalServer.arm64Nvidia``,
+#: which is built from the JetPack 7 image inputs and reaches the GPU
+#: through the NVIDIA Container Toolkit.
+ARCH_ARM64_NVIDIA = "arm64_nvidia"
 ARCH_SIM = "sim"
 
 #: All architectures a workflow can be compiled for. ``sim`` is the
 #: cloud-side test sandbox (x86_64 container, CPU Triton).
-#: ``x86_64_nvidia`` is an x86_64 device with the NVIDIA GPU runtime.
+#: ``x86_64_nvidia`` is an x86_64 device with the NVIDIA GPU runtime,
+#: ``arm64_nvidia`` an arm64 device with one and no Jetson Linux.
 ARCHITECTURES = (
     ARCH_X86_64,
     ARCH_X86_64_NVIDIA,
@@ -72,6 +78,7 @@ ARCHITECTURES = (
     ARCH_ARM64_JP5,
     ARCH_ARM64_JP6,
     ARCH_ARM64_JP7,
+    ARCH_ARM64_NVIDIA,
     ARCH_SIM,
 )
 
@@ -83,6 +90,7 @@ DEVICE_ARCHITECTURES = (
     ARCH_ARM64_JP5,
     ARCH_ARM64_JP6,
     ARCH_ARM64_JP7,
+    ARCH_ARM64_NVIDIA,
 )
 
 #: Feature flag for vLLM support on JetPack 5 devices. No viable vLLM

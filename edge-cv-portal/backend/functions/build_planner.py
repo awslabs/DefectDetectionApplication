@@ -267,9 +267,10 @@ class RunnerPlan(NamedTuple):
     - ``status``: the Build_Job status the dispatch implies — provisioning
       (Req 3.1)
     - ``os_release``: Ubuntu release required by the job's Build_Target's
-      build host ('24.04' for JP7, '22.04' otherwise; jp7-ephemeral-
-      runner-provisioning Req 2.2). Appended LAST with the jammy default
-      so existing positional constructions and field access are unaffected.
+      build host ('24.04' for JP7 and ARM64_NVIDIA, '22.04' otherwise;
+      jp7-ephemeral-runner-provisioning Req 2.2). Appended LAST with the
+      jammy default so existing positional constructions and field access
+      are unaffected.
     """
     build_job_id: str
     arch: str

@@ -67,7 +67,7 @@ vi.mock('../../services/api', async (importOriginal) => {
 import { apiService, DebugApiError } from '../../services/api';
 import DebugSessions, { ENFORCEMENT_OFF_BANNER } from './DebugSessions';
 import { startedNotice } from '../../components/debug/StartDebugModal';
-import { VARIANT_NOTICE } from '../../components/debug/DebugSessionsTable';
+import { VARIANT_NOTICE, variantNotice } from '../../components/debug/DebugSessionsTable';
 
 const mocked = vi.mocked(apiService);
 
@@ -312,6 +312,40 @@ describe('DebugSessions — the variant notice (design §5.6)', () => {
   it('shows no notice for another architecture with the same failures', async () => {
     mocked.listDevices.mockResolvedValue({
       devices: [{ device_id: 'thing-a', target_architecture: 'arm64_jp5' } as any],
+      count: 1,
+    });
+    mocked.listDebugSessions.mockResolvedValue({
+      sessions: [
+        session({
+          devices: [
+            {
+              device_id: 'thing-a',
+              state: 'active',
+              shadow: { result: 'ok' },
+              logStream: 'thing-a/wf-1',
+              reported: { state: 'active', counters: { publishFailures: 17 } },
+            },
+          ],
+        }),
+      ],
+      next: null,
+    });
+    await renderPage();
+    await act(async () => {});
+
+    expect(screen.queryByTestId('debug-variant-notice')).toBeNull();
+  });
+
+  it('shows no notice for an arm64_nvidia device with the same failures (arm64-nvidia-support Requirement 11.2)', async () => {
+    // The notice names the x86_64_nvidia record and recipe-amd64-nvidia.yaml.
+    // recipe-arm64-nvidia.yaml carries the mqttproxy:2 statement, so a
+    // device of the other NVIDIA variant must not be told that debug mode
+    // is unsupported on it.
+    expect(variantNotice('arm64_nvidia', 17)).toBeNull();
+    expect(variantNotice('x86_64_nvidia', 17)).toBe(VARIANT_NOTICE);
+
+    mocked.listDevices.mockResolvedValue({
+      devices: [{ device_id: 'thing-a', target_architecture: 'arm64_nvidia' } as any],
       count: 1,
     });
     mocked.listDebugSessions.mockResolvedValue({

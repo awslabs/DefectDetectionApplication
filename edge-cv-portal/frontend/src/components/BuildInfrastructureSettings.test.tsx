@@ -319,6 +319,52 @@ describe('BuildInfrastructureSettings', () => {
   });
 
   // -------------------------------------------------------------------
+  // arm64-nvidia-support Requirement 4.8: the settings accept
+  // ARM64_NVIDIA wherever they name a Build_Target.
+  // -------------------------------------------------------------------
+  it('names ARM64_NVIDIA among the build targets of both per-target sections and sends its rows as entered (arm64-nvidia-support Requirement 4.8)', async () => {
+    setAuthRole('PortalAdmin');
+    render(<BuildInfrastructureSettings />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Volume size GB')).toHaveValue(100);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add per-target volume size' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add runtime budget' }));
+
+    // One constraint text per "Build target" field: the volume row's and
+    // the runtime budget row's. The targets are those of build_domain.py.
+    expect(
+      screen.getAllByText('JP5, JP6, JP7, ARM64_NVIDIA, AMD64, or AMD64_NVIDIA'),
+    ).toHaveLength(2);
+
+    fireEvent.change(screen.getByLabelText('Per-target volume 1 target'), {
+      target: { value: 'ARM64_NVIDIA' },
+    });
+    fireEvent.change(screen.getByLabelText('Per-target volume 1 size GB'), {
+      target: { value: '300' },
+    });
+    fireEvent.change(screen.getByLabelText('Runtime budget 1 target'), {
+      target: { value: 'ARM64_NVIDIA' },
+    });
+    fireEvent.change(screen.getByLabelText('Runtime budget 1 mode'), {
+      target: { value: 'dedicated' },
+    });
+    fireEvent.change(screen.getByLabelText('Runtime budget 1 hard runtime hours'), {
+      target: { value: '5' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }));
+
+    await waitFor(() => {
+      expect(updateBuildConfig).toHaveBeenCalled();
+    });
+    expect(updateBuildConfig.mock.calls[0][0]).toMatchObject({
+      volume_size_gb_by_target: { ARM64_NVIDIA: 300 },
+      runtime_budgets: { ARM64_NVIDIA: { dedicated: { hard_runtime_hours: 5 } } },
+    });
+  });
+
+  // -------------------------------------------------------------------
   // Feature: ubuntu-pro-build-servers, Property 13
   // The settings page round-trips the default flavor faithfully
   // (Requirements 8.1-8.7): default Ubuntu flavor administration.
