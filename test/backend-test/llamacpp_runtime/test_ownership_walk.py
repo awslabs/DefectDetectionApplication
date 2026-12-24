@@ -34,6 +34,8 @@ with the test's own user as both users.
   model file, at a model file, at the state directory and at the CUDA
   cache directory, and removed inside those two. No target changes.
 * Model files with a second name, and model files of the engine's user.
+* The marker of a model file: removed before a file that is changed, kept
+  beside a file that is left or refused, and never opened or followed.
 * What is removed inside the state directory and the CUDA cache
   directory, and what is never opened.
 * An entry that changes or disappears while the repair runs, and a call
@@ -45,7 +47,7 @@ with the test's own user as both users.
 
 Runs under ``--noconftest`` and needs only pytest.
 
-**Validates: Requirements 17.2, 17.10**
+**Validates: Requirements 6.4, 17.2, 17.10**
 
 Run (finite, non-watch):
     PYTHONPATH=src/backend:test/backend-test python3 -m pytest \
@@ -62,7 +64,7 @@ from pathlib import Path
 import pytest
 
 from llamacpp_fakes import TreeOwners
-from llamacpp_runtime import constants, ownership
+from llamacpp_runtime import constants, ownership, weights
 from llamacpp_runtime.constants import ENGINE_GID, ENGINE_UID
 from llamacpp_runtime.ownership import (
     Change,
@@ -127,8 +129,10 @@ class Tree:
         self.quantization = os.path.join(self.revision, "q4")
         self.model = os.path.join(self.quantization, "model-a.gguf")
         self.projector = os.path.join(self.revision, "mmproj-model-a.gguf")
-        #: Beside the model's files, and not the repair's to look at: the
-        #: record of a verified file, and the files of another model.
+        #: Beside the model's files: the marker of the model file, the
+        #: record of its verification, which the repair removes when it
+        #: changes that file and does not look at otherwise; and the
+        #: files of another model, which are not the repair's to look at.
         self.marker = self.model + ".dda-verified.json"
         self.other_model = os.path.join(
             self.store, "org--model-b", "b" * 40, "model-b.gguf")
@@ -278,21 +282,24 @@ def test_a_tree_as_an_older_setup_script_leaves_it_is_repaired(tree):
         "llamacpp/cuda_cache/kernels": (ENGINE_UID, ENGINE_GID, 0o700),
         "llamacpp/cuda_cache/kernels/0a1b.bin": (
             ENGINE_UID, ENGINE_GID, 0o600),
-        # What the repair does not look at: the record of a verified
-        # file, the files of another model, and what is beside the
-        # runtime's directory.
-        tree.relative(tree.marker): (ADMIN[0], ADMIN[1], 0o770),
+        # What the repair does not look at: the files of another model,
+        # and what is beside the runtime's directory.
         "llamacpp/weights/org--model-b": (ADMIN[0], ADMIN[1], 0o770),
         "llamacpp/weights/org--model-b/" + "b" * 40: (
             ADMIN[0], ADMIN[1], 0o770),
         tree.relative(tree.other_model): (ADMIN[0], ADMIN[1], 0o770),
         "outside": tree.owners.of(tree.outside),
     }
-    # In the order of the walk, each entry with what it had and has.
+    # The marker of the model file is gone: the file was another user's,
+    # so it is hashed again.
+    assert not os.path.lexists(tree.marker)
+    # In the order of the walk, each entry with what it had and has. The
+    # marker goes right before its file is changed.
     assert summary(changes) == [
         (path, admin_directory, directory(0, 0, 0o755))
         for path in tree.backend_directories[:5]
     ] + [
+        (tree.marker, admin_file, None),
         (tree.model, admin_file, regular(0, 0, 0o644)),
         (tree.projector, admin_file, regular(0, 0, 0o644)),
         (tree.state, admin_directory,
@@ -304,8 +311,10 @@ def test_a_tree_as_an_older_setup_script_leaves_it_is_repaired(tree):
          directory(ENGINE_UID, ENGINE_GID, 0o700)),
         (tree.kernel, admin_file, regular(ENGINE_UID, ENGINE_GID, 0o600)),
     ]
-    # Each entry got its owner and then its mode, through one descriptor.
-    inodes = [os.stat(change.path).st_ino for change in changes]
+    # Each entry that is still there got its owner and then its mode,
+    # through one descriptor.
+    inodes = [os.stat(change.path).st_ino for change in changes
+              if change.has is not None]
     assert [(call, inode) for call, inode, _ in tree.owners.recorded] == [
         pair for inode in inodes
         for pair in (("fchown", inode), ("fchmod", inode))]
@@ -617,17 +626,25 @@ def test_a_model_file_with_two_links_that_the_engine_cannot_read_is_refused(
 def test_a_model_file_with_one_link_that_the_engine_cannot_read_is_opened_up(
         tree):
     tree.owners.give(tree.model, OPERATOR[0], OPERATOR[1], 0o600)
+    tree.owners.give(tree.marker, 0, 0, 0o644)
 
     changes = tree.repair()
 
-    assert summary(changes) == [(
-        tree.model, regular(OPERATOR[0], OPERATOR[1], 0o600),
-        regular(0, 0, 0o644))]
+    # Two changes: the file's marker is removed, and then the file is
+    # opened up.
+    assert summary(changes) == [
+        (tree.marker, regular(0, 0, 0o644), None),
+        (tree.model, regular(OPERATOR[0], OPERATOR[1], 0o600),
+         regular(0, 0, 0o644))]
     assert str(changes[0]) == (
+        "{0} (regular file, owner 0, group 0, mode 0644, 1 link -> "
+        "removed)".format(tree.marker))
+    assert str(changes[1]) == (
         "{0} (regular file, owner {1}, group {2}, mode 0600, 1 link -> "
         "owner 0, group 0, mode 0644)".format(
             tree.model, OPERATOR[0], OPERATOR[1]))
     assert tree.owners.of(tree.model) == (0, 0, 0o644)
+    assert not os.path.lexists(tree.marker)
 
 
 @pytest.mark.parametrize("mode", [0o644, 0o600, 0o444])
@@ -758,6 +775,215 @@ def test_a_model_file_that_is_not_below_the_store_is_not_examined(tree):
         tree.repair(files=[tree.store])
     assert seen(tree.base, tree.owners) == before
     assert tree.owners.recorded == []
+
+
+# ---------------------------------------------------------------------------
+# The marker of a model file
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("owner, group, mode", [
+    # The backend's own file, as the weights step leaves it.
+    (0, 0, 0o644),
+    # An operator's file that the engine reads by the other bits, and one
+    # that it reads by the group bits.
+    (OPERATOR[0], OPERATOR[1], 0o664), (OPERATOR[0], ENGINE_GID, 0o640),
+])
+@pytest.mark.parametrize("links", [1, 2])
+@pytest.mark.parametrize("model_files_only", [False, True])
+def test_a_model_file_that_is_left_keeps_its_marker(
+        tree, owner, group, mode, links, model_files_only):
+    """The rule is about a file that the repair changes. A file that it
+    leaves keeps its marker, whoever owns the file and however many names
+    it has, and the marker's name is not even read."""
+    if links == 2:
+        pre_seed(tree, owner, group, mode)
+    else:
+        tree.owners.give(tree.model, owner, group, mode)
+    before = seen(tree.marker, tree.owners)
+    read_names = []
+
+    def stat_call(name, **options):
+        read_names.append(name)
+        return tree.owners.stat(name, **options)
+
+    assert tree.repair(
+        model_files_only=model_files_only, stat=stat_call) == []
+
+    assert seen(tree.marker, tree.owners) == before
+    assert "model-a.gguf" in read_names
+    assert "model-a.gguf.dda-verified.json" not in read_names
+    assert tree.owners.recorded == []
+
+
+@pytest.mark.parametrize("model_files_only", [False, True])
+def test_a_model_file_with_two_links_that_is_refused_keeps_its_marker(
+        tree, model_files_only):
+    """A file with more than one link is never changed. It is left or it
+    is refused, and its marker stays in both cases."""
+    pre_seed(tree, OPERATOR[0], OPERATOR[1], 0o600)
+    before = seen(tree.marker, tree.owners)
+
+    with pytest.raises(RepairRefused) as raised:
+        tree.repair(model_files_only=model_files_only)
+
+    assert raised.value.entry == tree.model
+    assert raised.value.changes == ()
+    assert seen(tree.marker, tree.owners) == before
+
+
+def test_a_marker_that_is_missing_is_skipped(tree):
+    """A file that was never verified has none, as the projector of this
+    tree. Such a file is changed all the same, and nothing is removed."""
+    os.unlink(tree.marker)
+    for path in tree.files:
+        tree.owners.give(path, OPERATOR[0], OPERATOR[1], 0o600)
+    unlinked = []
+
+    def unlink_call(name, **options):
+        unlinked.append(name)
+        return os.unlink(name, **options)
+
+    changes = tree.repair(unlink=unlink_call)
+
+    assert summary(changes) == [
+        (path, regular(OPERATOR[0], OPERATOR[1], 0o600),
+         regular(0, 0, 0o644)) for path in tree.files]
+    assert unlinked == []
+    for path in tree.files:
+        assert tree.owners.of(path) == (0, 0, 0o644)
+        assert not os.path.lexists(path + ".dda-verified.json")
+
+
+@pytest.mark.parametrize("target_kind", ["file", "directory", "nothing"])
+def test_a_symbolic_link_at_the_markers_name_is_removed_and_its_target_left(
+        tree, target_kind):
+    """Nothing at the marker's name is opened or followed. The link goes
+    as a name, and what it led to keeps its content, its owner and its
+    mode."""
+    target = os.path.join(tree.outside, "target")
+    if target_kind == "file":
+        write(target, b"keep me")
+    elif target_kind == "directory":
+        write(os.path.join(target, "inner", "file"), b"keep me")
+    if target_kind != "nothing":
+        tree.owners.give(target, OPERATOR[0], OPERATOR[1], 0o750)
+    os.unlink(tree.marker)
+    os.symlink(target, tree.marker)
+    tree.owners.give(tree.marker, OPERATOR[0], OPERATOR[1], 0o777)
+    tree.owners.give(tree.model, OPERATOR[0], OPERATOR[1], 0o600)
+    outside = seen(tree.outside, tree.owners)
+    opens = Opens()
+
+    changes = tree.repair(open=opens)
+
+    assert summary(changes) == [
+        (tree.marker,
+         (ownership.KIND_LINK, OPERATOR[0], OPERATOR[1], 0o777), None),
+        (tree.model, regular(OPERATOR[0], OPERATOR[1], 0o600),
+         regular(0, 0, 0o644))]
+    assert str(changes[0]) == (
+        "{0} (symbolic link, owner {1}, group {2}, mode 0777, 1 link -> "
+        "removed)".format(tree.marker, OPERATOR[0], OPERATOR[1]))
+    assert not os.path.lexists(tree.marker)
+    assert seen(tree.outside, tree.owners) == outside
+    assert "model-a.gguf.dda-verified.json" not in opens.names
+    # The model file is the one entry whose owner and mode were set.
+    inode = os.stat(tree.model).st_ino
+    assert tree.owners.recorded == [
+        ("fchown", inode, (0, 0)), ("fchmod", inode, (0o644,))]
+
+
+def test_a_marker_that_vanishes_between_its_reading_and_its_removal_is_skipped(
+        tree):
+    """Another program removes the marker after the repair has read it.
+    The repair has removed nothing then and reports no removal, and it
+    changes the file all the same."""
+    tree.owners.give(tree.model, OPERATOR[0], OPERATOR[1], 0o600)
+    met = []
+
+    def unlink_call(name, **options):
+        if name == "model-a.gguf.dda-verified.json":
+            os.unlink(tree.marker)
+            met.append(name)
+        return os.unlink(name, **options)
+
+    changes = tree.repair(unlink=unlink_call)
+
+    assert met == ["model-a.gguf.dda-verified.json"]
+    assert summary(changes) == [(
+        tree.model, regular(OPERATOR[0], OPERATOR[1], 0o600),
+        regular(0, 0, 0o644))]
+    assert tree.owners.of(tree.model) == (0, 0, 0o644)
+    assert not os.path.lexists(tree.marker)
+
+
+@pytest.mark.parametrize("call", ["unlink", "stat"])
+def test_a_call_refused_for_the_marker_ends_the_repair_before_the_file(
+        tree, call):
+    """Only a marker that is gone is skipped. Here the removal of the
+    marker is refused, or its reading: the repair ends with the marker's
+    path, and the file is not changed. A directory before the file was
+    changed, and the model's other file after it is not looked at."""
+    tree.owners.give(tree.quantization, ADMIN[0], ADMIN[1], 0o770)
+    for path in tree.files:
+        tree.owners.give(path, OPERATOR[0], OPERATOR[1], 0o600)
+    before = seen(tree.marker, tree.owners)
+    real = dict(stat=tree.owners.stat, unlink=os.unlink)[call]
+
+    def refused(name, **options):
+        if name == "model-a.gguf.dda-verified.json":
+            raise PermissionError(13, "Permission denied", name)
+        return real(name, **options)
+
+    with pytest.raises(PermissionError) as raised:
+        tree.repair(**{call: refused})
+
+    # The error names the marker by its path, whatever the call was given.
+    assert raised.value.filename == tree.marker
+    assert str(raised.value) == (
+        "[Errno 13] Permission denied: '{0}'".format(tree.marker))
+    # It carries what the run had changed before, which is not the file.
+    assert [change.path for change in raised.value.changes] == [
+        tree.quantization]
+    inode = os.stat(tree.quantization).st_ino
+    assert [entry[:2] for entry in tree.owners.recorded] == [
+        ("fchown", inode), ("fchmod", inode)]
+    assert tree.owners.of(tree.model) == (OPERATOR[0], OPERATOR[1], 0o600)
+    assert seen(tree.marker, tree.owners) == before
+    # Nothing after the file was looked at.
+    assert tree.owners.of(tree.projector) == (
+        OPERATOR[0], OPERATOR[1], 0o600)
+
+
+def test_only_a_model_file_has_a_marker(tree):
+    """A name with the marker's suffix beside a directory of the store
+    is not the repair's to look at, and one beside a file of the state
+    directory is an entry of that directory like any other. Both stay
+    when the entry beside them is changed."""
+    beside_directory = tree.quantization + ".dda-verified.json"
+    beside_key = tree.key + ".dda-verified.json"
+    write(beside_directory)
+    write(beside_key)
+    tree.owners.give(beside_key, ENGINE_UID, ENGINE_GID, 0o600)
+    tree.owners.give(tree.quantization, ADMIN[0], ADMIN[1], 0o770)
+    tree.owners.give(tree.key, ADMIN[0], ADMIN[1], 0o600)
+    before = [seen(path, tree.owners)
+              for path in (beside_directory, beside_key)]
+
+    changes = tree.repair()
+
+    assert [change.path for change in changes] == [
+        tree.quantization, tree.key]
+    assert [seen(path, tree.owners)
+            for path in (beside_directory, beside_key)] == before
+
+
+def test_the_markers_suffix_is_the_one_of_the_weights_step():
+    """``ownership`` imports the standard library only, so it holds the
+    suffix as a constant of its own."""
+    assert ownership.MARKER_SUFFIX == weights.MARKER_SUFFIX
+    assert ownership.MARKER_SUFFIX == ".dda-verified.json"
 
 
 # ---------------------------------------------------------------------------
@@ -1203,12 +1429,21 @@ def test_the_run_for_the_models_files_opens_neither_engine_directory(tree):
 
     changes = tree.repair(model_files_only=True, open=opens, stat=stat_call)
 
+    # This run removes the marker of a file that it changes as well.
     assert [change.path for change in changes] == (
-        tree.backend_directories + [tree.model, tree.projector])
+        tree.backend_directories
+        + [tree.marker, tree.model, tree.projector])
+    assert not os.path.lexists(tree.marker)
     assert opens.names == [
         "llamacpp", "weights", "org--model-a", "a" * 40, "q4",
         "model-a.gguf", "mmproj-model-a.gguf"]
-    assert read_names == opens.names[1:]
+    # Every entry but the root is read by its name before it is opened.
+    # The marker of each file that is changed is read as well and never
+    # opened: the model file's, and the projector's, which is not there.
+    assert read_names == [
+        "weights", "org--model-a", "a" * 40, "q4",
+        "model-a.gguf", "model-a.gguf.dda-verified.json",
+        "mmproj-model-a.gguf", "mmproj-model-a.gguf.dda-verified.json"]
     for path in (tree.state, tree.key, tree.cache, tree.kernels,
                  tree.kernel):
         assert tree.owners.of(path)[:2] == ADMIN, path
@@ -1219,7 +1454,7 @@ def test_the_run_for_the_models_files_opens_neither_engine_directory(tree):
     other.give_everything(ADMIN[0], ADMIN[1], 0o770, 0o770)
     full = other.repair()
     assert [(other.relative(path), had, has)
-            for path, had, has in summary(full)][:7] == [
+            for path, had, has in summary(full)][:8] == [
         (tree.relative(path), had, has)
         for path, had, has in summary(changes)]
 
