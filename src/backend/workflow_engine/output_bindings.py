@@ -60,6 +60,7 @@ import logging
 import math
 import os
 import re
+import string
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -451,6 +452,49 @@ class _LenientDict(dict):
         return "{" + key + "}"
 
 
+def _is_format_string(text: str) -> bool:
+    """True when ``str.format`` can read ``text``: each of its braces is
+    doubled or belongs to a complete ``{field}``."""
+    try:
+        for _ in string.Formatter().parse(text):
+            pass
+    except ValueError:
+        return False
+    return True
+
+
+def _substituted_text(placeholder: "re.Match", value: Any) -> str:
+    """The text that replaces a dotted placeholder of a mixed template.
+
+    ``render_template`` formats the template with ``str.format`` after
+    the dotted placeholders are replaced, for the flat placeholders and
+    the template's own ``{{`` / ``}}``. The braces of the value are
+    doubled here, so that pass renders them as written. Left single they
+    were read as template text: a JSON object in the value (an
+    anomaly-mode answer of a VLM/LLM node carries its verdict as one)
+    raised ``Invalid format specifier``, and ``{confidence}`` in a value
+    was replaced.
+
+    Only a placeholder that ``str.format`` reads as a field of its own
+    is treated this way. ``{{llm.n1.generated_text}}`` is not one: by
+    the template's syntax its braces are halves of two doubled braces.
+    Nor is a placeholder inside another one, or one in a template that
+    is not a valid format string. All of these have always been replaced
+    too, and they stay exactly as they were, the braces of the value
+    included: a flat JSON answer between doubled braces has always
+    rendered as it is, because its braces pair up with the template's,
+    and a deployed workflow may rely on that.
+    """
+    text = str(value)
+    if "{" not in text and "}" not in text:
+        return text
+    template = placeholder.string
+    if _is_format_string(template[:placeholder.start()]) and \
+            _is_format_string(template[placeholder.end():]):
+        return text.replace("{", "{{").replace("}", "}}")
+    return text
+
+
 def render_template(template: Any, metadata: Dict[str, Any]) -> Any:
     """Render a payload/value template over the inference metadata.
 
@@ -458,7 +502,8 @@ def render_template(template: Any, metadata: Dict[str, Any]) -> Any:
     ``confidence``) plus ``inference_json`` — the full metadata as JSON.
     A template that is exactly one known placeholder keeps the value's
     native type (so ``"{is_anomalous}"`` renders a boolean, not a
-    string); mixed templates are formatted as strings.
+    string); mixed templates are formatted as strings, and the braces
+    of a value put into one render as written (``_substituted_text``).
     """
     if not isinstance(template, str):
         return template
@@ -490,10 +535,10 @@ def render_template(template: Any, metadata: Dict[str, Any]) -> Any:
     def _resolve_dotted(placeholder: "re.Match") -> str:
         name = placeholder.group(1)
         if name in values:
-            return str(values[name])
+            return _substituted_text(placeholder, values[name])
         found, resolved = resolve_field_path(values, name)
         if found:
-            return str(resolved)
+            return _substituted_text(placeholder, resolved)
         return "{{" + name + "}}"
 
     template = _DOTTED_PLACEHOLDER.sub(_resolve_dotted, template)
