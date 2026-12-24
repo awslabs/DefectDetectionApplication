@@ -127,7 +127,9 @@ EOF
     unset STUB_DOCKER_STDOUT STUB_DOCKER_STDERR STUB_DOCKER_RC
     unset STUB_NVIDIA_SMI_COMPUTE_CAPS STUB_NVIDIA_SMI_COMPUTE_CAPS_RC
     unset STUB_NVIDIA_SMI_LIST
-    GPU_CHECK="docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04 nvidia-smi"
+    # The default image of the GPU container check: a tag with its digest.
+    GPU_CHECK_IMAGE="nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04@sha256:2ab6381d970b211fb93853796dc6707eb8a72575a375c422b17cf4d8b2641701"
+    GPU_CHECK="docker run --rm --gpus all $GPU_CHECK_IMAGE nvidia-smi"
     WSL2_RELEASE="6.18.58.1-microsoft-standard-WSL2"
     CLEAN_END="status=0 errors=0 warnings=0 completed=1"
     # Everything a host prints that passes the systemd check and has no other:
@@ -173,7 +175,7 @@ _line_of() {
     grep -q -F '"${DDA_SYSTEMD_RUNTIME_DIR:-/run/systemd/system}"' "$WORK/section.sh"
     grep -q -F '"${DDA_KERNEL_OSRELEASE_FILE:-/proc/sys/kernel/osrelease}"' "$WORK/section.sh"
     grep -q -F 'docker run --rm --gpus all "$gpu_check_image" nvidia-smi' "$WORK/section.sh"
-    grep -q -F '"${DDA_GPU_CHECK_IMAGE:-nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04}"' "$WORK/section.sh"
+    grep -q -F "\"\${DDA_GPU_CHECK_IMAGE:-$GPU_CHECK_IMAGE}\"" "$WORK/section.sh"
     # After the last step that sets Docker up (the Jetson runtime block), and
     # before the Greengrass download, the provisioning and the installer.
     local docker jetson install provision installer
@@ -265,6 +267,15 @@ _line_of() {
     [ ! -s "$INSTALL_CALLS" ]
 }
 
+@test "the default image of the GPU container check is pinned by digest" {
+    # The script pulls this image and runs it as root. A tag alone can be
+    # moved to other content; a digest names one manifest list.
+    local default pinned
+    default=$(sed -n 's/^ *gpu_check_image="\${DDA_GPU_CHECK_IMAGE:-\(.*\)}"$/\1/p' "$WORK/section.sh")
+    pinned='^nvcr\.io/nvidia/cuda:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$'
+    [[ "$default" =~ $pinned ]] || { echo "not a tag with a sha256 digest: $default"; return 1; }
+    [ "$default" = "$GPU_CHECK_IMAGE" ]
+}
 @test "arm64_nvidia: DDA_GPU_CHECK_IMAGE names another image for the check" {
     export DDA_PLATFORM_VARIANT="arm64_nvidia"
     export DDA_GPU_CHECK_IMAGE="registry.example/cuda:local"

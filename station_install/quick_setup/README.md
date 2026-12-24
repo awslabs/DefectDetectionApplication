@@ -248,11 +248,14 @@ The block installs and changes nothing.
   turns systemd on, `[boot] systemd=true` in `/etc/wsl.conf`.
 - **GPU containers, on a host classified `arm64_nvidia`.** The classification is
   the value that `run.sh` passes as `DDA_PLATFORM_VARIANT`, else the script's own
-  detection. The script runs
-  `docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04 nvidia-smi`
+  detection. The script runs `docker run --rm --gpus all <image> nvidia-smi`
   and stops when the command fails. The message names the NVIDIA driver, the
   NVIDIA Container Toolkit and Docker's GPU support, and ends with the command's
-  output. `DDA_GPU_CHECK_IMAGE` in the script's environment names another image.
+  output. The image is
+  `nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04@sha256:2ab6381d970b211fb93853796dc6707eb8a72575a375c422b17cf4d8b2641701`:
+  the tag with the digest of its manifest list (linux/arm64 and linux/amd64),
+  so every host runs the same image. `DDA_GPU_CHECK_IMAGE` in the script's
+  environment names another image.
 - **WSL2.** The script writes the three settings a device needs there to its
   output and its log: `[general] instanceIdleTimeout=-1` in
   `%UserProfile%\.wslconfig`, no sleep in the Windows power settings, and

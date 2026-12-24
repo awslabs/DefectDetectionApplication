@@ -1004,11 +1004,11 @@ fi
 case "$host_arch" in
     arm64_nvidia)
         # GPU containers. The GPU LocalServer's backend container gets the GPU
-        # through the NVIDIA Container Toolkit (compose profile
-        # generic_nvidia). Start a container the same way, with all GPUs
-        # requested, and run nvidia-smi in it. A host that cannot do this
-        # would be provisioned and then never start the component.
-        gpu_check_image="${DDA_GPU_CHECK_IMAGE:-nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04}"
+        # through the NVIDIA Container Toolkit (compose profile generic_nvidia).
+        # Start a container the same way, with all GPUs requested, and run
+        # nvidia-smi in it. A host that cannot do this would be provisioned and
+        # never start the component. The default image is pinned by digest.
+        gpu_check_image="${DDA_GPU_CHECK_IMAGE:-nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04@sha256:2ab6381d970b211fb93853796dc6707eb8a72575a375c422b17cf4d8b2641701}"
         echo "[RUN] docker run --rm --gpus all $gpu_check_image nvidia-smi"
         if gpu_check_output="$(docker run --rm --gpus all "$gpu_check_image" nvidia-smi 2>&1)"; then
             printf '%s\n' "$gpu_check_output" >> "$LOG_FILE"
