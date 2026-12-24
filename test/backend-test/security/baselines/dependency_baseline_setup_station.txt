@@ -675,6 +675,30 @@ fi
 #   ModuleNotFoundError: No module named 'requests'
 # Ensure the system python3 always has both, even when a separate python3.11 is
 # present and used above.
+#
+# Where the distribution manages the system python3's packages (PEP 668: an
+# EXTERNALLY-MANAGED marker beside the standard library, Ubuntu 23.04 and
+# later), pip refuses a system-wide install ("externally-managed-environment"),
+# so the two pip installs below cannot succeed there. On such a host the two
+# packages come from the distribution first: python3-protobuf is 3.21 on
+# Ubuntu 24.04, inside the range the scripts need. Seen on an arm64 NVIDIA
+# device (stock Ubuntu 24.04, 2026-12-23): the setup ended with the protobuf
+# warning below, and the system python3 could not import google.protobuf.
+# The two blocks below are unchanged: after a package is installed they find
+# it, and when it could not be installed they try pip and warn as before.
+system_python3_is_externally_managed() {
+  python3 -c 'import os, sys, sysconfig; sys.exit(0 if os.path.exists(os.path.join(sysconfig.get_path("stdlib"), "EXTERNALLY-MANAGED")) else 1)' >/dev/null 2>&1
+}
+if system_python3_is_externally_managed; then
+  if ! python3 -c "from google.protobuf.internal import builder" >/dev/null 2>&1; then
+    echo "Installing python3-protobuf for system python3 (model-conversion Startup script; pip may not install system-wide on this host)..."
+    apt_run "apt-get install -y python3-protobuf" || true
+  fi
+  if ! python3 -c "import requests" >/dev/null 2>&1; then
+    echo "Installing python3-requests for system python3 (model-conversion scripts; pip may not install system-wide on this host)..."
+    apt_run "apt-get install -y python3-requests" || true
+  fi
+fi
 if ! python3 -c "from google.protobuf.internal import builder" >/dev/null 2>&1; then
   echo "Installing protobuf>=3.20 for system python3 (model-conversion Startup script)..."
   run_cmd "python3 -m pip install --upgrade 'protobuf>=3.20,<5'" || \

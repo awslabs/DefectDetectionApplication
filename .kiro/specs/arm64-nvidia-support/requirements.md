@@ -113,9 +113,10 @@ A spike on the Reference_Device (task 1, recorded in `verification-notes.md`) sh
 2. WHEN the host is detected as `arm64_nvidia` and Docker is installed, THE Station_Setup SHALL verify that a container started with all GPUs requested can run `nvidia-smi`.
 3. IF that verification fails, THEN THE Station_Setup SHALL stop before it provisions the Greengrass core device, with a message naming the NVIDIA driver, the NVIDIA Container Toolkit and Docker's GPU support as the prerequisites, and SHALL include the error of the failed container.
 4. WHEN the host is detected as `arm64_nvidia`, THE Station_Setup SHALL NOT run the steps it reserves for L4T hosts.
-5. WHEN the host is detected as any other Target_Architecture, THE Station_Setup SHALL perform the steps it performs today, apart from the systemd check of criterion 1 and the messages of criteria 6 and 7.
+5. WHEN the host is detected as any other Target_Architecture, THE Station_Setup SHALL perform the steps it performs today, apart from the systemd check of criterion 1, the messages of criteria 6 and 7, and the packages of criterion 8.
 6. WHEN an aarch64 host without L4T has an NVIDIA GPU whose compute capability is not a Supported_Compute_Capability, THE Station_Setup SHALL state that the GPU LocalServer does not support that GPU and that the device is set up for the CPU LocalServer.
 7. WHERE the host runs under WSL2, THE Station_Setup SHALL print the WSL settings that the documentation lists for a device, and SHALL NOT read or change files on the Windows side.
+8. WHERE the distribution manages the packages of the host's system Python (PEP 668, as on Ubuntu 24.04), THE Station_Setup SHALL install the `protobuf` and `requests` packages that the host scripts of model components need from the distribution's packages before it tries pip, and SHALL warn as it does today when the system Python still lacks one of them.
 
 ### Requirement 7: Portal Architecture Vocabulary and Deployment Compatibility
 

@@ -116,6 +116,10 @@ Feature floors are entered after the validation, in a separate change (task 17).
     - **Property 8: Detection accepts what the image is built for**
     - In `test/backend-test/build_save_pkgs/test_build_target_derivation.py`: the list in `detect_arch.sh` equals `ARM64_NVIDIA_COMPUTE_CAPS` in `scripts/build-target-derivation.sh`, and for generated lists of capabilities that a stubbed `nvidia-smi` reports, detection prints `arm64_nvidia` exactly when the list is not empty and every entry is in the Derivation_Helper's list
     - **Validates: Requirements 5.1, 5.7, 5.8**
+  - [x] 6.8 Install the system Python's packages from the distribution where pip may not (added after task 16.2)
+    - `station_install/setup_station.sh`: before the two pip installs for the system `python3`, on a host whose distribution manages its packages (PEP 668), install `python3-protobuf` and `python3-requests` with apt when the import fails; the two pip blocks are unchanged
+    - `station_install/quick_setup/tests/setup_station_system_python_section.bats`, and the script's baselines re-captured by their protocols
+    - _Requirements: 6.8, 12.3_
 
 - [x] 7. Portal build target
   - [x] 7.1 Define `ARM64_NVIDIA` in `edge-cv-portal/backend/functions/build_domain.py`

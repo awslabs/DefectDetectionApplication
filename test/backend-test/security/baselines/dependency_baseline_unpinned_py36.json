@@ -9,7 +9,7 @@
     {
       "file": "station_install/setup_station.sh",
       "has_version_pin": false,
-      "lineno": 687,
+      "lineno": 711,
       "text": "  run_cmd \"python3 -m pip install --upgrade requests\" || \\"
     },
     {

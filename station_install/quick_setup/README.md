@@ -267,6 +267,20 @@ to the terminal, so the message that names the prerequisite is in that log.
 This block and the `arm64_nvidia` detection have not run on a device yet. The
 device validation of the `arm64-nvidia-support` spec is their first run.
 
+## Packages for the system Python
+
+A model component's Startup and Shutdown run `/aws_dda/model_convertor.py` and
+`/aws_dda/convert_model_cleanup.py` on the host with the system `python3`, which
+needs protobuf 3.20 or later and requests for them. `setup_station.sh` installs
+both with pip when the system `python3` cannot import them.
+
+Where the distribution manages the system Python's packages (PEP 668: an
+`EXTERNALLY-MANAGED` marker beside the standard library, Ubuntu 23.04 and
+later), pip refuses a system-wide install. On such a host the script first
+installs the distribution's `python3-protobuf` and `python3-requests` with
+`apt-get`. When that fails it tries pip as on every other host, and the setup
+ends with the warning that model deployments may fail.
+
 ## Files
 
 | File            | Purpose                                                              |
