@@ -57,7 +57,6 @@ from .anomaly_invocation import (
     LLM_REFERENCE_PORT,
     coerce_parameter_value,
     normalize_system_prompt,
-    policy_int,
     resolve_max_image_dimension,
     resolve_output_token_budget,
     sends_images,
@@ -258,7 +257,10 @@ def resolve_nibbler_reasoning_effort(raw: Any) -> Tuple[str, Optional[str]]:
     return NIBBLER_DEFAULT_REASONING_EFFORT, notice
 
 
-def resolve_nibbler_timeout(raw: Any) -> int:
+def resolve_nibbler_timeout(
+    raw: Any,
+    notice_sink: Optional[Callable[[str], None]] = None,
+) -> int:
     """Resolve a configured ``timeout_s`` into the seconds to wait for
     the server's answer.
 
@@ -267,15 +269,29 @@ def resolve_nibbler_timeout(raw: Any) -> int:
     otherwise the integer value, never below
     :data:`NIBBLER_MIN_TIMEOUT_SEC` and never above
     :data:`NIBBLER_MAX_TIMEOUT_SEC`.
+
+    ``notice_sink``, when supplied, is called once with a notice naming
+    the rejected value when ``raw`` is replaced by the default because it
+    cannot be used: a bool, a value ``int()`` refuses or an infinite
+    number. An absent or blank value, a usable number, a clamped number
+    and a cut fraction are not reported. The module itself never logs.
     """
-    if isinstance(raw, bool):
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
         return NIBBLER_DEFAULT_TIMEOUT_SEC
     try:
-        seconds = policy_int(
-            raw, NIBBLER_DEFAULT_TIMEOUT_SEC, NIBBLER_MIN_TIMEOUT_SEC)
-    except OverflowError:
+        if isinstance(raw, bool):
+            raise ValueError(raw)
+        seconds = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        if notice_sink is not None:
+            notice_sink(
+                "invalid timeout_s value {0!r} (expected a whole number of "
+                "seconds from {1} to {2}); substituting the default of "
+                "{3} s".format(
+                    raw, NIBBLER_MIN_TIMEOUT_SEC, NIBBLER_MAX_TIMEOUT_SEC,
+                    NIBBLER_DEFAULT_TIMEOUT_SEC))
         return NIBBLER_DEFAULT_TIMEOUT_SEC
-    return min(seconds, NIBBLER_MAX_TIMEOUT_SEC)
+    return min(max(NIBBLER_MIN_TIMEOUT_SEC, seconds), NIBBLER_MAX_TIMEOUT_SEC)
 
 
 def normalize_api_key_file(raw: Any) -> Optional[str]:

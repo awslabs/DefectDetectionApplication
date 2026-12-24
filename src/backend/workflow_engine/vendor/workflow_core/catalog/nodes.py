@@ -3205,8 +3205,10 @@ NIBBLER_INFERENCE = NodeTypeDescriptor(
                                       "http://127.0.0.1:8086/v1",
                                       "http://192.168.1.50:8085/v1"]),
         # Free text, not a model registry reference (and therefore not named
-        # ``modelName``): a new Nibbler model or a server alias needs no
-        # catalog release.
+        # ``modelName``): a new Nibbler model needs no catalog release. The
+        # name has to be the one the server reports for itself: the node
+        # compares the two and records an error when they differ, so an alias
+        # the server does not report cannot be used.
         ParameterDescriptor("model", "string", required=True,
                             default=NIBBLER_DEFAULT_MODEL,
                             constraints={"min_length": 1, "regex": r"\S"},

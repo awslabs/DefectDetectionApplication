@@ -398,6 +398,33 @@ class TestResolveTimeout:
             assert type(seconds) is int
             assert 1 <= seconds <= 600
 
+    @pytest.mark.parametrize("raw", [
+        "abc", "2.5", [], {}, True, False,
+        float("inf"), float("-inf"), float("nan")])
+    def test_a_value_that_cannot_be_used_gives_one_notice(self, raw):
+        notices = []
+
+        assert resolve_nibbler_timeout(raw, notices.append) == 60
+
+        assert notices == [
+            "invalid timeout_s value {0!r} (expected a whole number of "
+            "seconds from 1 to 600); substituting the default of "
+            "60 s".format(raw)]
+
+    @pytest.mark.parametrize("raw, expected", [
+        (None, 60), ("", 60), ("   ", 60),
+        (60, 60), ("30", 30), (" 45 ", 45), (2.7, 2),
+        (0, 1), ("-10", 1), (601, 600), ("86400", 600)])
+    def test_an_absent_blank_usable_or_clamped_value_gives_no_notice(
+        self, raw, expected
+    ):
+        notices = []
+
+        assert resolve_nibbler_timeout(
+            raw, notice_sink=notices.append) == expected
+
+        assert notices == []
+
 
 # ---------------------------------------------------------------------------
 # The key file and the key

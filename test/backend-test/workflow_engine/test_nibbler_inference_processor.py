@@ -675,10 +675,13 @@ class TestAnomalyMode:
         metadata = run(document, {"is_anomalous": False, "confidence": 0.5})
 
         result = metadata[METADATA_SECTION]["nib1"]
-        # The verdict parser's message, with the answer kept.
+        # The node's own reason, not the verdict parser's message, with
+        # an excerpt of the answer; the answer is kept.
         assert result["error"].startswith(
-            "Bedrock response did not contain the expected JSON object")
+            "the model's answer did not contain the expected JSON object "
+            '{"is_anomalous": ..., "confidence": ...}: ')
         assert "The part looks fine to me." in result["error"]
+        assert "Bedrock" not in result["error"]
         assert result["generated_text"] == "The part looks fine to me."
         assert "is_anomalous" not in result
         assert "confidence" not in result
@@ -1560,6 +1563,32 @@ class TestProcessContract:
         assert second.url() == "http://127.0.0.1:8086/v1/chat/completions"
         # A timeout the Portal would have refused falls back to 60 s.
         assert second_keywords == {"api_key": None, "timeout_s": 60}
+
+    def test_a_timeout_that_cannot_be_used_falls_back_with_a_warning(
+        self, caplog
+    ):
+        calls = []
+
+        def invoker(invocation, **keywords):
+            calls.append(keywords)
+            return 200, json.dumps({
+                "model": invocation.model,
+                "choices": [{"message": {"content": "from the invoker"},
+                             "finish_reason": "stop"}],
+            }).encode("utf-8")
+
+        document = make_document(
+            nibbler_binding(
+                "nib1", "http://127.0.0.1:8085/v1", timeout_s="soon"))
+
+        metadata = NibblerInferenceProcessor(invoker).process(document, {})
+
+        assert_valid_result(metadata[METADATA_SECTION]["nib1"])
+        assert calls == [{"api_key": None, "timeout_s": 60}]
+        warnings = node_log(caplog, logging.WARNING)
+        assert len(warnings) == 1
+        assert warnings[0].startswith(
+            "Nibbler inference node nib1: invalid timeout_s value 'soon' ")
 
     def test_a_setting_the_portal_would_refuse_falls_back_with_a_warning(
         self, qwen, caplog

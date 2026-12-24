@@ -552,7 +552,13 @@ class NibblerInferenceProcessor:
                 api_key = read_api_key(key_file)
             except NibblerRequestError as error:
                 return _failure(node_id, str(error))
-        timeout_s = resolve_nibbler_timeout(parameters.get("timeout_s"))
+        timeout_s = resolve_nibbler_timeout(
+            parameters.get("timeout_s"),
+            notice_sink=(
+                lambda notice: logger.warning(
+                    "Nibbler inference node %s: %s", node_id, notice)
+            ),
+        )
         try:
             status, body = self._invoker(
                 invocation, api_key=api_key, timeout_s=timeout_s)
@@ -580,12 +586,18 @@ class NibblerInferenceProcessor:
         if invocation.anomaly_mode:
             try:
                 outcome.update(parse_verdict(answer.text))
-            except ValueError as error:
-                # Recorded, never raised. The parser's message carries an
-                # excerpt of the answer; the answer itself is kept, so
-                # the run metadata shows what the model said.
+            except ValueError:
+                # Recorded, never raised. The reason is the node's own
+                # text, not the shared parser's message, which names
+                # Bedrock. It carries an excerpt of the answer; the
+                # answer itself is kept, so the run metadata shows what
+                # the model said.
                 outcome = _failure(
-                    node_id, str(error), api_key,
+                    node_id,
+                    "the model's answer did not contain the expected JSON "
+                    "object {{\"is_anomalous\": ..., \"confidence\": ...}}: "
+                    "{0!r}".format((answer.text or "")[:200]),
+                    api_key,
                     generated_text=answer.text)
         if answer.model is not None:
             outcome["model"] = answer.model
