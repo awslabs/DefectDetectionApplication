@@ -301,6 +301,16 @@ WORKFLOW_RFDETR_SEG_MIN_LOCAL_SERVER_VERSIONS = _parse_min_versions_map(
 # an arch with no entry FAILS CLOSED (reject), and so does the empty map.
 WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS = _parse_min_versions_map(
     'WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS')
+# The Nibbler Inference FEATURE floor: the minimum LocalServer version per
+# architecture whose workflow engine runs nibbler_inference bindings (an
+# older one skips the node and still shows it as successful). Read from the
+# SAME environment map the Component_Packager reads
+# (workflow_packaging.NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS),
+# per-deployment configuration set by compute-stack.ts on both Lambdas, and
+# like the Layout_Check floor NOT passed through _fill_missing_arch_floors:
+# an arch with no entry FAILS CLOSED (reject), and so does the empty map.
+WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS = _parse_min_versions_map(
+    'WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS')
 
 # Minimum Greengrass Nucleus version required for DDA components
 # Nucleus is already installed on the device — we don't pin versions in deployments.
@@ -3508,10 +3518,10 @@ def local_server_component_arch(component_name):
     # x86_64_nvidia key, while the packager reads x86_64_nvidia as a
     # .amd64Nvidia version (workflow_packaging.ARCH_TO_LOCAL_SERVER_COMPONENT).
     # The two agree only while x86_64 and x86_64_nvidia carry the same base
-    # floor and x86_64_nvidia has no stream, Seg or Layout floor entry,
-    # committed or per-deployment. Whoever makes the base floors differ or
-    # enters an x86_64_nvidia feature floor must resolve the GPU build to
-    # x86_64_nvidia here in the same change, and add that id to
+    # floor and x86_64_nvidia has no stream, Seg, Layout or Nibbler floor
+    # entry, committed or per-deployment. Whoever makes the base floors
+    # differ or enters an x86_64_nvidia feature floor must resolve the GPU
+    # build to x86_64_nvidia here in the same change, and add that id to
     # LOCAL_SERVER_ARCH_IDS.
     if 'amd64' in suffix or 'x86' in suffix:
         return 'x86_64'
@@ -3585,12 +3595,26 @@ def layout_check_feature_floor_for(arch):
     return WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS.get(arch)
 
 
+def nibbler_inference_feature_floor_for(arch):
+    """The Nibbler Inference FEATURE floor for ``arch``, or None when that
+    architecture has no LocalServer build known to run nibbler_inference
+    nodes.
+
+    None is a rejection, never a pass, for the reason stream_feature_floor_
+    for gives. Mirrors the packager's min_local_server_version_for(arch,
+    nibbler_inference=True), which raises PackagingError in the same
+    situation.
+    """
+    return WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS.get(arch)
+
+
 def check_local_server_compatibility(greengrass_client, thing_names,
                                      min_local_server_version,
                                      min_versions_by_arch=None,
                                      stream_features=False,
                                      rfdetr_seg=False,
-                                     layout_check=False):
+                                     layout_check=False,
+                                     nibbler_inference=False):
     """
     Pre-submit compatibility check (Requirement 8.4): compare each target
     device's installed LocalServer component version against the
@@ -3643,6 +3667,14 @@ def check_local_server_compatibility(greengrass_client, thing_names,
     rejected outright, also under a per-version override, and a device
     below the floor rejected with the installed and required versions.
     ``layout_check=False`` (the default) changes nothing.
+    ``nibbler_inference=True`` (the workflow has a ``nibbler_inference``
+    node — the packager records this on the version item as
+    ``has_nibbler_inference``) applies the Nibbler Inference feature floor
+    (WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS) by the same
+    rule: raised to the maximum, a device whose arch carries no entry
+    rejected outright, also under a per-version override, and a device
+    below the floor rejected with the installed and required versions.
+    ``nibbler_inference=False`` (the default) changes nothing.
     """
     incompatible = []
     by_arch = min_versions_by_arch or {}
@@ -3732,6 +3764,26 @@ def check_local_server_compatibility(greengrass_client, thing_names,
                 })
                 continue
             effective_min = max(effective_min, layout_floor, key=_version_key)
+        if nibbler_inference:
+            nibbler_floor = nibbler_inference_feature_floor_for(arch)
+            if nibbler_floor is None:
+                # No build of this lineage is known to run nibbler_inference:
+                # there is no version to name, so the reason names the arch.
+                incompatible.append({
+                    'device': thing_name,
+                    'local_server_version': installed,
+                    'min_local_server_version': None,
+                    'reason': (
+                        'This workflow uses a nibbler_inference node, which '
+                        'requires a LocalServer build that supports it; '
+                        'no supported LocalServer version is configured '
+                        'for this device'
+                        + (f" (architecture '{arch}')" if arch else
+                           ' (its LocalServer architecture could not be '
+                           'determined)'))
+                })
+                continue
+            effective_min = max(effective_min, nibbler_floor, key=_version_key)
         if _version_key(installed) < _version_key(effective_min):
             incompatible.append({
                 'device': thing_name,
@@ -4760,12 +4812,17 @@ def create_workflow_deployment(body, user):
         # definition has a layout_check node, and the same rule applies.
         # Absent/false (every other workflow) resolves exactly as before.
         layout_check = bool(version_item.get('has_layout_check'))
+        # Nibbler Inference feature floor: the packager records
+        # has_nibbler_inference when the definition has a nibbler_inference
+        # node, and the same rule applies. Absent/false (every other
+        # workflow) resolves exactly as before.
+        nibbler_inference = bool(version_item.get('has_nibbler_inference'))
         resolved_devices = resolve_target_thing_names(
             iot_client, target_devices, target_thing_group)
         incompatible = check_local_server_compatibility(
             greengrass_client, resolved_devices, min_local_server, by_arch,
             stream_features=stream_features, rfdetr_seg=rfdetr_seg,
-            layout_check=layout_check)
+            layout_check=layout_check, nibbler_inference=nibbler_inference)
         if incompatible:
             details = {
                 'workflow_id': workflow_id,
@@ -4796,6 +4853,12 @@ def create_workflow_deployment(body, user):
                 details['layout_check'] = True
                 details['layout_check_min_local_server_versions'] = dict(
                     WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS)
+            if nibbler_inference:
+                # Likewise only for a workflow with a nibbler_inference
+                # node: the configured Nibbler Inference floor.
+                details['nibbler_inference'] = True
+                details['nibbler_inference_min_local_server_versions'] = dict(
+                    WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS)
             return _workflow_error(
                 409, 'INCOMPATIBLE_LOCAL_SERVER',
                 'One or more target devices do not have a LocalServer '

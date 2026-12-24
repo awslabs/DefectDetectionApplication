@@ -6,15 +6,21 @@ route serves the node (functions/workflow_validation.py).
 The Nibbler node is a client of a server that already runs. Unlike
 ``llm_inference`` it has no vLLM architecture gate, no ``has_llm_inference``
 discriminator, no model registry reference (so no model component
-dependency) and no model-name rewrite. Covered here, with no production
-change under functions/:
+dependency) and no model-name rewrite. The one packaging rule of its own is
+the Nibbler Inference feature floor: the packager refuses the workflow for
+an architecture without a floor entry and records ``has_nibbler_inference``
+(``test_nibbler_inference_feature_floor.py`` holds the floor's cases). The
+floor is per-deployment configuration with no value in the tree, so every
+packaging case here sets it for the architectures it packages. Covered
+here:
 
 1. One packaging request for every device architecture returns 201, and
    so does a request for ``arm64_nvidia`` alone, whose recipe depends on
-   the ``aws.edgeml.dda.LocalServer.arm64Nvidia`` component and on no
-   other LocalServer.
-2. The version item records ``has_llm_inference`` false and the packaged
-   architecture list of the request.
+   the ``aws.edgeml.dda.LocalServer.arm64Nvidia`` component, at the
+   floor's version, and on no other LocalServer.
+2. The version item records ``has_llm_inference`` false,
+   ``has_nibbler_inference`` true and the packaged architecture list of
+   the request.
 3. Each architecture's stored compiled document carries one
    ``nibbler_inference`` executor binding with ``base_url`` and ``model`` at
    their defaults and a ``{work_dir}``-rooted ``capturePaths["in"]``.
@@ -44,6 +50,10 @@ PARAMETER_NAMES = [
     "anomaly_mode", "send_images", "max_image_dimension", "reasoning_effort",
     "max_tokens", "temperature", "top_p", "timeout_s",
 ]
+
+#: The version the packaging cases enter as the Nibbler Inference floor. It
+#: stands for the first LocalServer build that has the node.
+NIBBLER_FLOOR_VERSION = "1.0.3"
 
 
 # --------------------------------------------------------------------------
@@ -84,6 +94,15 @@ def device_architectures():
     from workflow_core.catalog import DEVICE_ARCHITECTURES
 
     return list(DEVICE_ARCHITECTURES)
+
+
+def set_nibbler_floor(packaging, monkeypatch, architectures):
+    """Enter the Nibbler Inference floor for ``architectures``. Without an
+    entry the packager refuses a workflow with the node for that
+    architecture, and the tree holds no entry."""
+    monkeypatch.setattr(
+        packaging, "NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS",
+        {arch: NIBBLER_FLOOR_VERSION for arch in architectures})
 
 
 def nibbler_definition(**nibbler_parameters):
@@ -213,6 +232,7 @@ class TestPackagingForEveryDeviceArchitecture:
     def packaged(self, env, packaging, monkeypatch):
         """The workflow packaged for every device architecture in one
         request."""
+        set_nibbler_floor(packaging, monkeypatch, device_architectures())
         harness = NibblerPackagingEnv(env, packaging, monkeypatch,
                                       nibbler_definition())
         status, payload = harness.package(device_architectures())
@@ -223,6 +243,7 @@ class TestPackagingForEveryDeviceArchitecture:
             self, env, packaging, monkeypatch):
         architectures = device_architectures()
         assert "arm64_nvidia" in architectures
+        set_nibbler_floor(packaging, monkeypatch, architectures)
         harness = NibblerPackagingEnv(env, packaging, monkeypatch,
                                       nibbler_definition())
         status, payload = harness.package(architectures)
@@ -237,13 +258,15 @@ class TestPackagingForEveryDeviceArchitecture:
                     if name.startswith("model-")]
 
     def test_packages_for_arm64_nvidia_alone(self, env, packaging, monkeypatch):
+        set_nibbler_floor(packaging, monkeypatch, ["arm64_nvidia"])
         harness = NibblerPackagingEnv(env, packaging, monkeypatch,
                                       nibbler_definition())
         status, payload = harness.package(["arm64_nvidia"])
         assert status == 201, payload
         assert payload["architectures"] == ["arm64_nvidia"]
         # A single-architecture component depends on that architecture's
-        # LocalServer: here the arm64Nvidia one, and no other.
+        # LocalServer: here the arm64Nvidia one, and no other, from the
+        # floor's version on.
         recipe = json.loads(harness.greengrass.create_component_version
                             .call_args.kwargs["inlineRecipe"])
         local_servers = {
@@ -253,6 +276,8 @@ class TestPackagingForEveryDeviceArchitecture:
         assert list(local_servers) == ["aws.edgeml.dda.LocalServer.arm64Nvidia"]
         assert local_servers["aws.edgeml.dda.LocalServer.arm64Nvidia"][
             "DependencyType"] == "HARD"
+        assert local_servers["aws.edgeml.dda.LocalServer.arm64Nvidia"][
+            "VersionRequirement"] == ">=" + NIBBLER_FLOOR_VERSION
         document = harness.compiled_document("arm64_nvidia")
         assert document["targetArch"] == "arm64_nvidia"
         assert len([b for b in document["executorBindings"]
@@ -264,6 +289,7 @@ class TestPackagingForEveryDeviceArchitecture:
             self, packaged):
         item = packaged.version_item()
         assert item["has_llm_inference"] is False
+        assert item["has_nibbler_inference"] is True
         assert item["packaged_architectures"] == device_architectures()
         assert sorted(item["compiled_arch_keys"]) == \
             sorted(device_architectures())
@@ -299,6 +325,7 @@ class TestPackagingForEveryDeviceArchitecture:
 
     def test_a_configured_model_name_is_stored_as_it_was_entered(
             self, env, packaging, monkeypatch):
+        set_nibbler_floor(packaging, monkeypatch, ["x86_64", "arm64_jp6"])
         harness = NibblerPackagingEnv(
             env, packaging, monkeypatch,
             nibbler_definition(base_url="http://192.168.1.50:8086/v1",

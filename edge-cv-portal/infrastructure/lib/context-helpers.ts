@@ -379,6 +379,9 @@ export const LAYOUT_CHECK_FLOOR_SSM_PARAMETER = '/dda-portal/layout-check-min-lo
 /** SSM parameter bin/app.ts falls back to for `rfdetrSegMinLocalServerVersions`. */
 export const RFDETR_SEG_FLOOR_SSM_PARAMETER = '/dda-portal/rfdetr-seg-min-local-server-versions';
 
+/** SSM parameter bin/app.ts falls back to for `nibblerInferenceMinLocalServerVersions`. */
+export const NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER = '/dda-portal/nibbler-inference-min-local-server-versions';
+
 /**
  * The default context value of a per-deployment floor key: the shell variable
  * `envVar` first, else the SSM parameter `ssmParameter`, else undefined (the
@@ -467,6 +470,35 @@ export function layoutCheckFloorDefault(
  *  packager and the deployment gate refuse every Layout_Check workflow. */
 export function parseLayoutCheckFloor(value: unknown): Record<string, string> {
   return parseMinVersionsFloor('layoutCheckMinLocalServerVersions', LAYOUT_CHECK_FLOOR_SSM_PARAMETER, value) ?? {};
+}
+
+/** The default `nibblerInferenceMinLocalServerVersions` context: env
+ *  `NIBBLER_INFERENCE_FLOOR` (distinct from the Lambda variable, so a
+ *  developer's shell cannot leak into the infra tests), then
+ *  {@link NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER}. */
+export function nibblerInferenceFloorDefault(
+  env: Record<string, string | undefined>,
+  readSsmParameter: (name: string) => string | undefined,
+): string | undefined {
+  return minVersionsFloorDefault(
+    'NIBBLER_INFERENCE_FLOOR',
+    NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
+    env,
+    readSsmParameter,
+  );
+}
+
+/** The Nibbler Inference floor map; absent (or blank) is `{}`: no floor, so
+ *  the packager and the deployment gate refuse every workflow with a
+ *  `nibbler_inference` node. */
+export function parseNibblerInferenceFloor(value: unknown): Record<string, string> {
+  return (
+    parseMinVersionsFloor(
+      'nibblerInferenceMinLocalServerVersions',
+      NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
+      value,
+    ) ?? {}
+  );
 }
 
 /** The default `rfdetrSegMinLocalServerVersions` context: env

@@ -107,7 +107,8 @@ class TestNibblerInferenceParameters:
                       "Qwen4-35B-A3B", "Mistral 5 Nano", "mirrored networking",
                       "local network access", "IP address or localhost",
                       'CHANGELOG entry "Nibbler Inference workflow node"',
-                      "an older one skips the node"):
+                      "an older one skips the node",
+                      "LocalServer floor for the node"):
             assert token in param.description, token
 
     def test_model(self):

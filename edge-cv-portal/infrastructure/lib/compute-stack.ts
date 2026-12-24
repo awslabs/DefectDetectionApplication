@@ -39,6 +39,7 @@ import {
   nameSuffix,
   parseLayoutCheckFloor,
   parseMinVersionsFloor,
+  parseNibblerInferenceFloor,
   portalRegistryEnforced,
   RFDETR_SEG_FLOOR_SSM_PARAMETER,
   rfDetrSegEnabled,
@@ -777,13 +778,14 @@ export class ComputeStack extends cdk.Stack {
       // the packager's. The pre-submit deployment gate does not follow it:
       // deployments.local_server_component_arch classifies an installed
       // .amd64Nvidia as x86_64, so for a GPU device the gate reads the x86_64
-      // key of this map and of the stream, Seg and Layout floor maps below,
-      // and never an x86_64_nvidia key. Packager and gate agree only while
-      // x86_64 and x86_64_nvidia carry the same value here and x86_64_nvidia
-      // has no entry in a feature floor map. Whoever makes the two values
-      // differ, or enters an x86_64_nvidia feature floor (a literal below, or
-      // a key in a configured rfdetrSegMinLocalServerVersions or
-      // layoutCheckMinLocalServerVersions map), has to change that
+      // key of this map and of the stream, Seg, Layout and Nibbler floor maps
+      // below, and never an x86_64_nvidia key. Packager and gate agree only
+      // while x86_64 and x86_64_nvidia carry the same value here and
+      // x86_64_nvidia has no entry in a feature floor map. Whoever makes the
+      // two values differ, or enters an x86_64_nvidia feature floor (a literal
+      // below, or a key in a configured rfdetrSegMinLocalServerVersions,
+      // layoutCheckMinLocalServerVersions or
+      // nibblerInferenceMinLocalServerVersions map), has to change that
       // classification in the same change.
       // arm64_nvidia floors the .arm64Nvidia lineage (arm64 hosts with an
       // NVIDIA GPU and no Jetson Linux; arm64-nvidia-support Requirements
@@ -935,6 +937,24 @@ export class ComputeStack extends cdk.Stack {
     const layoutCheckFeatureFloorEnvironment = {
       WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify(
         parseLayoutCheckFloor(this.node.tryGetContext('layoutCheckMinLocalServerVersions')),
+      ),
+    };
+    // The Nibbler Inference FEATURE floor: per arch, the first LocalServer
+    // build whose workflow engine runs nibbler_inference bindings. An older
+    // LocalServer skips the node and still shows it as successful. Greengrass
+    // versions are per account, so the value is per-deployment configuration
+    // (-c nibblerInferenceMinLocalServerVersions, default env
+    // NIBBLER_INFERENCE_FLOOR, then SSM
+    // /dda-portal/nibbler-inference-min-local-server-versions) and there is
+    // no literal here. Absent or blank is {}, which FAILS CLOSED: a workflow
+    // with a nibbler_inference node is refused for every arch with
+    // NIBBLER_INFERENCE_UNSUPPORTED_ARCH. Carried by the same two Lambdas as
+    // the Layout_Check floor. An x86_64_nvidia key in the configured map is
+    // read by the packager alone until the gate's classification changes (the
+    // x86_64 / x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above).
+    const nibblerInferenceFeatureFloorEnvironment = {
+      WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify(
+        parseNibblerInferenceFloor(this.node.tryGetContext('nibblerInferenceMinLocalServerVersions')),
       ),
     };
 
@@ -1450,6 +1470,7 @@ export class ComputeStack extends cdk.Stack {
         ...streamCameraFeatureFloorEnvironment,
         ...rfDetrSegFeatureFloorEnvironment,
         ...layoutCheckFeatureFloorEnvironment,
+        ...nibblerInferenceFeatureFloorEnvironment,
         CODE_VERSION: '2025-01-04-deployments',
       },
       // workflow_core: the manual-override path of validate_camera_bindings
@@ -3493,6 +3514,7 @@ export class ComputeStack extends cdk.Stack {
         ...streamCameraFeatureFloorEnvironment,
         ...rfDetrSegFeatureFloorEnvironment,
         ...layoutCheckFeatureFloorEnvironment,
+        ...nibblerInferenceFeatureFloorEnvironment,
         CODE_VERSION: '2025-01-25-workflow-packaging',
       },
       layers: [sharedLayer, workflowCoreLayer],

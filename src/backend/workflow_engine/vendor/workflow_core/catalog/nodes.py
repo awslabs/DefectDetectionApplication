@@ -3196,8 +3196,11 @@ NIBBLER_INFERENCE = NodeTypeDescriptor(
                                         "without an API key answers only requests addressed by IP "
                                         "address or localhost. Needs a LocalServer built from the "
                                         "release in the Portal CHANGELOG entry \"Nibbler Inference "
-                                        "workflow node\", or a later one; an older one skips the "
-                                        "node and still shows it as successful.",
+                                        "workflow node\", or a later one: an older one skips the "
+                                        "node and still shows it as successful, so the Portal "
+                                        "packages a workflow with this node only for an "
+                                        "architecture that has a LocalServer floor for the node "
+                                        "and deploys it only to a device at or above that floor.",
                             examples=["http://127.0.0.1:8085/v1",
                                       "http://127.0.0.1:8086/v1",
                                       "http://192.168.1.50:8085/v1"]),

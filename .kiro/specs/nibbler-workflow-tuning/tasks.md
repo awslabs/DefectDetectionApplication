@@ -17,7 +17,7 @@ Property tests are tagged `Feature: nibbler-workflow-tuning, Property {number}: 
 
 - [ ] 1. Confirm the prerequisites and the open questions
   - [ ] 1.1 Confirm that the LocalServer version floor for the `nibbler_inference` node exists
-    - Look for the node's floor in `edge-cv-portal/backend/functions/workflow_packaging.py` and `edge-cv-portal/backend/functions/deployments.py`, beside the floors of the other node types. The branch `feat/nibbler-node` does not have one. Stop and report when it is missing: it is separate work and comes first.
+    - Look for the node's floor in `edge-cv-portal/backend/functions/workflow_packaging.py` and `edge-cv-portal/backend/functions/deployments.py`, beside the floors of the other node types. The branch has one (`NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS`, `nibbler_inference_feature_floor_for`). Stop and report when it is missing: it is separate work and comes first.
     - _Requirements: 10.1_
   - [ ] 1.2 Get the owner's answers to the open questions of the requirements document
     - Questions 1 to 7. The tasks below are written to the "Written to" answers. Another answer to question 1, 2, 3, 4 or 7 changes tasks 3, 4, 5, 7 or 8; rewrite them before starting.

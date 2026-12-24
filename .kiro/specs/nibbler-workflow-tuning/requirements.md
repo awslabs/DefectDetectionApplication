@@ -19,7 +19,7 @@ What was not validated on that branch, and therefore is not known to hold for th
 - **A server with an API key.** The key file path, the Bearer header and the 401 answer are covered by the stand-in only.
 - **A run inside a LocalServer on a device.** The node's engine code was run by the test suites on a development host. No LocalServer component was built from the branch.
 
-Two more facts shape the requirements. The Portal cannot reach a Nibbler server: the server listens on the device itself or on the device's local network, and without an API key it answers only requests addressed by IP address or `localhost`. And the branch has no LocalServer version floor for the node, so a LocalServer built before the branch skips the binding and shows the node as successful.
+Two more facts shape the requirements. The Portal cannot reach a Nibbler server: the server listens on the device itself or on the device's local network, and without an API key it answers only requests addressed by IP address or `localhost`. And a LocalServer built before the branch skips the binding and shows the node as successful, which is why the node has a LocalServer version floor: the Portal packages and deploys a workflow with the node only against a LocalServer at or above the floor configured for the deployment.
 
 ## Glossary
 
@@ -188,7 +188,7 @@ Terms of `.kiro/specs/quality-prompt-tuning/requirements.md` keep their meaning:
 
 #### Acceptance Criteria
 
-1. THE LocalServer version floor for the `nibbler_inference` node SHALL exist in the packaging and deployment checks before this feature is released; the branch `feat/nibbler-node` does not have it.
+1. THE LocalServer version floor for the `nibbler_inference` node SHALL exist in the packaging and deployment checks before this feature is released. The branch `feat/nibbler-node` has it: the `nibbler_inference` floor of `edge-cv-portal/backend/functions/workflow_packaging.py` and `edge-cv-portal/backend/functions/deployments.py`, configured per deployment as `nibblerInferenceMinLocalServerVersions`.
 2. THE Tuning_API SHALL offer for a Score_Run only devices that exported samples for the node, which only a LocalServer with this feature does.
 3. THE user guide SHALL name the Portal CHANGELOG entry from whose release on a LocalServer exports samples and scores candidates for a Nibbler node.
 4. THE feature SHALL be run on a device from a built LocalServer component before it is called done, as `.kiro/steering/builds.md` asks.

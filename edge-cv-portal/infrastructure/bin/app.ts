@@ -22,6 +22,7 @@ import {
   detectorExportImageDefault,
   enforcementRefusalMessage,
   layoutCheckFloorDefault,
+  nibblerInferenceFloorDefault,
   rfDetrSegFloorDefault,
   legacyRolesAcknowledged,
   assistantEnabled,
@@ -54,10 +55,12 @@ function readSsmParameter(name: string): string {
 // always wins, so an explicit (even blank) -c behaves exactly as before. It
 // stops routine flag-less deploys from resetting the configured Export_Image.
 // The per-deployment LocalServer feature floors (car-assembly-check design
-// §7, DD9) take the same kind of default: env LAYOUT_CHECK_FLOOR / RFDETR_SEG_FLOOR,
-// then SSM /dda-portal/layout-check-min-local-server-versions /
-// /dda-portal/rfdetr-seg-min-local-server-versions. Only defined values enter
-// the default context.
+// §7, DD9) take the same kind of default: env LAYOUT_CHECK_FLOOR / RFDETR_SEG_FLOOR /
+// NIBBLER_INFERENCE_FLOOR, then SSM
+// /dda-portal/layout-check-min-local-server-versions /
+// /dda-portal/rfdetr-seg-min-local-server-versions /
+// /dda-portal/nibbler-inference-min-local-server-versions. Only defined values
+// enter the default context.
 const defaultContext: Record<string, string> = {};
 const detectorExportImageFallback = detectorExportImageDefault(process.env, readSsmParameter);
 if (detectorExportImageFallback) defaultContext.detectorExportImage = detectorExportImageFallback;
@@ -68,6 +71,10 @@ if (layoutCheckFloorFallback !== undefined) {
 const rfDetrSegFloorFallback = rfDetrSegFloorDefault(process.env, readSsmParameter);
 if (rfDetrSegFloorFallback !== undefined) {
   defaultContext.rfdetrSegMinLocalServerVersions = rfDetrSegFloorFallback;
+}
+const nibblerInferenceFloorFallback = nibblerInferenceFloorDefault(process.env, readSsmParameter);
+if (nibblerInferenceFloorFallback !== undefined) {
+  defaultContext.nibblerInferenceMinLocalServerVersions = nibblerInferenceFloorFallback;
 }
 const app = new cdk.App(Object.keys(defaultContext).length > 0 ? { context: defaultContext } : undefined);
 
