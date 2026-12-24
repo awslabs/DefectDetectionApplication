@@ -36,7 +36,8 @@ an image build. Its ``PATH`` holds stub ``git``, ``make``, ``nasm`` and
 stubs call, and nothing else: no real ``git``, ``make``, assembler, compiler
 or package manager can run, and nothing reaches the network. The stub ``git``
 leaves a stub ``configure`` in the tree it checks out, and the stub ``make``
-writes the two programs, which report the version a test gives them.
+writes the two programs, which report the version and list the protocols
+that a test gives them.
 Covered: the manifest reader (nothing runs on a bad row), the prerequisites,
 the commit check, the gate, and a run that installs the two programs.
 
@@ -85,9 +86,24 @@ COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 GATE = "ffmpeg"
 PROGRAMS = ("ffmpeg", "ffprobe")
 # The configure options, all of them: no documentation, no ffplay, no debug
-# symbols, and nothing that changes the licence or asks for shared libraries.
-CONFIGURE_OPTIONS = ("--disable-doc", "--disable-ffplay", "--disable-debug")
+# symbols, no network support, and nothing that changes the licence or asks
+# for shared libraries.
+CONFIGURE_OPTIONS = ("--disable-doc", "--disable-ffplay", "--disable-debug",
+                     "--disable-network")
 LICENCE_OPTIONS = ("--enable-gpl", "--enable-nonfree")
+# The network protocols, of which the gate lets an installed program list
+# none: the protocols that FFmpeg builds only with network support, and the
+# protocols of external network libraries, as of the manifest's release.
+NETWORK_PROTOCOLS = (
+    "amqp", "ffrtmpcrypt", "ffrtmphttp", "ftp", "gopher", "gophers", "http", "httpproxy",
+    "https", "icecast", "ipfs", "ipns", "mmsh", "mmst", "rist", "rtmp", "rtmpe", "rtmps",
+    "rtmpt", "rtmpte", "rtmpts", "rtp", "sctp", "sftp", "smb", "srt", "srtp", "tcp", "tls",
+    "udp", "udplite", "unix", "zmq")
+# The protocols that a build of the manifest's release without network
+# support lists: those it reads with, then those it writes with.
+INPUT_PROTOCOLS = ("async", "cache", "concat", "concatf", "crypto", "data", "fd", "file",
+                   "hls", "pipe", "subfile")
+OUTPUT_PROTOCOLS = ("crypto", "fd", "file", "md5", "pipe", "prompeg", "tee")
 ENABLE_CONDITION = '"$LLAMACPP_ENABLE" = "1"'
 SOURCE_URL = "https://example.invalid/FFmpeg.git"
 # The file tools that the script and the stubs call. A run's PATH holds the
@@ -312,21 +328,33 @@ exit 0
     # Writes the two programs and, beside them, other files that a build
     # leaves in its tree. A program prints the version line of FFmpeg's
     # -version with $STUB_<PROGRAM>_VERSION in it, baked in when the stub is
-    # written, and exits with $STUB_<PROGRAM>_EXIT.
+    # written, and exits with $STUB_<PROGRAM>_EXIT. Run with -protocols, it
+    # prints $STUB_<PROGRAM>_PROTOCOLS instead, baked in likewise, and exits
+    # with $STUB_<PROGRAM>_PROTOCOLS_EXIT.
     "make": r'''#!/bin/bash
 echo "make $*" >> "$STUB_LOG"
 program() {
     cat > "$1" <<EOF
 #!/bin/bash
 echo "\$0 \$*" >> "\$STUB_LOG"
+case " \$* " in
+    *" -protocols "*)
+        cat <<'LISTING'
+$4
+LISTING
+        exit $5
+        ;;
+esac
 echo "$1 version $2 Copyright (c) 2000-2023 the FFmpeg developers"
 echo "built with gcc 11 (stub)"
 exit $3
 EOF
     chmod 755 "$1"
 }
-program ffmpeg "${STUB_FFMPEG_VERSION}" "${STUB_FFMPEG_EXIT:-0}"
-program ffprobe "${STUB_FFPROBE_VERSION}" "${STUB_FFPROBE_EXIT:-0}"
+program ffmpeg "${STUB_FFMPEG_VERSION}" "${STUB_FFMPEG_EXIT:-0}" \
+    "${STUB_FFMPEG_PROTOCOLS}" "${STUB_FFMPEG_PROTOCOLS_EXIT:-0}"
+program ffprobe "${STUB_FFPROBE_VERSION}" "${STUB_FFPROBE_EXIT:-0}" \
+    "${STUB_FFPROBE_PROTOCOLS}" "${STUB_FFPROBE_PROTOCOLS_EXIT:-0}"
 cp ffmpeg ffmpeg_g
 cp ffprobe ffprobe_g
 mkdir -p libavcodec
@@ -367,6 +395,16 @@ def _write_executable(path, text):
     os.chmod(path, 0o755)
 
 
+def protocol_listing(inputs=INPUT_PROTOCOLS, outputs=OUTPUT_PROTOCOLS):
+    """What an FFmpeg program prints for ``-protocols``: a heading, then each
+    protocol's name alone on an indented line under ``Input:`` or
+    ``Output:``."""
+    return "\n".join(["Supported file protocols:", "Input:"]
+                     + [f"  {name}" for name in inputs]
+                     + ["Output:"]
+                     + [f"  {name}" for name in outputs])
+
+
 def run_script(tmp_path, manifest_text=None, withheld=(), build_info=None, **scenario):
     """Run a byte-identical copy of the script for x86_64_nvidia beside
     ``manifest_text`` (default: the real manifest), with a PATH of the stubs
@@ -374,8 +412,8 @@ def run_script(tmp_path, manifest_text=None, withheld=(), build_info=None, **sce
     the stub ``apt-get`` puts each there when the script installs it.
     ``build_info`` is what BUILD_INFO under the prefix holds before the run.
     Unless ``scenario`` overrides them, the stubs check out the manifest
-    commit and build programs that report the manifest's tag, so the gate
-    passes."""
+    commit and build programs that report the manifest's tag and list no
+    network protocol, so the gate passes."""
     layer = tmp_path / DIRECTORY_NAME
     layer.mkdir()
     script = layer / SCRIPT_NAME
@@ -416,6 +454,8 @@ def run_script(tmp_path, manifest_text=None, withheld=(), build_info=None, **sce
         STUB_GIT_HEAD=commit,
         STUB_FFMPEG_VERSION=tag,
         STUB_FFPROBE_VERSION=tag,
+        STUB_FFMPEG_PROTOCOLS=protocol_listing(),
+        STUB_FFPROBE_PROTOCOLS=protocol_listing(),
     )
     env.update(scenario)
     assert BASH, "bash is not on PATH"
@@ -528,14 +568,18 @@ class TestCommitCheck:
 
 
 class TestGate:
-    """The one gate: both installed programs run and report the manifest's
-    release. A failure names the gate and the program."""
+    """The one gate: both installed programs run, report the manifest's
+    release and list no network protocol. A failure names the gate and the
+    program."""
+
+    # How the gate asks a program for its protocols.
+    PROTOCOLS = "-hide_banner -protocols"
 
     @staticmethod
-    def _assert_gate_failed(run, program):
+    def _assert_gate_failed(run, program, options="-version"):
         assert run.returncode != 0, run
         assert f"ERROR: llama.cpp gate {GATE} failed: " in run.stderr, run.stderr
-        assert f"'{run.prefix / 'ffmpeg' / 'bin' / program} -version'" in run.stderr, run.stderr
+        assert f"'{run.prefix / 'ffmpeg' / 'bin' / program} {options}'" in run.stderr, run.stderr
         assert f"llama.cpp gate {GATE} passed" not in run.stdout, run.stdout
 
     @pytest.mark.parametrize("program", PROGRAMS)
@@ -567,6 +611,65 @@ class TestGate:
         assert run.returncode == 0, run.stderr
         assert f"llama.cpp gate {GATE} passed" in run.stdout.splitlines(), run.stdout
 
+    @pytest.mark.parametrize("protocol", NETWORK_PROTOCOLS)
+    def test_a_program_that_lists_a_network_protocol(self, tmp_path, protocol):
+        """One network protocol after the others fails the gate, which names
+        it. The first program has passed by then."""
+        program = PROGRAMS[-1]
+        listing = protocol_listing(inputs=INPUT_PROTOCOLS + (protocol,))
+        run = run_script(tmp_path, **{f"STUB_{program.upper()}_PROTOCOLS": listing})
+        self._assert_gate_failed(run, program, self.PROTOCOLS)
+        assert (f"lists the network protocols: {protocol}; the build must have none"
+                in run.stderr), run.stderr
+
+    @pytest.mark.parametrize("program", PROGRAMS)
+    @pytest.mark.parametrize("direction", ["inputs", "outputs"])
+    def test_a_network_protocol_fails_either_program_in_either_direction(
+            self, tmp_path, program, direction):
+        """Whether the program reads with the protocol or writes with it, and
+        here it stands before the others."""
+        protocol = NETWORK_PROTOCOLS[0]
+        others = {"inputs": INPUT_PROTOCOLS, "outputs": OUTPUT_PROTOCOLS}[direction]
+        listing = protocol_listing(**{direction: (protocol,) + others})
+        run = run_script(tmp_path, **{f"STUB_{program.upper()}_PROTOCOLS": listing})
+        self._assert_gate_failed(run, program, self.PROTOCOLS)
+        assert (f"lists the network protocols: {protocol}; the build must have none"
+                in run.stderr), run.stderr
+
+    def test_every_network_protocol_that_a_program_lists_is_named_once(self, tmp_path):
+        program = PROGRAMS[0]
+        listing = protocol_listing(inputs=INPUT_PROTOCOLS + NETWORK_PROTOCOLS,
+                                   outputs=NETWORK_PROTOCOLS[::-1] + OUTPUT_PROTOCOLS)
+        run = run_script(tmp_path, **{f"STUB_{program.upper()}_PROTOCOLS": listing})
+        self._assert_gate_failed(run, program, self.PROTOCOLS)
+        assert ("lists the network protocols: " + " ".join(NETWORK_PROTOCOLS)
+                + "; the build must have none") in run.stderr, run.stderr
+
+    def test_a_name_that_only_holds_a_network_protocols_name_passes(self, tmp_path):
+        """Names are compared whole."""
+        made_up = (tuple(f"x{name}" for name in NETWORK_PROTOCOLS)
+                   + tuple(f"{name}x" for name in NETWORK_PROTOCOLS))
+        assert not set(made_up) & set(NETWORK_PROTOCOLS)
+        listing = protocol_listing(inputs=INPUT_PROTOCOLS + made_up)
+        run = run_script(tmp_path, STUB_FFMPEG_PROTOCOLS=listing, STUB_FFPROBE_PROTOCOLS=listing)
+        assert run.returncode == 0, run.stderr
+        assert f"llama.cpp gate {GATE} passed" in run.stdout.splitlines(), run.stdout
+
+    @pytest.mark.parametrize("program", PROGRAMS)
+    @pytest.mark.parametrize("listing", ["", protocol_listing(inputs=(), outputs=())],
+                             ids=["nothing", "the-headings-alone"])
+    def test_a_program_that_lists_no_protocol(self, tmp_path, program, listing):
+        """The gate cannot hold a list that it did not read."""
+        run = run_script(tmp_path, **{f"STUB_{program.upper()}_PROTOCOLS": listing})
+        self._assert_gate_failed(run, program, self.PROTOCOLS)
+        assert "lists no protocol" in run.stderr, run.stderr
+
+    @pytest.mark.parametrize("program", PROGRAMS)
+    def test_a_program_that_does_not_print_its_protocols(self, tmp_path, program):
+        run = run_script(tmp_path, **{f"STUB_{program.upper()}_PROTOCOLS_EXIT": "1"})
+        self._assert_gate_failed(run, program, self.PROTOCOLS)
+        assert "exited non-zero" in run.stderr, run.stderr
+
 
 class TestSuccess:
     def test_the_two_programs_are_installed_and_recorded(self, tmp_path):
@@ -594,8 +697,9 @@ class TestSuccess:
         assert not list((tmp_path / "tmp").iterdir()), "the source tree was not deleted"
 
         # Everything that ran, in order: the fetch of the tag, the commit
-        # check, configure with its three options, make, and the gate on the
-        # installed programs. No apt-get, because both prerequisites are there.
+        # check, configure with its four options, make, and the gate on the
+        # installed programs, each one's release and then its protocols. No
+        # apt-get, because both prerequisites are there.
         assert run.log.splitlines() == [
             "git init -q",
             f"git remote add origin {SOURCE_URL}",
@@ -605,5 +709,13 @@ class TestSuccess:
             "configure " + " ".join(CONFIGURE_OPTIONS),
             "make -j 2",
             f"{bin_dir / 'ffmpeg'} -version",
+            f"{bin_dir / 'ffmpeg'} -hide_banner -protocols",
             f"{bin_dir / 'ffprobe'} -version",
+            f"{bin_dir / 'ffprobe'} -hide_banner -protocols",
         ], run.log
+
+        # The gate prints what each program lists, as it read it.
+        listed = " ".join(INPUT_PROTOCOLS + OUTPUT_PROTOCOLS)
+        for program in PROGRAMS:
+            assert (f"{program} lists no network protocol; its protocols: {listed}"
+                    in run.stdout.splitlines()), run.stdout

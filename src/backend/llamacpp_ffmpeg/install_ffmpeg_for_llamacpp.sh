@@ -30,13 +30,13 @@
 #      lacks them, and stops when one is still missing;
 #   3. fetches the tag into a temporary directory and stops unless HEAD is the
 #      manifest commit;
-#   4. configures without documentation, ffplay and debug symbols, and builds
-#      with make;
+#   4. configures without documentation, ffplay, debug symbols and network
+#      support, and builds with make;
 #   5. copies ffmpeg and ffprobe into ffmpeg/bin under the prefix, appends the
 #      tag and the commit to BUILD_INFO there, and deletes the source tree;
-#   6. runs one gate, ffmpeg: both installed programs run and report the
-#      manifest's release. A failed gate stops the image build and names
-#      itself.
+#   6. runs one gate, ffmpeg: both installed programs run, report the
+#      manifest's release and list no network protocol. A failed gate stops
+#      the image build and names itself.
 #
 # The source is built as released, with no patches, and with none of the
 # configure options that change FFmpeg's licence, so the two programs are
@@ -156,13 +156,15 @@ echo "FFmpeg source: tag ${TAG} is commit ${HEAD_COMMIT}, as ffmpeg.manifest pin
 
 # ── 4. Configure and build ─────────────────────────────────────────────────
 # Without documentation, ffplay and debug symbols: the engine runs ffprobe and
-# ffmpeg and nothing else of FFmpeg. No option that changes the licence is
+# ffmpeg and nothing else of FFmpeg. Without network support: the engine
+# gives the two programs their input on a pipe and reads their output from
+# one, and they need nothing else. No option that changes the licence is
 # given, so configure reports the LGPL, version 2.1 or later. No shared
 # libraries are asked for either: configure builds FFmpeg's libraries as
 # static ones by default and links the two programs with them, so the
 # programs need no library path, which the engine's environment does not
 # carry.
-./configure --disable-doc --disable-ffplay --disable-debug
+./configure --disable-doc --disable-ffplay --disable-debug --disable-network
 make -j "${FFMPEG_BUILD_JOBS}"
 
 # ── 5. Install and record ──────────────────────────────────────────────────
@@ -186,13 +188,32 @@ rm -rf "${SRC_DIR}"
 
 # ── 6. Gate ────────────────────────────────────────────────────────────────
 # ffmpeg: both installed programs run with -version and report the manifest's
-# release. The first line of that output reads "<program> version <release>
-# ...", with an n before the release in a build from a git tag. The release
-# must end there: one with a further digit or a further number is another
-# release. The gate prints
+# release, and neither lists a network protocol. The gate prints
 # "llama.cpp gate ffmpeg passed" or stops the image build with
 # "ERROR: llama.cpp gate ffmpeg failed: <detail>".
+#
+# The release: the first line of -version reads "<program> version <release>
+# ...", with an n before the release in a build from a git tag. The release
+# must end there: one with a further digit or a further number is another
+# release.
 RELEASE_PATTERN="version n?${RELEASE//./[.]}"'($|[^0-9.]|[.]($|[^0-9]))'
+# The protocols: -protocols prints the protocols that a program was built
+# with, each name alone on an indented line under "Input:" or "Output:". The
+# build has no network support, and the gate holds it to having no network
+# protocol. Those are the protocols that FFmpeg's configure builds only with
+# network support, and the protocols of external network libraries. The list
+# names them as of the release in ffmpeg.manifest: when that row changes,
+# compare it with the new release's configure and libavformat/protocols.c.
+# prompeg is not in the list: configure builds it without network support
+# too, where it can open nothing, because it writes through udp URLs alone.
+# A program that lists no protocol fails the gate as well: its list was not
+# read.
+NETWORK_PROTOCOLS=(
+    amqp ffrtmpcrypt ffrtmphttp ftp gopher gophers http httpproxy https
+    icecast ipfs ipns mmsh mmst rist rtmp rtmpe rtmps rtmpt rtmpte rtmpts
+    rtp sctp sftp smb srt srtp tcp tls udp udplite unix zmq
+)
+PROTOCOL_LINE='^[[:space:]]+([^[:space:]]+)[[:space:]]*$'
 for PROGRAM in ffmpeg ffprobe; do
     PROGRAM_PATH="${FFMPEG_BIN_DIR}/${PROGRAM}"
     if ! VERSION_OUTPUT=$("${PROGRAM_PATH}" -version 2>&1); then
@@ -205,6 +226,31 @@ for PROGRAM in ffmpeg ffprobe; do
         exit 1
     fi
     echo "${VERSION_LINE}"
+    if ! PROTOCOLS_OUTPUT=$("${PROGRAM_PATH}" -hide_banner -protocols 2>&1); then
+        echo "ERROR: llama.cpp gate ffmpeg failed: '${PROGRAM_PATH} -hide_banner -protocols' exited non-zero; output: ${PROTOCOLS_OUTPUT}" >&2
+        exit 1
+    fi
+    LISTED=" "
+    while IFS= read -r LINE; do
+        if [[ "${LINE}" =~ ${PROTOCOL_LINE} ]]; then
+            LISTED="${LISTED}${BASH_REMATCH[1]} "
+        fi
+    done <<< "${PROTOCOLS_OUTPUT}"
+    if [ "${LISTED}" = " " ]; then
+        echo "ERROR: llama.cpp gate ffmpeg failed: '${PROGRAM_PATH} -hide_banner -protocols' lists no protocol; output: ${PROTOCOLS_OUTPUT}" >&2
+        exit 1
+    fi
+    FOUND=""
+    for NAME in "${NETWORK_PROTOCOLS[@]}"; do
+        case "${LISTED}" in
+            *" ${NAME} "*) FOUND="${FOUND} ${NAME}" ;;
+        esac
+    done
+    if [ -n "${FOUND}" ]; then
+        echo "ERROR: llama.cpp gate ffmpeg failed: '${PROGRAM_PATH} -hide_banner -protocols' lists the network protocols:${FOUND}; the build must have none" >&2
+        exit 1
+    fi
+    echo "${PROGRAM} lists no network protocol; its protocols:${LISTED% }"
 done
 echo "llama.cpp gate ffmpeg passed"
 
