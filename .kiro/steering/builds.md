@@ -239,8 +239,9 @@ no build fails on a stale baseline here. When the change is **intended**:
 ## Pinned Python packages: name a list on every pip command, change versions in the lists
 
 Lists in `src/backend/pip_constraints/<image>/` fix the version of every
-Python package that pip installs into the five LocalServer backend images
-that the Build Fleet builds (README.md, section 4.8):
+Python package that pip installs into the LocalServer backend images that
+the Build Fleet builds (README.md, section 4.8). Five images have a
+directory of their own, and ARM64_NVIDIA takes the lists of JP7:
 
 - `jp5/`, `amd64/` and `amd64nvidia/` hold one list each,
   `requirements-py311.txt`, which says what the finished image holds.
@@ -252,6 +253,9 @@ that the Build Fleet builds (README.md, section 4.8):
   `py311-before-vllm.constraints` what the pip steps before the vLLM layer
   install, and `py311-vllm-layer.constraints` what the image holds at the end
   of the vLLM layer.
+- ARM64_NVIDIA (`aws.edgeml.dda.LocalServer.arm64Nvidia`) has no directory.
+  `Dockerfile.jp7` builds that image as well, so it takes the `jp7/` lists,
+  the two `jp7/` files of "Pinned system packages" below, and both checks.
 
 The rules:
 
@@ -276,9 +280,9 @@ The rules:
 - **A version changes in the lists**, in every list of the image that holds
   the package, and also where `requirements.txt` or a pip command names it
   exactly. Do not add a version to a pip command to get around a list. Each
-  image has lists of its own: change those of the image that the change is
-  for. README.md, section 4.8, says how to change one version and how to
-  take newer versions of everything.
+  image but ARM64_NVIDIA has lists of its own: change those of the image
+  that the change is for. README.md, section 4.8, says how to change one
+  version and how to take newer versions of everything.
 - **The build's last Python step, `check_pip_constraints.py`, fails the image
   build** when the image holds anything other than what its
   `requirements-py310.txt` or `requirements-py311.txt` lists. Each line it
@@ -297,6 +301,16 @@ The rules:
   package or in another Dockerfile. A change of the vLLM source or of
   `TORCH_SPEC` changes the option and the line of `vllm` in all three lists
   together (README.md, section 4.8, "The version of vLLM in the JP7 image").
+- **`Dockerfile.jp7` builds two images under one set of lists: JP7 and
+  ARM64_NVIDIA.** `build-custom.sh` gives the ARM64_NVIDIA build four build
+  arguments of its own. They name the GPUs that ONNX Runtime and vLLM are
+  compiled for and the target's own line of ONNX Runtime wheels, and they
+  switch on two steps that read the compiled GPU code. They add and remove
+  no package. A change to a file of `pip_constraints/jp7` or of
+  `apt_snapshot/jp7` is a change to both images. Do not add a step that
+  installs a package for one of the two alone: a check then fails in one of
+  the two builds, in the build that installs the package while the list
+  does not name it, and in the other build once the list does.
 - **In the two x86 images a line of `setuptools`, `wheel` or `packaging`
   also decides a build tool.** `Dockerfile` and `Dockerfile.x86_64_nvidia`
   run no `get-pip.py`. The pip that their Python brings hands the list on to
@@ -393,13 +407,15 @@ The rules:
 ## Pinned system packages: the timestamps and the list change together
 
 Two files in `src/backend/apt_snapshot/<image>/` fix the system packages of
-each of the five LocalServer backend images that the Build Fleet builds
-(README.md, section 4.9): `snapshots` names the timestamps at which the
+each LocalServer backend image that the Build Fleet builds (README.md,
+section 4.9): `snapshots` names the timestamps at which the
 image's apt steps read Ubuntu's snapshot service, and `dpkg-packages.list`
 says what the finished image holds. `src/backend/apt_snapshot/use_apt_snapshot.sh`
 points the apt sources of an image at the service and puts them back, and
 `src/backend/check_dpkg_packages.py` compares the finished image with the
-list.
+list. Five images have a directory of their own. ARM64_NVIDIA has none:
+`Dockerfile.jp7` builds that image as well, and it takes the two files of
+`jp7/` (see "Pinned Python packages" above).
 
 - **Every apt step of a backend Dockerfile stands between the first call of
   `use_apt_snapshot.sh` and its `restore`.** That holds for a new apt step,

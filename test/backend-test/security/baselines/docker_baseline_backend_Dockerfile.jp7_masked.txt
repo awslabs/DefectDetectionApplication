@@ -64,6 +64,11 @@ RUN if [ -f /usr/bin/py3compile ]; then mv /usr/bin/py3compile /usr/bin/py3compi
 #   * The base image is named by digest above. NVIDIA's repository is not in
 #     the snapshot service: the step below names its packages with exact
 #     versions, and the check holds them.
+#   * This file builds two images: the JetPack 7 image and, with the build
+#     arguments that build-custom.sh passes for it, the arm64 NVIDIA image.
+#     Both read these timestamps, install under the lists of
+#     pip_constraints/jp7 and end with the same two checks, so a step that
+#     installs a package for one of the two alone fails one build's check.
 # test/backend-test/build_save_pkgs/test_apt_snapshot.py fails when an apt
 # step stands before the script or a source is added without it. How a
 # timestamp changes: README.md, section 4.9.
