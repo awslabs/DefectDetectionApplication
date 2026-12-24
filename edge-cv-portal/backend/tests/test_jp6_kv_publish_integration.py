@@ -395,10 +395,10 @@ def test_authored_multimodal_limit_reaches_model_json_verbatim_end_to_end(
     assert response["statusCode"] == 200, response["body"]
     packaged = json.loads(response["body"])["packaged_components"]
     assert [c["target"] for c in packaged] == [
-        "jetson-xavier-jp6", "jetson-xavier-jp7"]
+        "jetson-xavier-jp6", "jetson-xavier-jp7", "arm64-cuda"]
     assert all(c["status"] == "packaged" for c in packaged)
-    assert all(c["supported_architectures"] == ["arm64_jp6", "arm64_jp7"]
-               for c in packaged)
+    assert all(c["supported_architectures"] == [
+        "arm64_jp6", "arm64_jp7", "arm64_nvidia"] for c in packaged)
 
     # The authored limit reached the generated model.json VERBATIM —
     # inspected as JSON inside the ACTUAL uploaded ZIP (2.4, 3.3).
@@ -433,7 +433,9 @@ def test_authored_multimodal_limit_reaches_model_json_verbatim_end_to_end(
     generated = ienv.packaging.generate_vllm_repository(stored)
     assert model_json_text == generated[path]
 
-    # Publish: the REAL evaluate_fit passes both architectures.
+    # Publish: the REAL evaluate_fit passes both profiled architectures.
+    # arm64_nvidia has no Device_Memory_Profile entry, so it gets no
+    # finding and blocks nothing.
     response = ienv.publish.publish_component(
         publish_event(training_id, seeded.user_id), None)
     assert response["statusCode"] == 200, response["body"]
@@ -473,6 +475,7 @@ def test_authored_multimodal_limit_reaches_model_json_verbatim_end_to_end(
     assert [r["ComponentName"] for r in seeded.gg.created] == [
         "model-vllm-integration-fit-llm-jetson-xavier-jp6",
         "model-vllm-integration-fit-llm-jetson-xavier-jp7",
+        "model-vllm-integration-fit-llm-arm64-cuda",
     ]
     stored = stored_record(ienv, training_id)
     assert stored["published"] is True
@@ -564,6 +567,7 @@ def test_jp6_infeasible_configuration_publishes_overridden_with_skip(
     assert [r["ComponentName"] for r in seeded.gg.created] == [
         "model-vllm-integration-override-llm-jetson-xavier-jp6",
         "model-vllm-integration-override-llm-jetson-xavier-jp7",
+        "model-vllm-integration-override-llm-arm64-cuda",
     ]
     assert stored_record(ienv, training_id)["published"] is True
 

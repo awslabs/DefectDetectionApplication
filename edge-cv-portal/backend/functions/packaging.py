@@ -809,9 +809,9 @@ def generate_vllm_repository(record: Dict) -> Dict[str, str]:
 
 def vllm_supported_architectures() -> List[str]:
     """Supported Target_Architecture set for vLLM_Model_Components:
-    always arm64_jp6 and arm64_jp7, arm64_jp5 only when JP5 support is
-    flagged on, never a CPU-only architecture (2.5)."""
-    archs = ['arm64_jp6', 'arm64_jp7']
+    always arm64_jp6, arm64_jp7 and arm64_nvidia, arm64_jp5 only when JP5
+    support is flagged on, never a CPU-only architecture (2.5)."""
+    archs = ['arm64_jp6', 'arm64_jp7', 'arm64_nvidia']
     if JP5_VLLM_ENABLED:
         archs.append('arm64_jp5')
     return archs
@@ -819,24 +819,29 @@ def vllm_supported_architectures() -> List[str]:
 
 # Target_Architecture -> packaging target name (the `packaged_components`
 # `target` key publish and deployment consume). vLLM only ever packages
-# the Jetson targets vllm_supported_architectures() allows — never a CPU-only arch.
+# the GPU targets vllm_supported_architectures() allows (the Jetson ones and
+# the arm64 NVIDIA one) — never a CPU-only arch.
 VLLM_ARCH_TO_TARGET = {
     'arm64_jp6': 'jetson-xavier-jp6',
     'arm64_jp7': 'jetson-xavier-jp7',   # id reserved by workflow_packaging.py
+    'arm64_nvidia': 'arm64-cuda',       # the id workflow_packaging.py resolves
     'arm64_jp5': 'jetson-xavier-jp5',
 }
 
 
 # Target_Architecture -> compiled-ONNX packaging target id. One compiled
-# ONNX artifact packages one entry per supported JetPack (per-JetPack
+# ONNX artifact packages one entry per supported JetPack and one for
+# arm64_nvidia, which runs the JetPack 7 image (per-JetPack
 # components: Greengrass ComponentDependencies is top-level, so each
 # JetPack needs its own component with its own LocalServer HARD dep).
 # KEEP IN SYNC with greengrass_publish.py TARGET_TO_LOCAL_SERVER /
-# TARGET_TO_PLATFORM and workflow_packaging.py's arm64_jp7 acceptance.
+# TARGET_TO_PLATFORM and workflow_packaging.py's arm64_jp7 and
+# arm64_nvidia acceptance.
 ONNX_ARCH_TO_TARGET = {
     'arm64_jp5': 'onnx-jetson-xavier-jp5',
     'arm64_jp6': 'onnx-jetson-xavier-jp6',
     'arm64_jp7': 'onnx-jetson-xavier-jp7',
+    'arm64_nvidia': 'onnx-arm64-cuda',
 }
 ONNX_COMPILED_TARGETS = list(ONNX_ARCH_TO_TARGET.values())
 
@@ -1125,7 +1130,7 @@ def _trigger_component_creation(training_id: str, training_job: Dict) -> None:
 
 
 DETECTOR_CONVERSION_TARGETS = ['jetson-xavier-jp5', 'jetson-xavier-jp6', 'jetson-xavier-jp7',
-                               'x86_64-cpu']
+                               'arm64-cuda', 'x86_64-cpu']
 
 
 def _fail_conversion(table, training_id: str, training_job: Dict, user_id: str,
@@ -1494,7 +1499,7 @@ def package_components(event: Dict, context: Any) -> Dict:
 
             detection_targets = requested_targets or [
                 'jetson-xavier-jp5', 'jetson-xavier-jp6', 'jetson-xavier-jp7',
-                'x86_64-cpu']
+                'arm64-cuda', 'x86_64-cpu']
             logger.info(f"Trained detection: packaging one ONNX artifact for targets {detection_targets}")
             # RF-DETR-Seg (Seg spec Req 6.4): the Output_Mode is resolved ONCE
             # (override -> record -> default), passed down and persisted as
@@ -1573,7 +1578,7 @@ def package_components(event: Dict, context: Any) -> Dict:
 
             onnx_targets = requested_targets or [
                 'jetson-xavier-jp5', 'jetson-xavier-jp6', 'jetson-xavier-jp7',
-                'x86_64-cpu']
+                'arm64-cuda', 'x86_64-cpu']
             logger.info(f"ONNX import: packaging one artifact for targets {onnx_targets}")
             try:
                 component_s3_uri = package_onnx_component(trained_model_s3, s3_usecase, usecase)

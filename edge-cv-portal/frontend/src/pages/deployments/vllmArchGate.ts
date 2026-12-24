@@ -164,7 +164,9 @@ export function parseVllmGateRejection(
  * Per_JetPack_Component naming: greengrass_publish.py suffixes the
  * Base_Component_Name with `target.replace('_', '-')` for one component
  * per packaged target, so `model-vllm-{safe}-jetson-xavier-jp7` serves
- * exactly `arm64_jp7`.
+ * exactly `arm64_jp7`, and `model-vllm-{safe}-arm64-cuda` (the target of
+ * the arm64 NVIDIA LocalServer, arm64-nvidia-support Requirement 9.4)
+ * exactly `arm64_nvidia`.
  *
  * KEEP IN SYNC with deployments.py `VLLM_TARGET_SUFFIX_TO_ARCH` (itself
  * the reverse of `packaging.VLLM_ARCH_TO_TARGET`). The vocabulary is
@@ -175,6 +177,7 @@ export const VLLM_TARGET_SUFFIX_TO_ARCH: Record<string, string> = {
   'jetson-xavier-jp5': 'arm64_jp5',
   'jetson-xavier-jp6': 'arm64_jp6',
   'jetson-xavier-jp7': 'arm64_jp7',
+  'arm64-cuda': 'arm64_nvidia',
 };
 
 /**

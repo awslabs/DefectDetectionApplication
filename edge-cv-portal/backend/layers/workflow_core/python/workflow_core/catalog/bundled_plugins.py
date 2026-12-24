@@ -15,6 +15,7 @@ from .models import (
     ARCH_ARM64_JP5,
     ARCH_ARM64_JP6,
     ARCH_ARM64_JP7,
+    ARCH_ARM64_NVIDIA,
     ARCH_SIM,
     ARCH_X86_64,
     ARCH_X86_64_NVIDIA,
@@ -62,7 +63,8 @@ _COMMON = _GST_CORE | _DDA_ELEMENTS | _LOCALSERVER_PYTHON
 #: for that architecture. ``sim`` mirrors the x86_64 sandbox image.
 #: ``x86_64_nvidia`` mirrors ``x86_64`` — the LocalServer amd64 GPU build
 #: bundles the same base plugin set. ``arm64_cpu`` is the generic CPU image
-#: built for arm64: the same base set, no NVIDIA elements.
+#: built for arm64: the same base set, no NVIDIA elements. ``arm64_nvidia``
+#: mirrors ``arm64_jp7``, whose image it shares.
 LOCALSERVER_BUNDLED_PLUGINS = {
     ARCH_X86_64: _COMMON,
     ARCH_X86_64_NVIDIA: _COMMON,
@@ -78,6 +80,10 @@ LOCALSERVER_BUNDLED_PLUGINS = {
     # it is recorded here so a future JP7 node mapping that needs the
     # NVIDIA v4l2 elements is forced to confirm the image ships them.
     ARCH_ARM64_JP7: _COMMON,
+    # arm64_nvidia runs the image built from Dockerfile.jp7, so it bundles
+    # the JetPack 7 set. That set holds no plugin that needs a Jetson
+    # hardware interface, so nothing is left out.
+    ARCH_ARM64_NVIDIA: _COMMON,
     ARCH_SIM: _COMMON,
 }
 

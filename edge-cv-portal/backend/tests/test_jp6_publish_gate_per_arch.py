@@ -50,7 +50,12 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import REGION
-from vllm_fit_check import GIB, FitFinding, WeightEstimate
+from vllm_fit_check import (
+    DEVICE_MEMORY_PROFILE_BYTES,
+    GIB,
+    FitFinding,
+    WeightEstimate,
+)
 
 # Reuse the existing harness (fake Greengrass client, record seeding and
 # event/record/audit helpers). The helpers take `pub_env` as an argument,
@@ -158,6 +163,16 @@ ESTIMATE = WeightEstimate(
     detail="synthetic 6 GiB estimate (per-arch gate test)",
 )
 
+#: Supported vLLM architectures without a Device_Memory_Profile entry. The
+#: real evaluate_fit emits no finding for such an architecture, so it gets
+#: no verdict and blocks nothing; the fake below does the same for exactly
+#: these. arm64_nvidia (arm64-nvidia-support) has no measured device yet.
+UNPROFILED_ARCHS = ("arm64_nvidia",)
+
+#: The architectures the gate hands to evaluate_fit: its full supported set
+#: with the JP5 flag off, in its order.
+GATE_ARCHS = ["arm64_jp6", "arm64_jp7", "arm64_nvidia"]
+
 
 def patch_seams(pub_env, monkeypatch, estimate, spec=None):
     """Monkeypatch BOTH module-attribute seams.
@@ -165,7 +180,8 @@ def patch_seams(pub_env, monkeypatch, estimate, spec=None):
     `spec` maps arch -> {'fits': bool, 'warnings': [...]}; the fake
     evaluate_fit builds one crafted FitFinding per architecture the GATE
     passes in (so the findings always align with the gate's own supported
-    set, in its order). With spec=None, evaluate_fit must never be
+    set, in its order), except the UNPROFILED_ARCHS, for which it builds
+    none, as the real one. With spec=None, evaluate_fit must never be
     consulted (the unverified branch).
 
     Returns the list of architecture lists evaluate_fit was called with.
@@ -184,6 +200,9 @@ def patch_seams(pub_env, monkeypatch, estimate, spec=None):
         calls.append(archs)
         findings = []
         for arch in archs:
+            if arch in UNPROFILED_ARCHS:
+                assert arch not in spec
+                continue
             arch_spec = spec[arch]
             fits = arch_spec["fits"]
             findings.append(FitFinding(
@@ -228,7 +247,12 @@ def test_single_arch_failure_blocks_publish_with_422(
     body = json.loads(response["body"])
 
     # The gate consulted the fit check over its full supported set.
-    assert calls == [["arm64_jp6", "arm64_jp7"]]
+    assert calls == [GATE_ARCHS]
+    # The fake skips exactly the architectures the real evaluate_fit
+    # skips: those with no Device_Memory_Profile entry.
+    assert [arch for arch in GATE_ARCHS
+            if arch not in DEVICE_MEMORY_PROFILE_BYTES] == \
+        list(UNPROFILED_ARCHS)
 
     # 'failed' with ALL findings carried, passing ones included.
     assert body["fit_check"]["status"] == "failed"

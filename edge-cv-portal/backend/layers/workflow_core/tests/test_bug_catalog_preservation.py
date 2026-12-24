@@ -176,6 +176,16 @@ _MQTT_RELAXED_PARAMETER = "broker_host"
 #: recording per the same maintenance path; every other recording,
 #: ``mqtt_publish`` included, is untouched, and the additivity is pinned by
 #: ``test_catalog_layout_check.py``.
+#:
+#: The arm64-nvidia-support spec added the architecture ``arm64_nvidia``,
+#: which runs the JetPack 7 image and takes the ``arm64_jp7`` mapping of
+#: every node type. In each of the 31 recordings that hold an
+#: ``arm64_jp7`` mapping, a copy of that mapping with ``arch`` set to
+#: ``arm64_nvidia`` was inserted right after it. This was a scoped
+#: insertion and not a regeneration from the live catalog, which would
+#: overwrite the recordings that hold older values on purpose. Nothing
+#: else moved; ``mqtt_publish`` and ``unified_input`` record no
+#: ``arm64_jp7`` mapping and are untouched.
 _LLM_PRESERVED_PARAMETERS = (
     "modelName",
     "prompt_template",

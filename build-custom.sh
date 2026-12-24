@@ -63,24 +63,29 @@ IMAGE_VER=$(grep "DISTRIB_RELEASE" /etc/lsb-release | cut -d'=' -f2)
 # Export as environment variable
 export IMAGE_VER 
 
-# Determine the build target from the component name (JP5/JP6/JP7/Nvidia
-# tokens). The derivation lives in the sourceable helper
-# scripts/build-target-derivation.sh (spec: jetpack7-support) — the single
-# source of truth, property-testable without running a build.
-# derive_build_target sets IS_JP5/IS_JP6/IS_JP7/IS_X86_NVIDIA and JETPACK_ARG,
-# and exports BACKEND_DOCKERFILE per the derivation table (JP5 -> an L4T r35.x
-# base, JP6 -> r36.x, JP7 -> a CUDA 13.0 Ubuntu 24.04 arm64 base, Nvidia ->
-# Dockerfile.x86_64_nvidia, no token -> the default CPU-only Dockerfile).
+# Determine the build target from the component name (JP5/JP6/JP7/
+# arm64Nvidia/Nvidia tokens). The derivation lives in the sourceable helper
+# scripts/build-target-derivation.sh (specs: jetpack7-support,
+# arm64-nvidia-support) — the single source of truth, property-testable
+# without running a build.
+# derive_build_target sets IS_JP5/IS_JP6/IS_JP7/IS_ARM64_NVIDIA/IS_X86_NVIDIA
+# and JETPACK_ARG, and exports BACKEND_DOCKERFILE per the derivation table
+# (JP5 -> an L4T r35.x base, JP6 -> r36.x, JP7 and arm64Nvidia -> a CUDA 13.0
+# Ubuntu 24.04 arm64 base, Nvidia -> Dockerfile.x86_64_nvidia, no token -> the
+# default CPU-only Dockerfile). For arm64Nvidia alone it also sets
+# ORT_CUDA_ARCHITECTURES, VLLM_CUDA_ARCHITECTURES and ORT_WHEEL_LINE, from the
+# helper's ARM64_NVIDIA_COMPUTE_CAPS; they are empty for every other target.
 # resolve_onnxruntime_gpu (called below, after the derivation) sets
 # ONNXRUNTIME_GPU with the existing ONNXRUNTIME_GPU=0 opt-out semantics.
 . "$(dirname "$0")/scripts/build-target-derivation.sh"
 derive_build_target "$COMPONENT_NAME"
 
-# The generic arm64 CPU component (an aarch64 build with no JetPack token)
-# is an Ubuntu 22.04 image whatever the build host runs: only the JetPack 5
-# target stays on 20.04, and its plugin build image
-# (dda-plugin-build:arm64_cpu) and platform record are 22.04 / GStreamer
-# 1.20.
+# The generic arm64 CPU component (an aarch64 build with no JetPack token
+# that is not the arm64 NVIDIA target) is an Ubuntu 22.04 image whatever the
+# build host runs: only the JetPack 5 target stays on 20.04, and its plugin
+# build image (dda-plugin-build:arm64_cpu) and platform record are 22.04 /
+# GStreamer 1.20. The arm64 NVIDIA target takes the build host's release, as
+# the JetPack 7 target does: both build from the Ubuntu 24.04 image inputs.
 #
 # The x86 NVIDIA target (IS_X86_NVIDIA=1) is pinned to 22.04 for the SAME
 # reason: its backend base (src/backend/Dockerfile.x86_64_nvidia) is
@@ -96,7 +101,7 @@ derive_build_target "$COMPONENT_NAME"
 # "edgemlsdk build OS == backend base OS" host-independently — the same
 # mechanism the generic aarch64 target above uses, and for the same
 # base-is-always-22.04 reason.
-if { [ "$ARCHITECTURE" = "aarch64" ] && [ "$IS_JP5$IS_JP6$IS_JP7" = "000" ]; } || [ "$IS_X86_NVIDIA" = "1" ]; then
+if { [ "$ARCHITECTURE" = "aarch64" ] && [ "$IS_JP5$IS_JP6$IS_JP7$IS_ARM64_NVIDIA" = "0000" ]; } || [ "$IS_X86_NVIDIA" = "1" ]; then
   IMAGE_VER=22.04
   export IMAGE_VER
 fi
@@ -118,6 +123,10 @@ echo "Architecture: $ARCHITECTURE"
 echo "JetPack 5: $IS_JP5"
 echo "JetPack 6: $IS_JP6"
 echo "JetPack 7: $IS_JP7"
+echo "arm64 NVIDIA: $IS_ARM64_NVIDIA"
+if [ "$IS_ARM64_NVIDIA" = "1" ]; then
+  echo "arm64 NVIDIA compute capabilities: $ARM64_NVIDIA_COMPUTE_CAPS (onnxruntime CUDA architectures: $ORT_CUDA_ARCHITECTURES, vLLM CUDA architectures: $VLLM_CUDA_ARCHITECTURES)"
+fi
 echo "x86 NVIDIA: $IS_X86_NVIDIA"
 echo "Backend python: $BACKEND_PYTHON_VERSION (edgemlsdk/tooling python: $PYTHON_VERSION)"
 # copy recipe to greengrass-build
@@ -196,20 +205,21 @@ echo done copying binaries
 # rest of the application
 # The backend Dockerfile was selected by derive_build_target above (helper
 # scripts/build-target-derivation.sh): JP5 uses an L4T r35.x base, JP6 an L4T
-# r36.x base, JP7 a CUDA 13.0 Ubuntu 24.04 arm64 base, x86 NVIDIA a CUDA x86
-# base (Dockerfile.x86_64_nvidia), everything else the default CPU-only
-# Dockerfile.
+# r36.x base, JP7 and arm64 NVIDIA a CUDA 13.0 Ubuntu 24.04 arm64 base, x86
+# NVIDIA a CUDA x86 base (Dockerfile.x86_64_nvidia), everything else the
+# default CPU-only Dockerfile.
 echo "Backend Dockerfile: $BACKEND_DOCKERFILE"
 
-# ── GPU ONNX Runtime (JP5/JP6/JP7/x86 NVIDIA) ───────────────────────────────
+# ── GPU ONNX Runtime (JP5/JP6/JP7/arm64 NVIDIA/x86 NVIDIA) ──────────────────
 # The OnnxRunner uses a GPU (CUDA/TensorRT) onnxruntime in the backend image.
-# GPU is enabled by default on JetPack 5, 6 and 7 (built from source, ~1-2h,
-# can be turned off for a fast CPU-only build with ONNXRUNTIME_GPU=0) and on
-# the x86 NVIDIA target (prebuilt x86_64 onnxruntime-gpu wheel). The default
-# and the ONNXRUNTIME_GPU=0 opt-out live in resolve_onnxruntime_gpu (helper
-# sourced above); non-GPU targets are forced to 0 exactly as before.
+# GPU is enabled by default on JetPack 5, 6 and 7 and on the arm64 NVIDIA
+# target (built from source, ~1-2h, can be turned off for a fast CPU-only
+# build with ONNXRUNTIME_GPU=0) and on the x86 NVIDIA target (prebuilt x86_64
+# onnxruntime-gpu wheel). The default and the ONNXRUNTIME_GPU=0 opt-out live
+# in resolve_onnxruntime_gpu (helper sourced above); non-GPU targets are
+# forced to 0 exactly as before.
 resolve_onnxruntime_gpu
-echo "ONNXRUNTIME_GPU=$ONNXRUNTIME_GPU (1=GPU onnxruntime: source build on JP5/JP6/JP7, prebuilt wheel on x86 NVIDIA. Set 0 for fast CPU-only build)"
+echo "ONNXRUNTIME_GPU=$ONNXRUNTIME_GPU (1=GPU onnxruntime: source build on JP5/JP6/JP7/arm64 NVIDIA, prebuilt wheel on x86 NVIDIA. Set 0 for fast CPU-only build)"
 
 # ── Staged GPU onnxruntime wheel (JP5/JP6/JP7) ──────────────────────────────
 # The Jetson images' GPU onnxruntime is a 1-2 h source build. When the
@@ -224,19 +234,45 @@ echo "ONNXRUNTIME_GPU=$ONNXRUNTIME_GPU (1=GPU onnxruntime: source build on JP5/J
 # only means the source build runs as before. The read asserts the bucket's
 # owner like every other S3 access of the publish scripts. Skip with
 # ORT_STAGED_WHEEL=0.
+#
+# The arm64 NVIDIA target has a wheel line of its own (ORT_WHEEL_LINE, set by
+# derive_build_target): its wheel has the file name of the JetPack 7 wheel and
+# GPU code for other compute capabilities. The line's manifest is
+# ../scripts/onnxruntime-wheels-<line>.manifest, in the format of the JetPack
+# manifest and read by the same reader through ORT_MANIFEST_FILE, and its
+# wheel is looked for under onnxruntime-wheels/<line>/<file>. The manifest is
+# copied into the staged directory whenever the GPU onnxruntime is built, also
+# with ORT_STAGED_WHEEL=0: Dockerfile.jp7 names that copy to
+# install_onnxruntime_gpu.sh, which takes the version and the release commit of
+# a source build from it. For every other target the manifest, the key and the
+# staged directory are what they were.
 ORT_STAGED_DIR="backend/edge_ml1_p_camera_management/onnxruntime-wheels"
 rm -rf "$ORT_STAGED_DIR"
-if [ "$ONNXRUNTIME_GPU" = "1" ] && [ "$IS_JP5$IS_JP6$IS_JP7" != "000" ] && [ "${ORT_STAGED_WHEEL:-1}" != "0" ]; then
+if [ "$IS_ARM64_NVIDIA" = "1" ] && [ "$ONNXRUNTIME_GPU" = "1" ]; then
+  ORT_MANIFEST_FILE="$(cd .. && pwd)/scripts/onnxruntime-wheels-$ORT_WHEEL_LINE.manifest"
+  if [ ! -f "$ORT_MANIFEST_FILE" ]; then
+    echo "ERROR: $ORT_MANIFEST_FILE, the onnxruntime wheel manifest of the line '$ORT_WHEEL_LINE', is missing"
+    exit 1
+  fi
+  mkdir -p "$ORT_STAGED_DIR"
+  cp "$ORT_MANIFEST_FILE" "$ORT_STAGED_DIR/"
+fi
+if [ "$ONNXRUNTIME_GPU" = "1" ] && [ "$IS_JP5$IS_JP6$IS_JP7$IS_ARM64_NVIDIA" != "0000" ] && [ "${ORT_STAGED_WHEEL:-1}" != "0" ]; then
   . backend/edge_ml1_p_camera_management/onnxruntime_wheel_manifest.sh
   . ../scripts/s3-bucket-owner-guard.sh
-  ORT_WHEEL_NAME="$(ort_manifest_wheel_name "$JETPACK_ARG")" || { echo "ERROR: onnxruntime-wheels.manifest has no row for JetPack $JETPACK_ARG"; exit 1; }
+  ORT_MANIFEST_NAME="$(basename "$ORT_MANIFEST_FILE")"
+  ORT_WHEEL_NAME="$(ort_manifest_wheel_name "$JETPACK_ARG")" || { echo "ERROR: $ORT_MANIFEST_NAME has no row for JetPack $JETPACK_ARG"; exit 1; }
   ORT_REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region 2>/dev/null || true)}}"
   ORT_ACCOUNT="$(aws sts get-caller-identity --query Account --output text 2>/dev/null || true)"
   if [ -z "$ORT_REGION" ] || [ -z "$ORT_ACCOUNT" ] || [ "$ORT_ACCOUNT" = "None" ]; then
     echo "Staged onnxruntime wheel: no AWS region/account resolved; the image build compiles onnxruntime from source."
   else
     ORT_BUCKET="$(dda_component_bucket_name "$ORT_REGION" "$ORT_ACCOUNT")"
-    ORT_KEY="onnxruntime-wheels/$ORT_WHEEL_NAME"
+    if [ "$IS_ARM64_NVIDIA" = "1" ]; then
+      ORT_KEY="onnxruntime-wheels/$ORT_WHEEL_LINE/$ORT_WHEEL_NAME"
+    else
+      ORT_KEY="onnxruntime-wheels/$ORT_WHEEL_NAME"
+    fi
     if ! aws s3api head-bucket --bucket "$ORT_BUCKET" --region "$ORT_REGION" --expected-bucket-owner "$ORT_ACCOUNT" >/dev/null 2>&1; then
       echo "Staged onnxruntime wheel: component bucket $ORT_BUCKET not readable as the owner; the image build compiles onnxruntime from source."
     elif ! aws s3api head-object --bucket "$ORT_BUCKET" --key "$ORT_KEY" --region "$ORT_REGION" --expected-bucket-owner "$ORT_ACCOUNT" >/dev/null 2>&1; then
@@ -248,8 +284,8 @@ if [ "$ONNXRUNTIME_GPU" = "1" ] && [ "$IS_JP5$IS_JP6$IS_JP7" != "000" ] && [ "${
         "$ORT_STAGED_DIR/$ORT_WHEEL_NAME" >/dev/null \
         || { echo "ERROR: download of s3://$ORT_BUCKET/$ORT_KEY failed"; exit 1; }
       ort_manifest_verify "$ORT_STAGED_DIR/$ORT_WHEEL_NAME" "$JETPACK_ARG" \
-        || { echo "ERROR: the downloaded onnxruntime wheel does not match onnxruntime-wheels.manifest; aborting build."; exit 1; }
-      echo "Staged onnxruntime wheel: $ORT_WHEEL_NAME verified against onnxruntime-wheels.manifest; the image build installs it instead of compiling."
+        || { echo "ERROR: the downloaded onnxruntime wheel does not match $ORT_MANIFEST_NAME; aborting build."; exit 1; }
+      echo "Staged onnxruntime wheel: $ORT_WHEEL_NAME verified against $ORT_MANIFEST_NAME; the image build installs it instead of compiling."
     fi
   fi
 fi
@@ -266,9 +302,23 @@ if [ "$ARCHITECTURE" = "x86_64" ]; then
   docker-compose --profile generic -f docker-compose.yaml build --build-arg OS=$IMAGE_VER --build-arg PYTHON_VERSION="$BACKEND_PYTHON_VERSION" --build-arg ONNXRUNTIME_GPU=$ONNXRUNTIME_GPU $DOCKER_BUILD_CACHE_ARGS \
     || { echo "ERROR: docker-compose build failed"; exit 1; }
 else
+  # The arm64 NVIDIA target alone passes four more build arguments, which
+  # Dockerfile.jp7 declares with empty defaults: the CUDA architectures of its
+  # onnxruntime and vLLM builds, its onnxruntime wheel line, and the compute
+  # capabilities that the image build's GPU code gates check for. The array is
+  # empty for every other target, whose command line is the one it was.
+  ARM64_NVIDIA_BUILD_ARGS=()
+  if [ "$IS_ARM64_NVIDIA" = "1" ]; then
+    ARM64_NVIDIA_BUILD_ARGS=(
+      --build-arg "ORT_CUDA_ARCHITECTURES=$ORT_CUDA_ARCHITECTURES"
+      --build-arg "VLLM_CUDA_ARCHITECTURES=$VLLM_CUDA_ARCHITECTURES"
+      --build-arg "ORT_WHEEL_LINE=$ORT_WHEEL_LINE"
+      --build-arg "ARM64_NVIDIA_COMPUTE_CAPS=$ARM64_NVIDIA_COMPUTE_CAPS"
+    )
+  fi
   docker-compose --profile tegra --profile generic -f docker-compose.yaml build \
     --build-arg OS=$IMAGE_VER --build-arg PYTHON_VERSION="$BACKEND_PYTHON_VERSION" \
-    --build-arg ONNXRUNTIME_GPU=$ONNXRUNTIME_GPU $DOCKER_BUILD_CACHE_ARGS \
+    --build-arg ONNXRUNTIME_GPU=$ONNXRUNTIME_GPU "${ARM64_NVIDIA_BUILD_ARGS[@]}" $DOCKER_BUILD_CACHE_ARGS \
     || { echo "ERROR: docker-compose build failed"; exit 1; }
 fi
 cd ..

@@ -101,6 +101,7 @@ from workflow_core.catalog import (
     ARCH_ARM64_JP5,
     ARCH_ARM64_JP6,
     ARCH_ARM64_JP7,
+    ARCH_ARM64_NVIDIA,
     DEVICE_ARCHITECTURES,
     VLLM_ARCHITECTURES,
 )
@@ -170,9 +171,9 @@ MODELS_TABLE = os.environ.get('MODELS_TABLE')
 #
 # LocalServer ships as independently-versioned per-architecture variants
 # (aws.edgeml.dda.LocalServer.arm64 / .arm64JP5 / .arm64JP6 / .arm64JP7 /
-# .amd64 / .amd64Nvidia), whose version lineages are NOT comparable to each
-# other: at time of writing the bare .arm64 variant is ~1.0.124 while
-# .arm64JP6 is ~1.0.35.
+# .arm64Nvidia / .amd64 / .amd64Nvidia), whose version lineages are NOT
+# comparable to each other: at time of writing the bare .arm64 variant is
+# ~1.0.124 while .arm64JP6 is ~1.0.35.
 # A single global minimum therefore falsely blocks the JetPack variants (a
 # JP6 device running 1.0.35 can never satisfy an arm64-derived "1.0.63").
 # The bare .arm64 lineage is now the generic arm64 CPU component
@@ -497,6 +498,8 @@ ARCH_X86_64_NVIDIA = 'x86_64_nvidia'
 # flavors map to Greengrass amd64; recipes disambiguate with the
 # 'runtime: nvidia' platform attribute on x86_64_nvidia manifests plus the
 # manifest ordering from recipe_manifest_order (design: x86_64_nvidia).
+# Every arm64 flavor, arm64_nvidia included, maps to aarch64; recipes for
+# more than one of them disambiguate with the 'variant' attribute.
 ARCH_TO_GG_PLATFORM = {
     'x86_64': 'amd64',
     'x86_64_nvidia': 'amd64',
@@ -504,6 +507,7 @@ ARCH_TO_GG_PLATFORM = {
     'arm64_jp5': 'aarch64',
     'arm64_jp6': 'aarch64',
     'arm64_jp7': 'aarch64',
+    'arm64_nvidia': 'aarch64',
 }
 
 # arch id (workflow_core) -> per-architecture LocalServer component variant
@@ -513,12 +517,15 @@ ARCH_TO_GG_PLATFORM = {
 # generic arm64 CPU (non-Jetson) build, and an unknown arch raises instead
 # of guessing a variant. x86_64 runs the CPU '.amd64' build and
 # x86_64_nvidia the NVIDIA GPU '.amd64Nvidia' build; the two bind the same
-# host ports, so a workflow for one must never pull in the other.
+# host ports, so a workflow for one must never pull in the other. The same
+# holds for arm64_cpu ('.arm64') and arm64_nvidia, the NVIDIA GPU
+# '.arm64Nvidia' build for arm64 hosts without Jetson Linux.
 ARCH_TO_LOCAL_SERVER_COMPONENT = {
     ARCH_ARM64_CPU: 'aws.edgeml.dda.LocalServer.arm64',
     ARCH_ARM64_JP5: 'aws.edgeml.dda.LocalServer.arm64JP5',
     ARCH_ARM64_JP6: 'aws.edgeml.dda.LocalServer.arm64JP6',
     ARCH_ARM64_JP7: 'aws.edgeml.dda.LocalServer.arm64JP7',
+    ARCH_ARM64_NVIDIA: 'aws.edgeml.dda.LocalServer.arm64Nvidia',
     ARCH_X86_64: 'aws.edgeml.dda.LocalServer.amd64',
     ARCH_X86_64_NVIDIA: 'aws.edgeml.dda.LocalServer.amd64Nvidia',
 }
@@ -530,8 +537,9 @@ ARCH_TO_LOCAL_SERVER_COMPONENT = {
 # component name(s) for the selected architectures means matching entries
 # on these target ids (vision-model-packaging-regression 2.2). Values are
 # the exact TARGET_TO_LOCAL_SERVER / TARGET_TO_PLATFORM keys in
-# greengrass_publish.py (arm64_cpu publishes as the 'arm64-cpu' target;
-# x86_64/x86_64_nvidia publish as the 'x86_64-cpu'/'x86_64-cuda' targets).
+# greengrass_publish.py (arm64_cpu publishes as the 'arm64-cpu' target,
+# arm64_nvidia as 'arm64-cuda'; x86_64/x86_64_nvidia publish as the
+# 'x86_64-cpu'/'x86_64-cuda' targets).
 # Legacy JetPack 4 'jetson-xavier' entries are never matched.
 # Same fail-closed discipline as ARCH_TO_LOCAL_SERVER_COMPONENT: an
 # unknown arch raises instead of guessing a target.
@@ -547,6 +555,10 @@ ARCH_TO_PUBLISH_TARGET = {
     # ARCH_TO_EXTRA_PUBLISH_TARGETS below — ONNX is the delivered JP7
     # vision route (Neo cannot target CUDA 13).
     ARCH_ARM64_JP7: 'jetson-xavier-jp7',
+    # arm64_nvidia mirrors arm64_jp7 (it runs the JetPack 7 image): BYO
+    # ONNX imports publish 'arm64-cuda', and compiled ONNX arrives as
+    # 'onnx-arm64-cuda' through ARCH_TO_EXTRA_PUBLISH_TARGETS below.
+    ARCH_ARM64_NVIDIA: 'arm64-cuda',
     ARCH_X86_64: 'x86_64-cpu',
     ARCH_X86_64_NVIDIA: 'x86_64-cuda',
 }
@@ -555,11 +567,14 @@ ARCH_TO_PUBLISH_TARGET = {
 # published_components. arm64_jp7's vision route is ONNX (Neo cannot
 # target CUDA 13): compiled-ONNX publishes 'onnx-jetson-xavier-jp7'
 # (packaging.ONNX_ARCH_TO_TARGET — keep in sync) and BYO ONNX imports
-# publish 'jetson-xavier-jp7' (already the primary id above). JP5/JP6
-# deliberately get NO onnx acceptance here: Neo remains their primary
-# vision route and their coverage semantics are unchanged.
+# publish 'jetson-xavier-jp7' (already the primary id above). arm64_nvidia
+# runs the same image and has the same route: 'onnx-arm64-cuda' beside its
+# primary 'arm64-cuda'. JP5/JP6 deliberately get NO onnx acceptance here:
+# Neo remains their primary vision route and their coverage semantics are
+# unchanged.
 ARCH_TO_EXTRA_PUBLISH_TARGETS = {
     ARCH_ARM64_JP7: ('onnx-jetson-xavier-jp7',),
+    ARCH_ARM64_NVIDIA: ('onnx-arm64-cuda',),
 }
 
 

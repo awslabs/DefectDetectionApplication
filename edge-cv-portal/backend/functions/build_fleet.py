@@ -16,9 +16,9 @@ Routes (API Gateway REST):
     POST   /build-servers             Launch: RunInstances with the
                                       arch-selected Ubuntu AMI (22.04
                                       default; 24.04/noble for arm64 JP7
-                                      hosts, jetpack7-support design
-                                      §10), the configured instance
-                                      type/volume,
+                                      and ARM64_NVIDIA hosts,
+                                      jetpack7-support design §10), the
+                                      configured instance type/volume,
                                       hardened profile (extended
                                       dda-build-role, no key pair, no
                                       inbound rules, IMDSv2), user-data
@@ -142,9 +142,9 @@ UBUNTU_2204_SSM_PARAMETER = {
 }
 
 #: SSM public parameter path for the latest Ubuntu 24.04 (noble) AMI.
-#: JP7 builds require a noble arm64 build host (jetpack7-support design
-#: §10), so only arm64 is mapped: a 24.04 launch on any other
-#: architecture fails closed (request validation below, and
+#: JP7 and ARM64_NVIDIA builds require a noble arm64 build host
+#: (jetpack7-support design §10), so only arm64 is mapped: a 24.04 launch
+#: on any other architecture fails closed (request validation below, and
 #: resolve_ubuntu_ami raises on an unmapped pairing). Note the canonical
 #: parameter's volume-type segment is ebs-gp3 for noble, not the jammy
 #: ebs-gp2 (verified against the published canonical parameter tree).
@@ -175,7 +175,7 @@ UBUNTU_2404_NAME_FILTER = {
 #: Supported Ubuntu LTS releases for launched Dedicated_Build_Servers,
 #: keyed to their per-architecture AMI lookup tables. 22.04 (jammy) is
 #: the default and preserves existing behavior byte-for-byte; 24.04
-#: (noble, arm64 only) is the JetPack 7 (JP7) build host
+#: (noble, arm64 only) is the JetPack 7 (JP7) and ARM64_NVIDIA build host
 #: (jetpack7-support design §10).
 DEFAULT_UBUNTU_VERSION = '22.04'
 UBUNTU_SSM_PARAMETER = {
@@ -689,9 +689,9 @@ def resolve_ubuntu_ami(
     §2; ubuntu-pro-build-servers Req 2.1, 2.2, 2.6). The flavor
     parameter defaults to standard so every existing caller (including
     build_dispatcher.py) is behavior-preserved. 24.04 (noble) is the JP7
-    build host and is mapped for arm64 only (jetpack7-support design
-    §10); an unmapped flavor/release/architecture pairing fails closed
-    with a RuntimeError before any AWS call."""
+    and ARM64_NVIDIA build host and is mapped for arm64 only
+    (jetpack7-support design §10); an unmapped flavor/release/architecture
+    pairing fails closed with a RuntimeError before any AWS call."""
     ssm_parameter = UBUNTU_SSM_PARAMETER_BY_FLAVOR.get(
         ubuntu_flavor, {}).get(ubuntu_version, {}).get(arch)
     name_filter = UBUNTU_NAME_FILTER_BY_FLAVOR.get(
@@ -792,7 +792,7 @@ def launch_build_server(event: Dict, context: Any) -> Dict:
     the user-data bootstrap, registered in the fleet list under the
     provided name with its CPU architecture (Req 6.5). An optional
     ubuntu_version selects the host release: 22.04 (default, existing
-    behavior) or 24.04 — the JP7 build host, arm64 only
+    behavior) or 24.04 — the JP7 and ARM64_NVIDIA build host, arm64 only
     (jetpack7-support design §10). An optional ubuntu_flavor selects
     'pro' (Ubuntu Pro) or 'standard'; absent means the configured
     default, else 'standard' — the pre-feature behavior
@@ -839,9 +839,10 @@ def launch_build_server(event: Dict, context: Any) -> Dict:
     elif arch in INSTANCE_TYPE_CONFIG_KEY and \
             arch not in UBUNTU_SSM_PARAMETER[ubuntu_version]:
         # 24.04 (noble) is mapped for arm64 only: it exists to host JP7
-        # builds, which require an arm64 host (jetpack7-support design
-        # §10). Fail closed here rather than in AMI resolution so the
-        # request is rejected as invalid, not as a launch failure.
+        # and ARM64_NVIDIA builds, which require an arm64 host
+        # (jetpack7-support design §10). Fail closed here rather than in
+        # AMI resolution so the request is rejected as invalid, not as a
+        # launch failure.
         validation_errors.append({
             'rule': 'ubuntu_version_arch_unsupported',
             'message': (
@@ -922,7 +923,8 @@ def launch_build_server(event: Dict, context: Any) -> Dict:
         'instance_type': instance_type,
         'cpu_architecture': arch,
         # The Ubuntu release this server was launched with (22.04
-        # default; 24.04 = JP7 build host, jetpack7-support design §10).
+        # default; 24.04 = JP7 and ARM64_NVIDIA build host,
+        # jetpack7-support design §10).
         # Servers launched before this change carry no such field and
         # are 22.04 hosts.
         'ubuntu_version': ubuntu_version,

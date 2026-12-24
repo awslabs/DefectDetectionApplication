@@ -675,6 +675,30 @@ fi
 #   ModuleNotFoundError: No module named 'requests'
 # Ensure the system python3 always has both, even when a separate python3.11 is
 # present and used above.
+#
+# Where the distribution manages the system python3's packages (PEP 668: an
+# EXTERNALLY-MANAGED marker beside the standard library, Ubuntu 23.04 and
+# later), pip refuses a system-wide install ("externally-managed-environment"),
+# so the two pip installs below cannot succeed there. On such a host the two
+# packages come from the distribution first: python3-protobuf is 3.21 on
+# Ubuntu 24.04, inside the range the scripts need. Seen on an arm64 NVIDIA
+# device (stock Ubuntu 24.04, 2026-12-23): the setup ended with the protobuf
+# warning below, and the system python3 could not import google.protobuf.
+# The two blocks below are unchanged: after a package is installed they find
+# it, and when it could not be installed they try pip and warn as before.
+system_python3_is_externally_managed() {
+  python3 -c 'import os, sys, sysconfig; sys.exit(0 if os.path.exists(os.path.join(sysconfig.get_path("stdlib"), "EXTERNALLY-MANAGED")) else 1)' >/dev/null 2>&1
+}
+if system_python3_is_externally_managed; then
+  if ! python3 -c "from google.protobuf.internal import builder" >/dev/null 2>&1; then
+    echo "Installing python3-protobuf for system python3 (model-conversion Startup script; pip may not install system-wide on this host)..."
+    apt_run "apt-get install -y python3-protobuf" || true
+  fi
+  if ! python3 -c "import requests" >/dev/null 2>&1; then
+    echo "Installing python3-requests for system python3 (model-conversion scripts; pip may not install system-wide on this host)..."
+    apt_run "apt-get install -y python3-requests" || true
+  fi
+fi
 if ! python3 -c "from google.protobuf.internal import builder" >/dev/null 2>&1; then
   echo "Installing protobuf>=3.20 for system python3 (model-conversion Startup script)..."
   run_cmd "python3 -m pip install --upgrade 'protobuf>=3.20,<5'" || \
@@ -931,6 +955,104 @@ PYEOF
     fi
     echo ""
 fi
+
+echo "▶ Checking host prerequisites (systemd, GPU containers)..."
+# What the host has to provide before Greengrass is installed and provisioned
+# (spec: arm64-nvidia-support, Requirement 6). Nothing is installed or changed
+# here: a host that fails a check is left as it is, and the setup stops with
+# the prerequisite named.
+
+# WSL2 is recognized by its kernel release, which contains "microsoft".
+host_kernel_release="$(cat "${DDA_KERNEL_OSRELEASE_FILE:-/proc/sys/kernel/osrelease}" 2>/dev/null || true)"
+host_is_wsl2=0
+case "$host_kernel_release" in
+    *microsoft*) host_is_wsl2=1 ;;
+esac
+
+# systemd. Greengrass is installed below as a systemd service
+# (--setup-system-service true). /run/systemd/system exists when systemd is
+# the running init system.
+if [ ! -d "${DDA_SYSTEMD_RUNTIME_DIR:-/run/systemd/system}" ]; then
+    host_systemd_error="systemd is not running on this host. Greengrass is installed as a systemd service, so the setup stops here, before it installs Greengrass."
+    if [ "$host_is_wsl2" -eq 1 ]; then
+        host_systemd_error="$host_systemd_error This host runs under WSL2, where /etc/wsl.conf turns systemd on: add the two lines '[boot]' and 'systemd=true' to that file in this distribution, run 'wsl --shutdown' in Windows, start the distribution and run the setup again."
+    fi
+    add_error "$host_systemd_error"
+    exit 1
+fi
+echo "✓ systemd is running"
+
+# The device's architecture: the one quick setup detected and passes as
+# DDA_PLATFORM_VARIANT, else this script's own detection with the shared
+# helper, which is looked for in the two places the platform variant block
+# below looks in.
+host_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+for _host_detect_arch_candidate in \
+    "${host_script_dir}/detect_arch.sh" \
+    "${host_script_dir}/quick_setup/detect_arch.sh"; do
+    if [ -f "$_host_detect_arch_candidate" ]; then
+        # shellcheck source=/dev/null
+        . "$_host_detect_arch_candidate"
+        break
+    fi
+done
+host_arch="${DDA_PLATFORM_VARIANT:-}"
+if [ -z "$host_arch" ] && command -v detect_target_architecture >/dev/null 2>&1; then
+    host_arch="$(detect_target_architecture 2>/dev/null || true)"
+fi
+
+case "$host_arch" in
+    arm64_nvidia)
+        # GPU containers. The GPU LocalServer's backend container gets the GPU
+        # through the NVIDIA Container Toolkit (compose profile generic_nvidia).
+        # Start a container the same way, with all GPUs requested, and run
+        # nvidia-smi in it. A host that cannot do this would be provisioned and
+        # never start the component. The default image is pinned by digest.
+        gpu_check_image="${DDA_GPU_CHECK_IMAGE:-nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04@sha256:2ab6381d970b211fb93853796dc6707eb8a72575a375c422b17cf4d8b2641701}"
+        echo "[RUN] docker run --rm --gpus all $gpu_check_image nvidia-smi"
+        if gpu_check_output="$(docker run --rm --gpus all "$gpu_check_image" nvidia-smi 2>&1)"; then
+            printf '%s\n' "$gpu_check_output" >> "$LOG_FILE"
+            echo "✓ A container with all GPUs requested runs nvidia-smi"
+        else
+            add_error "A container started with all GPUs requested could not run nvidia-smi (docker run --rm --gpus all $gpu_check_image nvidia-smi). The GPU LocalServer needs three things on this host: the NVIDIA driver (nvidia-smi lists the GPU), the NVIDIA Container Toolkit, and Docker's GPU support (sudo nvidia-ctk runtime configure --runtime=docker, then sudo systemctl restart docker). The setup stops here, before it installs Greengrass, and has installed none of the three. Output of that command:
+${gpu_check_output:-(none)}"
+            exit 1
+        fi
+        ;;
+    arm64_cpu)
+        # An NVIDIA GPU whose compute capability the GPU LocalServer has no
+        # GPU code for: the helper classifies its host as arm64_cpu. Say so.
+        # These lines are no warning: the CPU setup that follows is complete.
+        host_gpu_report=""
+        if command -v detect_arm64_nvidia_gpu_report >/dev/null 2>&1; then
+            host_gpu_report="$(detect_arm64_nvidia_gpu_report 2>/dev/null || true)"
+        fi
+        if [ -n "$host_gpu_report" ]; then
+            if [ "$host_gpu_report" = "unreadable" ]; then
+                host_gpu_report="nvidia-smi lists an NVIDIA GPU and reports no compute capability for it"
+            else
+                host_gpu_report="nvidia-smi reports compute capability ${host_gpu_report}"
+            fi
+            {
+                echo "• The GPU LocalServer does not support the NVIDIA GPU of this host: ${host_gpu_report}, and every GPU has to report a supported one (${ARM64_NVIDIA_COMPUTE_CAPS})."
+                echo "  This device is set up for the CPU LocalServer (arm64_cpu)."
+            } | tee -a "$LOG_FILE"
+        fi
+        ;;
+esac
+
+# WSL2: the settings a device needs there. They are printed, not checked: two
+# of them are on the Windows side, which this script neither reads nor changes.
+if [ "$host_is_wsl2" -eq 1 ]; then
+    {
+        echo "• This host runs under WSL2. A DDA device needs these settings there:"
+        echo '  - %UserProfile%\.wslconfig on Windows: [general] instanceIdleTimeout=-1. Without it WSL stops the distribution when it is idle.'
+        echo "  - Windows power settings: the machine must not go to sleep."
+        echo "  - /etc/wsl.conf in this distribution: [boot] systemd=true."
+        echo "  This script reads and changes nothing on the Windows side: check the first two there."
+    } | tee -a "$LOG_FILE"
+fi
+echo ""
 
 echo "▶ Installing Greengrass Core..."
 if [ -f "greengrass-${greengrass_version}.zip" ] && [ -d "GreengrassInstaller" ]; then

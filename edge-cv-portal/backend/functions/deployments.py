@@ -81,7 +81,8 @@ TRAINING_JOBS_COMPONENT_NAME_INDEX = 'component_name-index'
 # Per_JetPack_Component naming: greengrass_publish.py suffixes the
 # Base_Component_Name with `target.replace('_', '-')` for one component per
 # packaged target, so `model-vllm-{safe}-jetson-xavier-jp7` serves exactly
-# `arm64_jp7`. This closed suffix vocabulary is the reverse of
+# `arm64_jp7` and `model-vllm-{safe}-arm64-cuda` exactly `arm64_nvidia`
+# (arm64-nvidia-support). This closed suffix vocabulary is the reverse of
 # packaging.VLLM_ARCH_TO_TARGET — KEEP IN SYNC with
 # `packaging.VLLM_ARCH_TO_TARGET` (the same mirrored-map convention
 # greengrass_publish.VLLM_TARGET_TO_ARCH uses; these Lambdas bundle the
@@ -90,6 +91,7 @@ VLLM_TARGET_SUFFIX_TO_ARCH = {
     'jetson-xavier-jp5': 'arm64_jp5',
     'jetson-xavier-jp6': 'arm64_jp6',
     'jetson-xavier-jp7': 'arm64_jp7',
+    'arm64-cuda': 'arm64_nvidia',
 }
 
 # Devices table: carries the UseCaseAdmin-set `test_device` flag (9.8) and
@@ -159,9 +161,9 @@ WORKFLOW_MIN_LOCAL_SERVER_VERSION = os.environ.get(
 
 # Per-arch minimum LocalServer versions. LocalServer ships as independently-
 # versioned per-architecture variants (aws.edgeml.dda.LocalServer.arm64 /
-# .arm64JP5 / .arm64JP6 / .arm64JP7 / .amd64) whose version lineages are NOT
-# comparable (the bare arm64 variant — the generic arm64 CPU build — may be
-# at 1.0.124 while arm64JP6 is at 1.0.35). A single
+# .arm64JP5 / .arm64JP6 / .arm64JP7 / .arm64Nvidia / .amd64) whose version
+# lineages are NOT comparable (the bare arm64 variant — the generic arm64
+# CPU build — may be at 1.0.124 while arm64JP6 is at 1.0.35). A single
 # global minimum is therefore variant-blind and falsely blocks the JetPack
 # variants (a JP6 device on 1.0.35 can never satisfy an arm64-derived
 # "1.0.63"). WORKFLOW_MIN_LOCAL_SERVER_VERSIONS is a JSON object keyed by
@@ -206,7 +208,8 @@ def _parse_min_versions_map(env_name='WORKFLOW_MIN_LOCAL_SERVER_VERSIONS'):
 # constant because this module cannot import workflow_packaging (Lambda
 # bundling constraint documented above).
 LOCAL_SERVER_ARCH_IDS = (
-    'arm64_cpu', 'arm64_jp5', 'arm64_jp6', 'arm64_jp7', 'x86_64')
+    'arm64_cpu', 'arm64_jp5', 'arm64_jp6', 'arm64_jp7', 'arm64_nvidia',
+    'x86_64')
 
 # Safe per-lineage floor: satisfiable in EVERY LocalServer variant lineage
 # (all variants version from 1.0.x and workflow support ships in current
@@ -3461,7 +3464,9 @@ def local_server_component_arch(component_name):
     LocalServer components are named ``aws.edgeml.dda.LocalServer.<suffix>``
     where the suffix identifies the variant lineage:
     ``arm64JP7`` -> ``arm64_jp7``,
-    ``arm64JP6`` -> ``arm64_jp6``, ``arm64JP5`` -> ``arm64_jp5``, the bare
+    ``arm64JP6`` -> ``arm64_jp6``, ``arm64JP5`` -> ``arm64_jp5``,
+    ``arm64Nvidia`` -> ``arm64_nvidia`` (the arm64 NVIDIA GPU build for
+    hosts without Jetson Linux), the bare
     ``arm64``/``aarch64`` -> ``arm64_cpu`` (the generic arm64 CPU build),
     ``amd64``/``x86_64`` -> ``x86_64``. The retired JetPack 4 ``arm64JP4``
     resolves to None (an arch-undetermined device). Used to pick the per-arch
@@ -3485,6 +3490,17 @@ def local_server_component_arch(component_name):
         return 'arm64_jp5'
     if 'jp4' in suffix:
         return None
+    # "arm64nvidia" starts with "arm64" too, so the arm64 GPU build
+    # (aws.edgeml.dda.LocalServer.arm64Nvidia) is matched before the bare
+    # ``arm64`` prefix, and after the JetPack tokens, as
+    # scripts/build-target-derivation.sh orders them. Unlike the x86 GPU
+    # build below, it is its own arch id: for a device that runs it the
+    # gate reads the arm64_nvidia key of every floor map, the key the
+    # packager resolves for .arm64Nvidia
+    # (workflow_packaging.ARCH_TO_LOCAL_SERVER_COMPONENT), and no other
+    # architecture's key (arm64-nvidia-support Requirement 9.3).
+    if 'arm64nvidia' in suffix:
+        return 'arm64_nvidia'
     # "amd64nvidia" contains "amd64", so the x86 GPU build
     # (aws.edgeml.dda.LocalServer.amd64Nvidia, its own version lineage)
     # resolves to x86_64 as well. The pre-submit gate therefore reads the

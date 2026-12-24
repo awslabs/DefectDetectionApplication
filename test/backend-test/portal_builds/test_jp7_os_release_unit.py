@@ -17,11 +17,12 @@ Unit tests for ``build_domain.required_os_release_for_target``
 
 Asserted here:
 
-* the five supported Build_Targets map to the FROZEN release table —
-  ``JP7 -> '24.04'`` (noble) and JP5 / JP6 / AMD64 / AMD64_NVIDIA ->
-  ``'22.04'`` (jammy) — deliberately re-spelled in this file rather
-  than derived from production constants, so a table regression cannot
-  silently rewrite the oracle;
+* the six supported Build_Targets map to the FROZEN release table —
+  ``JP7 -> '24.04'`` and ``ARM64_NVIDIA -> '24.04'`` (noble; the
+  arm64-nvidia-support spec added the second) and JP5 / JP6 / AMD64 /
+  AMD64_NVIDIA -> ``'22.04'`` (jammy) — deliberately re-spelled in this
+  file rather than derived from production constants, so a table
+  regression cannot silently rewrite the oracle;
 * unsupported target names raise ``ValueError`` (the accessor delegates
   to ``target_definition``, so the unsupported-target contract is
   unchanged), and the diagnostic names the offending target;
@@ -69,6 +70,7 @@ FROZEN_OS_RELEASE_TABLE = {
     'JP5': '22.04',
     'JP6': '22.04',
     'JP7': '24.04',
+    'ARM64_NVIDIA': '24.04',
     'AMD64': '22.04',
     'AMD64_NVIDIA': '22.04',
 }
@@ -92,6 +94,11 @@ FROZEN_DEFINITION_KEYS = {
         'recipe': 'recipe-arm64-jp7.yaml',
         'required_arch': 'arm64',
     },
+    'ARM64_NVIDIA': {
+        'component_name': 'aws.edgeml.dda.LocalServer.arm64Nvidia',
+        'recipe': 'recipe-arm64-nvidia.yaml',
+        'required_arch': 'arm64',
+    },
     'AMD64': {
         'component_name': 'aws.edgeml.dda.LocalServer.amd64',
         'recipe': 'recipe-amd64.yaml',
@@ -110,7 +117,7 @@ FROZEN_DEFINITION_KEYS = {
 # ---------------------------------------------------------------------------
 
 class TestFrozenReleaseTable:
-    """The five supported targets map exactly to the frozen table."""
+    """The six supported targets map exactly to the frozen table."""
 
     @pytest.mark.parametrize(
         "target,expected_release", sorted(FROZEN_OS_RELEASE_TABLE.items()))
@@ -118,17 +125,21 @@ class TestFrozenReleaseTable:
         assert build_domain.required_os_release_for_target(target) \
             == expected_release
 
-    def test_exactly_five_supported_targets(self):
-        """The supported-target set is exactly the frozen table's keys —
-        no target was added or dropped by the fix."""
+    def test_exactly_six_supported_targets(self):
+        """The supported-target set is exactly the frozen table's keys:
+        the five of the jp7-ephemeral-runner-provisioning fix and
+        ARM64_NVIDIA, which the arm64-nvidia-support spec added."""
         assert set(build_domain.SUPPORTED_BUILD_TARGETS) \
             == set(FROZEN_OS_RELEASE_TABLE)
+        assert len(build_domain.SUPPORTED_BUILD_TARGETS) == 6
 
-    def test_jp7_is_the_only_noble_target(self):
+    def test_jp7_and_arm64_nvidia_are_the_only_noble_targets(self):
+        """JP7 and ARM64_NVIDIA, which builds from the JetPack 7 image
+        inputs, are the only targets that need a 24.04 build host."""
         noble = [t for t in build_domain.SUPPORTED_BUILD_TARGETS
                  if build_domain.required_os_release_for_target(t)
                  == '24.04']
-        assert noble == ['JP7']
+        assert sorted(noble) == ['ARM64_NVIDIA', 'JP7']
 
 
 # ---------------------------------------------------------------------------

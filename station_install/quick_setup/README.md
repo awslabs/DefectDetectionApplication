@@ -169,12 +169,16 @@ first, so a Quick Setup device never got the statement.
 
 On a successful run, `run.sh` determines the Station's DDA **Target_Architecture**
 via `detect_arch.sh` (`detect_target_architecture`) — one of
-`x86_64`, `x86_64_nvidia`, `arm64_cpu`, `arm64_jp5`, `arm64_jp6`, or `arm64_jp7`, or nothing
+`x86_64`, `x86_64_nvidia`, `arm64_cpu`, `arm64_nvidia`, `arm64_jp5`, `arm64_jp6`, or
+`arm64_jp7`, or nothing
 when it cannot be resolved. Detection is read-only: on Jetson hosts the JetPack
 major is read from the L4T release (`/etc/nv_tegra_release`, falling back to the
 `nvidia-l4t-core` package version), which distinguishes JetPack 5/6/7 where the
-kernel CPU arch (`aarch64`) does not; an `aarch64` host with no L4T at all (for
-example AWS Graviton) is `arm64_cpu`, while an unsupported L4T release such as
+kernel CPU arch (`aarch64`) does not; an `aarch64` host with no L4T at all is
+`arm64_nvidia` when its NVIDIA GPUs are supported (see
+[ARM64 hosts with an NVIDIA GPU](#arm64-hosts-with-an-nvidia-gpu)) and
+`arm64_cpu` otherwise (for example AWS Graviton), while an unsupported L4T
+release such as
 JetPack 4's R32 is left undetermined; on x86_64 the value is `x86_64_nvidia` when
 an NVIDIA GPU runtime is detectable, else `x86_64`. If the architecture cannot be
 determined it is simply omitted — provisioning still completes normally.
@@ -189,6 +193,36 @@ admin having to set it manually. This closes the onboarding gap where a
 quick-setup device's first architecture-gated deployment (for example a vLLM
 model) would otherwise be rejected for a missing architecture.
 
+### ARM64 hosts with an NVIDIA GPU
+
+An `aarch64` host with no L4T is `arm64_nvidia` when `nvidia-smi` lists at least
+one NVIDIA GPU and every GPU it lists reports a CUDA compute capability that the
+arm64 NVIDIA LocalServer, `aws.edgeml.dda.LocalServer.arm64Nvidia`, carries GPU
+code for. The first version supports one capability, 12.1. `detect_arch.sh`
+reads `nvidia-smi --query-gpu=compute_cap --format=csv,noheader` and matches each
+line exactly against its list `ARM64_NVIDIA_COMPUTE_CAPS`. That list is a copy
+of the one in `scripts/build-target-derivation.sh`, which the image is built
+for, and `test/backend-test/build_save_pkgs/test_build_target_derivation.py`
+fails when the two differ.
+
+- Under WSL2, `nvidia-smi` is `/usr/lib/wsl/lib/nvidia-smi`, which is not on
+  root's `PATH`. When `PATH` has no `nvidia-smi`, the helper queries that copy
+  (`DETECT_ARCH_WSL_NVIDIA_SMI` names another path).
+- A host with an NVIDIA GPU of another capability, or one whose capability
+  cannot be read, stays `arm64_cpu`: the image's GPU code does not run on that
+  GPU. `setup_station.sh` then writes two lines to its output and its log. They
+  name the capability that was read and say that the device is set up for the
+  CPU LocalServer.
+- A non-Jetson arm64 host with a GPU of a supported capability was recorded as
+  `arm64_cpu` until this target existed. It is recorded as `arm64_nvidia` at its
+  next quick setup. Its record does not change before that.
+- The recorded architecture can be changed on the device's page in the portal
+  (**Overview** → **Target Architecture (DDA)** → **Edit**).
+
+The host prerequisites of such a device and the WSL2 reference setup are in the
+repository README,
+[7.7 ARM64 NVIDIA Devices](../../README.md#77-arm64-nvidia-devices).
+
 ### Devices-table write permission
 
 Recording the architecture is the one **net-new IAM permission** in this feature:
@@ -201,6 +235,57 @@ a Devices-table failure is logged and swallowed so a successful completion still
 returns 200, and the recording never touches the registration transition or the
 manual admin `PUT /api/v1/devices/{id}` architecture writer (an admin can still
 view and override the value after onboarding).
+
+## Host prerequisite checks
+
+Before it installs Greengrass, `setup_station.sh` checks what the host has to
+provide, in one block (`Checking host prerequisites (systemd, GPU containers)`).
+The block installs and changes nothing.
+
+- **systemd, on every host.** When `/run/systemd/system` is not a directory, the
+  script stops: Greengrass is installed as a systemd service. Under WSL2 (a
+  kernel release that contains `microsoft`) the message names the setting that
+  turns systemd on, `[boot] systemd=true` in `/etc/wsl.conf`.
+- **GPU containers, on a host classified `arm64_nvidia`.** The classification is
+  the value that `run.sh` passes as `DDA_PLATFORM_VARIANT`, else the script's own
+  detection. The script runs `docker run --rm --gpus all <image> nvidia-smi`
+  and stops when the command fails. The message names the NVIDIA driver, the
+  NVIDIA Container Toolkit and Docker's GPU support, and ends with the command's
+  output. The image is
+  `nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04@sha256:2ab6381d970b211fb93853796dc6707eb8a72575a375c422b17cf4d8b2641701`:
+  the tag with the digest of its manifest list (linux/arm64 and linux/amd64),
+  so every host runs the same image. `DDA_GPU_CHECK_IMAGE` in the script's
+  environment names another image.
+- **WSL2.** The script writes the three settings a device needs there to its
+  output and its log: `[general] instanceIdleTimeout=-1` in
+  `%UserProfile%\.wslconfig`, no sleep in the Windows power settings, and
+  `[boot] systemd=true` in `/etc/wsl.conf`. It reads and changes nothing on the
+  Windows side.
+
+A stop ends `setup_station.sh` with `Setup completed with ERRORS`, so `run.sh`
+fails the step `Provision station (setup_station.sh)` and reports `failed` to
+the portal. `run.sh` writes the script's output to the installation log and not
+to the terminal, so the message that names the prerequisite is in that log.
+
+This block and the `arm64_nvidia` detection ran on the reference device, an
+arm64 machine with a 12.1 GPU under WSL2, in the device validation of the
+`arm64-nvidia-support` spec (its `verification-notes.md`, "16.2 Quick setup").
+A second setup on the same host, after the device was deleted in the portal and
+registered again, rewrote the device's Greengrass variant and the portal's record.
+
+## Packages for the system Python
+
+A model component's Startup and Shutdown run `/aws_dda/model_convertor.py` and
+`/aws_dda/convert_model_cleanup.py` on the host with the system `python3`, which
+needs protobuf 3.20 or later and requests for them. `setup_station.sh` installs
+both with pip when the system `python3` cannot import them.
+
+Where the distribution manages the system Python's packages (PEP 668: an
+`EXTERNALLY-MANAGED` marker beside the standard library, Ubuntu 23.04 and
+later), pip refuses a system-wide install. On such a host the script first
+installs the distribution's `python3-protobuf` and `python3-requests` with
+`apt-get`. When that fails it tries pip as on every other host, and the setup
+ends with the warning that model deployments may fail.
 
 ## Files
 

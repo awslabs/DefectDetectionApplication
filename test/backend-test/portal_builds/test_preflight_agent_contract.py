@@ -190,6 +190,7 @@ class TestTargetMatrixThroughPreflight:
         "JP5": ("arm64", "aws.edgeml.dda.LocalServer.arm64JP5"),
         "JP6": ("arm64", "aws.edgeml.dda.LocalServer.arm64JP6"),
         "JP7": ("arm64", "aws.edgeml.dda.LocalServer.arm64JP7"),
+        "ARM64_NVIDIA": ("arm64", "aws.edgeml.dda.LocalServer.arm64Nvidia"),
         "AMD64": ("x86_64", "aws.edgeml.dda.LocalServer.amd64"),
         "AMD64_NVIDIA": ("x86_64", "aws.edgeml.dda.LocalServer.amd64Nvidia"),
     }

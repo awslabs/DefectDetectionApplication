@@ -764,6 +764,200 @@
       },
       "status": "ok"
     },
+    "arm64_nvidia": {
+      "document": {
+        "executorBindings": [
+          {
+            "binding": "bedrock_inference",
+            "capturePaths": {
+              "in": "{work_dir}/bedrock_frame_cam.jpg",
+              "reference": "{work_dir}/bedrock_frame_ref.jpg"
+            },
+            "downstreamNodeIds": [
+              "mqtt"
+            ],
+            "nodeId": "bedrock",
+            "parameters": {
+              "additional_model_request_fields": "",
+              "allowed_uri_prefixes": "",
+              "annotate": false,
+              "anomaly_mode": true,
+              "answer_format": "legacy",
+              "attempt_timeout_s": 30,
+              "attempts": 1,
+              "box_scale": "auto",
+              "budget_s": 0,
+              "crop_detection_index": null,
+              "crop_margin_percent": 0,
+              "enabled": true,
+              "error_verdict": "error",
+              "expected_count_path": "",
+              "max_image_dimension": 0,
+              "max_tokens": 256,
+              "model": "us.amazon.nova-lite-v1:0",
+              "on_error": "fail_run",
+              "prompt": "Compare the input image to the reference image; is_anomalous is true when the input meaningfully differs from the reference.",
+              "reference_payload_path": "",
+              "region": "us-east-1",
+              "render_prompt": false,
+              "send_images": true,
+              "system_prompt": ""
+            },
+            "upstreamNodeIds": [
+              "cam",
+              "ref"
+            ]
+          },
+          {
+            "binding": "mqtt_publish",
+            "downstreamNodeIds": [],
+            "nodeId": "mqtt",
+            "parameters": {
+              "aws_iot": false,
+              "broker_host": "10.0.0.12",
+              "broker_port": 1883,
+              "greengrass": false,
+              "iot_ca_cert_path": null,
+              "iot_client_cert_path": null,
+              "iot_endpoint": null,
+              "iot_private_key_path": null,
+              "iot_thing_name": null,
+              "payload_format": "text",
+              "payload_template": "{inference_json}",
+              "phase": "completion",
+              "qos": 0,
+              "retain": false,
+              "topic": "factory/line1"
+            },
+            "upstreamNodeIds": [
+              "bedrock"
+            ]
+          }
+        ],
+        "pluginDependencies": [
+          "python:awsiotsdk",
+          "python:boto3"
+        ],
+        "schemaVersion": 1,
+        "segments": [
+          {
+            "elements": [
+              {
+                "args": {
+                  "device": "/dev/video0"
+                },
+                "factory": "v4l2src",
+                "nodeId": "cam"
+              },
+              {
+                "args": {},
+                "factory": "videoconvert",
+                "nodeId": "cam"
+              },
+              {
+                "args": {},
+                "factory": "videoconvert",
+                "nodeId": null
+              },
+              {
+                "args": {
+                  "caps": "video/x-raw,format=I420"
+                },
+                "factory": "capsfilter",
+                "nodeId": null
+              },
+              {
+                "args": {},
+                "factory": "jpegenc",
+                "nodeId": null
+              },
+              {
+                "args": {
+                  "location": "{work_dir}/bedrock_frame_cam.jpg"
+                },
+                "factory": "multifilesink",
+                "nodeId": null
+              }
+            ],
+            "from": null,
+            "linkTo": null,
+            "name": "s0"
+          },
+          {
+            "elements": [
+              {
+                "args": {
+                  "blocksize": -1,
+                  "location": "/aws_dda/ref/golden.jpg"
+                },
+                "factory": "filesrc",
+                "nodeId": "ref"
+              },
+              {
+                "args": {},
+                "factory": "emexifextract",
+                "nodeId": "ref"
+              },
+              {
+                "args": {},
+                "factory": "jpegparse",
+                "nodeId": "ref"
+              },
+              {
+                "args": {
+                  "idct-method": 2
+                },
+                "factory": "jpegdec",
+                "nodeId": "ref"
+              },
+              {
+                "args": {},
+                "factory": "videoconvert",
+                "nodeId": "ref"
+              },
+              {
+                "args": {
+                  "method": "automatic"
+                },
+                "factory": "videoflip",
+                "nodeId": "ref"
+              },
+              {
+                "args": {},
+                "factory": "videoconvert",
+                "nodeId": null
+              },
+              {
+                "args": {
+                  "caps": "video/x-raw,format=I420"
+                },
+                "factory": "capsfilter",
+                "nodeId": null
+              },
+              {
+                "args": {},
+                "factory": "jpegenc",
+                "nodeId": null
+              },
+              {
+                "args": {
+                  "location": "{work_dir}/bedrock_frame_ref.jpg"
+                },
+                "factory": "multifilesink",
+                "nodeId": null
+              }
+            ],
+            "from": null,
+            "linkTo": null,
+            "name": "s1"
+          }
+        ],
+        "targetArch": "arm64_nvidia",
+        "workflowId": "",
+        "workflowVersion": ""
+      },
+      "status": "ok"
+    },
     "x86_64": {
       "document": {
         "executorBindings": [
@@ -1616,6 +1810,121 @@
       },
       "status": "ok"
     },
+    "arm64_nvidia": {
+      "document": {
+        "executorBindings": [
+          {
+            "binding": "mqtt_publish",
+            "downstreamNodeIds": [],
+            "nodeId": "mqtt",
+            "parameters": {
+              "aws_iot": false,
+              "broker_host": "10.0.0.12",
+              "broker_port": 1883,
+              "greengrass": false,
+              "iot_ca_cert_path": null,
+              "iot_client_cert_path": null,
+              "iot_endpoint": null,
+              "iot_private_key_path": null,
+              "iot_thing_name": null,
+              "payload_format": "text",
+              "payload_template": "{inference_json}",
+              "phase": "completion",
+              "qos": 0,
+              "retain": false,
+              "topic": "factory/line1"
+            },
+            "upstreamNodeIds": [
+              "py"
+            ]
+          }
+        ],
+        "pluginDependencies": [
+          "python:awsiotsdk"
+        ],
+        "schemaVersion": 1,
+        "segments": [
+          {
+            "elements": [
+              {
+                "args": {
+                  "blocksize": -1,
+                  "location": "/data/images"
+                },
+                "factory": "filesrc",
+                "nodeId": "src"
+              },
+              {
+                "args": {},
+                "factory": "emexifextract",
+                "nodeId": "src"
+              },
+              {
+                "args": {},
+                "factory": "jpegparse",
+                "nodeId": "src"
+              },
+              {
+                "args": {
+                  "idct-method": 2
+                },
+                "factory": "jpegdec",
+                "nodeId": "src"
+              },
+              {
+                "args": {},
+                "factory": "videoconvert",
+                "nodeId": "src"
+              },
+              {
+                "args": {
+                  "method": "automatic"
+                },
+                "factory": "videoflip",
+                "nodeId": "src"
+              },
+              {
+                "args": {
+                  "handler-path": "python/pre/handler.py"
+                },
+                "factory": "emlpython",
+                "nodeId": "pre"
+              },
+              {
+                "args": {
+                  "caps": "video/x-raw,format=RGB"
+                },
+                "factory": "capsfilter",
+                "nodeId": "inf"
+              },
+              {
+                "args": {
+                  "model": "widget-anomaly-v3",
+                  "model-repo": "/aws_dda/dda_triton/triton_model_repo",
+                  "server-path": "/opt/tritonserver"
+                },
+                "factory": "emltriton",
+                "nodeId": "inf"
+              },
+              {
+                "args": {
+                  "handler-path": "python/py/handler.py"
+                },
+                "factory": "emlpython",
+                "nodeId": "py"
+              }
+            ],
+            "from": null,
+            "linkTo": null,
+            "name": "s0"
+          }
+        ],
+        "targetArch": "arm64_nvidia",
+        "workflowId": "",
+        "workflowVersion": ""
+      },
+      "status": "ok"
+    },
     "x86_64": {
       "document": {
         "executorBindings": [
@@ -2366,6 +2675,135 @@
       },
       "status": "ok"
     },
+    "arm64_nvidia": {
+      "document": {
+        "executorBindings": [],
+        "pluginDependencies": [],
+        "schemaVersion": 1,
+        "segments": [
+          {
+            "elements": [
+              {
+                "args": {
+                  "blocksize": -1,
+                  "location": "/data/images"
+                },
+                "factory": "filesrc",
+                "nodeId": "src"
+              },
+              {
+                "args": {},
+                "factory": "emexifextract",
+                "nodeId": "src"
+              },
+              {
+                "args": {},
+                "factory": "jpegparse",
+                "nodeId": "src"
+              },
+              {
+                "args": {
+                  "idct-method": 2
+                },
+                "factory": "jpegdec",
+                "nodeId": "src"
+              },
+              {
+                "args": {},
+                "factory": "videoconvert",
+                "nodeId": "src"
+              },
+              {
+                "args": {
+                  "method": "automatic"
+                },
+                "factory": "videoflip",
+                "nodeId": "src"
+              },
+              {
+                "args": {
+                  "name": "t0"
+                },
+                "factory": "tee",
+                "nodeId": null
+              }
+            ],
+            "from": null,
+            "linkTo": null,
+            "name": "s0"
+          },
+          {
+            "elements": [
+              {
+                "args": {},
+                "factory": "queue",
+                "nodeId": null
+              },
+              {
+                "args": {
+                  "method": "clockwise"
+                },
+                "factory": "videoflip",
+                "nodeId": "rot"
+              },
+              {
+                "args": {
+                  "idct-method": 2,
+                  "quality": 100
+                },
+                "factory": "jpegenc",
+                "nodeId": "cap1"
+              },
+              {
+                "args": {
+                  "buffer-message-id": "file-target_/out1-jpg",
+                  "interval": 0,
+                  "meta": ""
+                },
+                "factory": "emlcapture",
+                "nodeId": "cap1"
+              }
+            ],
+            "from": "t0",
+            "linkTo": null,
+            "name": "s1"
+          },
+          {
+            "elements": [
+              {
+                "args": {},
+                "factory": "queue",
+                "nodeId": null
+              },
+              {
+                "args": {
+                  "idct-method": 2,
+                  "quality": 100
+                },
+                "factory": "jpegenc",
+                "nodeId": "cap2"
+              },
+              {
+                "args": {
+                  "buffer-message-id": "file-target_/out2-jpg",
+                  "interval": 0,
+                  "meta": ""
+                },
+                "factory": "emlcapture",
+                "nodeId": "cap2"
+              }
+            ],
+            "from": "t0",
+            "linkTo": null,
+            "name": "s2"
+          }
+        ],
+        "targetArch": "arm64_nvidia",
+        "workflowId": "",
+        "workflowVersion": ""
+      },
+      "status": "ok"
+    },
     "x86_64": {
       "document": {
         "executorBindings": [],
@@ -2924,6 +3362,80 @@
       },
       "status": "ok"
     },
+    "arm64_nvidia": {
+      "document": {
+        "executorBindings": [],
+        "pluginDependencies": [],
+        "schemaVersion": 1,
+        "segments": [
+          {
+            "elements": [
+              {
+                "args": {
+                  "blocksize": -1,
+                  "location": "/data/images"
+                },
+                "factory": "filesrc",
+                "nodeId": "src"
+              },
+              {
+                "args": {},
+                "factory": "emexifextract",
+                "nodeId": "src"
+              },
+              {
+                "args": {},
+                "factory": "jpegparse",
+                "nodeId": "src"
+              },
+              {
+                "args": {
+                  "idct-method": 2
+                },
+                "factory": "jpegdec",
+                "nodeId": "src"
+              },
+              {
+                "args": {},
+                "factory": "videoconvert",
+                "nodeId": "src"
+              },
+              {
+                "args": {
+                  "method": "automatic"
+                },
+                "factory": "videoflip",
+                "nodeId": "src"
+              },
+              {
+                "args": {
+                  "idct-method": 2,
+                  "quality": 100
+                },
+                "factory": "jpegenc",
+                "nodeId": "cap"
+              },
+              {
+                "args": {
+                  "buffer-message-id": "file-target_/out-jpg",
+                  "interval": 0,
+                  "meta": ""
+                },
+                "factory": "emlcapture",
+                "nodeId": "cap"
+              }
+            ],
+            "from": null,
+            "linkTo": null,
+            "name": "s0"
+          }
+        ],
+        "targetArch": "arm64_nvidia",
+        "workflowId": "",
+        "workflowVersion": ""
+      },
+      "status": "ok"
+    },
     "x86_64": {
       "document": {
         "executorBindings": [],
@@ -3415,6 +3927,89 @@
           }
         ],
         "targetArch": "arm64_jp7",
+        "workflowId": "",
+        "workflowVersion": ""
+      },
+      "status": "ok"
+    },
+    "arm64_nvidia": {
+      "document": {
+        "executorBindings": [
+          {
+            "binding": "mqtt_publish",
+            "downstreamNodeIds": [],
+            "nodeId": "mqtt",
+            "parameters": {
+              "aws_iot": false,
+              "broker_host": "10.0.0.12",
+              "broker_port": 1883,
+              "greengrass": false,
+              "iot_ca_cert_path": null,
+              "iot_client_cert_path": null,
+              "iot_endpoint": null,
+              "iot_private_key_path": null,
+              "iot_thing_name": null,
+              "payload_format": "text",
+              "payload_template": "{inference_json}",
+              "phase": "completion",
+              "qos": 0,
+              "retain": false,
+              "topic": "factory/line1"
+            },
+            "upstreamNodeIds": [
+              "inf"
+            ]
+          }
+        ],
+        "pluginDependencies": [
+          "python:awsiotsdk"
+        ],
+        "schemaVersion": 1,
+        "segments": [
+          {
+            "elements": [
+              {
+                "args": {
+                  "device": "/dev/video0"
+                },
+                "factory": "v4l2src",
+                "nodeId": "cam"
+              },
+              {
+                "args": {},
+                "factory": "videoconvert",
+                "nodeId": "cam"
+              },
+              {
+                "args": {
+                  "method": "clockwise"
+                },
+                "factory": "videoflip",
+                "nodeId": "rot"
+              },
+              {
+                "args": {
+                  "caps": "video/x-raw,format=RGB"
+                },
+                "factory": "capsfilter",
+                "nodeId": "inf"
+              },
+              {
+                "args": {
+                  "model": "widget-anomaly-v3",
+                  "model-repo": "/aws_dda/dda_triton/triton_model_repo",
+                  "server-path": "/opt/tritonserver"
+                },
+                "factory": "emltriton",
+                "nodeId": "inf"
+              }
+            ],
+            "from": null,
+            "linkTo": null,
+            "name": "s0"
+          }
+        ],
+        "targetArch": "arm64_nvidia",
         "workflowId": "",
         "workflowVersion": ""
       },
@@ -3983,6 +4578,106 @@
           }
         ],
         "targetArch": "arm64_jp7",
+        "workflowId": "",
+        "workflowVersion": ""
+      },
+      "status": "ok"
+    },
+    "arm64_nvidia": {
+      "document": {
+        "executorBindings": [
+          {
+            "activates": [
+              "camera"
+            ],
+            "binding": "mqtt_subscribe",
+            "downstreamNodeIds": [],
+            "nodeId": "trigger",
+            "parameters": {
+              "aws_iot": false,
+              "broker_host": null,
+              "broker_port": 1883,
+              "concurrency_policy": "queue",
+              "debounce_ms": 500,
+              "greengrass": true,
+              "iot_ca_cert_path": null,
+              "iot_client_cert_path": null,
+              "iot_endpoint": null,
+              "iot_private_key_path": null,
+              "iot_thing_name": null,
+              "payload_condition": "",
+              "priority": 100,
+              "qos": 1,
+              "queue_depth": 10,
+              "retry_limit": 0,
+              "topic": "plant/line1/evaluate"
+            },
+            "upstreamNodeIds": []
+          },
+          {
+            "binding": "inference_filter",
+            "downstreamNodeIds": [
+              "dio"
+            ],
+            "nodeId": "flt",
+            "parameters": {
+              "condition": "is_anomalous == true"
+            },
+            "upstreamNodeIds": [
+              "inf"
+            ]
+          }
+        ],
+        "pluginDependencies": [
+          "python:awsiotsdk"
+        ],
+        "schemaVersion": 1,
+        "segments": [
+          {
+            "elements": [
+              {
+                "args": {
+                  "name": "appsrc_camera"
+                },
+                "factory": "appsrc",
+                "nodeId": "camera"
+              },
+              {
+                "args": {},
+                "factory": "videoconvert",
+                "nodeId": "camera"
+              },
+              {
+                "args": {
+                  "caps": "video/x-raw,format=RGB"
+                },
+                "factory": "capsfilter",
+                "nodeId": "inf"
+              },
+              {
+                "args": {
+                  "model": "widget-anomaly-v3",
+                  "model-repo": "/aws_dda/dda_triton/triton_model_repo",
+                  "server-path": "/opt/tritonserver"
+                },
+                "factory": "emltriton",
+                "nodeId": "inf"
+              },
+              {
+                "args": {
+                  "config": "{\"condition\":\"is_anomalous == true\",\"pin\":7,\"pulse_width_ms\":100,\"signal_type\":\"pulse\"}",
+                  "script-path": "{dio_script_path}"
+                },
+                "factory": "emoutputevent",
+                "nodeId": "dio"
+              }
+            ],
+            "from": null,
+            "linkTo": null,
+            "name": "s0"
+          }
+        ],
+        "targetArch": "arm64_nvidia",
         "workflowId": "",
         "workflowVersion": ""
       },

@@ -785,11 +785,18 @@ export class ComputeStack extends cdk.Stack {
       // a key in a configured rfdetrSegMinLocalServerVersions or
       // layoutCheckMinLocalServerVersions map), has to change that
       // classification in the same change.
+      // arm64_nvidia floors the .arm64Nvidia lineage (arm64 hosts with an
+      // NVIDIA GPU and no Jetson Linux; arm64-nvidia-support Requirements
+      // 9.1 and 9.3). It does not follow the x86 arrangement above: the
+      // gate classifies an installed .arm64Nvidia as arm64_nvidia, so
+      // packager and gate read the same key, in this map and in every
+      // feature floor map.
       WORKFLOW_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify({
         arm64_cpu: '1.1.0',
         arm64_jp5: '1.0.0',
         arm64_jp6: '1.0.0',
         arm64_jp7: '1.0.0',
+        arm64_nvidia: '1.0.0',
         x86_64: '1.0.0',
         x86_64_nvidia: '1.0.0',
       }),
@@ -811,7 +818,12 @@ export class ComputeStack extends cdk.Stack {
     // is left out too: its workflows depend on
     // aws.edgeml.dda.LocalServer.amd64Nvidia, a separate version lineage with
     // no build verified for the feature (x86_64's 1.0.47 is a .amd64
-    // version). An architecture missing from the map FAILS CLOSED: a workflow
+    // version). arm64_nvidia is left out as well: no
+    // aws.edgeml.dda.LocalServer.arm64Nvidia build has run the feature on
+    // the Reference_Device of the arm64-nvidia-support spec (Requirement
+    // 9.2 there); its entry is added in the change that names the
+    // verification record (Requirement 9.5).
+    // An architecture missing from the map FAILS CLOSED: a workflow
     // that uses the new node types is rejected for it with
     // STREAM_CAMERAS_UNSUPPORTED_ARCH. The map must cover exactly
     // ARCH_TO_LOCAL_SERVER_COMPONENT minus the architectures that
@@ -879,8 +891,11 @@ export class ComputeStack extends cdk.Stack {
     // device verifies it. arm64_cpu has no Portal build target. x86_64_nvidia
     // has no entry: its workflows depend on .amd64Nvidia, and no .amd64Nvidia
     // build has been entered as its Seg floor (group 20 recorded the
-    // .amd64Nvidia build outside the floor). All three are listed as
-    // unverified in tests/test_rfdetr_seg_feature_floor_coverage.py. An
+    // .amd64Nvidia build outside the floor). arm64_nvidia has no entry:
+    // no .arm64Nvidia build has run a Seg workflow on the Reference_Device
+    // of the arm64-nvidia-support spec (Requirement 9.2 there). All four are
+    // listed as unverified in
+    // tests/test_rfdetr_seg_feature_floor_coverage.py. An
     // x86_64_nvidia entry, here or in a configured map, is read by the
     // packager alone until the gate's classification changes (the x86_64 /
     // x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above).
@@ -1124,8 +1139,8 @@ export class ComputeStack extends cdk.Stack {
       ],
     }));
     // IoT certificate, policy, endpoint and role-alias actions of the Greengrass
-    // installer (setup_station.sh:1050) and the thing-policy shadow repair
-    // (setup_station.sh:1075-1165). setup_station.sh fixes the policy and
+    // installer (setup_station.sh:1148) and the thing-policy shadow repair
+    // (setup_station.sh:1173-1263). setup_station.sh fixes the policy and
     // role-alias names; certificate ids are generated at provisioning time, so
     // AttachPolicy is scoped to cert/*. Region '*' as in the thing statement
     // above. The per-device session policy narrows these grants further only

@@ -21,6 +21,7 @@ from .models import (
     ARCH_ARM64_JP5,
     ARCH_ARM64_JP6,
     ARCH_ARM64_JP7,
+    ARCH_ARM64_NVIDIA,
     ARCH_SIM,
     ARCH_X86_64,
     ARCH_X86_64_NVIDIA,
@@ -168,8 +169,9 @@ JPEGDEC_NATIVE_CAPS = (
 )
 
 #: Architectures whose LocalServer image ships GStreamer 1.20.x (Ubuntu
-#: 22.04) and decodes file JPEGs with jpegdec. JP5 (1.16.3), JP6 (pngdec) and
-#: JP7 (1.24.2) never take the direct path and keep the unconstrained chain.
+#: 22.04) and decodes file JPEGs with jpegdec. JP5 (1.16.3), JP6 (pngdec),
+#: JP7 and arm64_nvidia (both 1.24.2, the JetPack 7 image) never take the
+#: direct path and keep the unconstrained chain.
 #: The compiler's feed-first order uses the same set (design D10).
 JPEGDEC_NATIVE_CAPS_ARCHS = (ARCH_X86_64, ARCH_X86_64_NVIDIA, ARCH_ARM64_CPU)
 
@@ -254,6 +256,12 @@ CSI_CAMERA_SOURCE = NodeTypeDescriptor(
         # JP7 reads the staged capture JPEG directly — see the folder_source
         # JP7 mapping for why the JP6 PNG staging path does not apply here.
         GstMapping(arch=ARCH_ARM64_JP7, element_chain=_jpeg_file_chain("/aws_dda/nvidia-csi-capture/latest.jpg", ARCH_ARM64_JP7),
+                   plugin_dependencies=["coreelements", "emexifextract", "jpeg",
+                                        "videoconvertscale", "videofilter"]),
+        # arm64_nvidia runs the JetPack 7 image (GStreamer 1.24) and takes
+        # the JP7 chain. Like the x86_64 and arm64_cpu hosts it has no CSI
+        # capture service; this node is mapped on every architecture.
+        GstMapping(arch=ARCH_ARM64_NVIDIA, element_chain=_jpeg_file_chain("/aws_dda/nvidia-csi-capture/latest.jpg", ARCH_ARM64_NVIDIA),
                    plugin_dependencies=["coreelements", "emexifextract", "jpeg",
                                         "videoconvertscale", "videofilter"]),
         _dataset_fed_sim_source(),
@@ -389,6 +397,12 @@ FOLDER_SOURCE = NodeTypeDescriptor(
         # r35-era libdlr.so needs L4T driver libs absent on Thor), so plain
         # jpegdec is not at risk there.
         GstMapping(arch=ARCH_ARM64_JP7, element_chain=_jpeg_file_chain("{location}", ARCH_ARM64_JP7),
+                   plugin_dependencies=["coreelements", "emexifextract", "jpeg",
+                                        "videoconvertscale", "videofilter"]),
+        # arm64_nvidia takes the JP7 chain for the same two reasons: its
+        # component is arm64Nvidia, so the JP6 stager never runs, and its
+        # image is the JetPack 7 image.
+        GstMapping(arch=ARCH_ARM64_NVIDIA, element_chain=_jpeg_file_chain("{location}", ARCH_ARM64_NVIDIA),
                    plugin_dependencies=["coreelements", "emexifextract", "jpeg",
                                         "videoconvertscale", "videofilter"]),
         # Simulation: fed from the Test_Dataset like camera_source, never
@@ -1209,13 +1223,15 @@ BEDROCK_INFERENCE = NodeTypeDescriptor(
 
 #: Architectures capable of vLLM execution. JetPack 6 and JetPack 7
 #: always (JP7 via the from-source vLLM build — jp7-vllm-enablement
-#: Requirement 4.1); JetPack 5 only while ``JP5_VLLM_ENABLED`` is
+#: Requirement 4.1), and ``arm64_nvidia`` always (the JetPack 7 image,
+#: its vLLM built for the GPUs that target supports: arm64-nvidia-support
+#: Requirement 9.4); JetPack 5 only while ``JP5_VLLM_ENABLED`` is
 #: flipped on (see models.py). The other architectures (``x86_64``,
 #: ``x86_64_nvidia``, ``arm64_cpu``) never appear here, so
 #: ``llm_inference`` has no mapping for them and the compiler's
 #: existing unmapped-architecture error (node + arch, no document)
 #: implements Requirement 6.8 with no new compiler code path.
-VLLM_ARCHITECTURES = (ARCH_ARM64_JP6, ARCH_ARM64_JP7) + \
+VLLM_ARCHITECTURES = (ARCH_ARM64_JP6, ARCH_ARM64_JP7, ARCH_ARM64_NVIDIA) + \
     ((ARCH_ARM64_JP5,) if JP5_VLLM_ENABLED else ())
 
 LLM_INFERENCE = NodeTypeDescriptor(

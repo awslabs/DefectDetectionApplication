@@ -73,10 +73,14 @@ _AMD64_LOCAL_SERVER = 'aws.edgeml.dda.LocalServer.amd64'
 # The x86_64 NVIDIA GPU build (the Build Fleet's AMD64_NVIDIA target, run by
 # devices recorded as x86_64_nvidia).
 _AMD64_NVIDIA_LOCAL_SERVER = 'aws.edgeml.dda.LocalServer.amd64Nvidia'
+# The arm64 NVIDIA GPU build for hosts without Jetson Linux (the Build
+# Fleet's ARM64_NVIDIA target, run by devices recorded as arm64_nvidia).
+_ARM64_NVIDIA_LOCAL_SERVER = 'aws.edgeml.dda.LocalServer.arm64Nvidia'
 
 # Compilation target -> DDA LocalServer component name.
-# aarch64 has three JetPack-tagged variants (arm64JP5/JP6/JP7) plus the
-# generic arm64 CPU build, and amd64 has the CPU build (.amd64) and the
+# aarch64 has three JetPack-tagged variants (arm64JP5/JP6/JP7), the
+# generic arm64 CPU build and the NVIDIA GPU build for hosts without Jetson
+# Linux (.arm64Nvidia), and amd64 has the CPU build (.amd64) and the
 # NVIDIA GPU build (.amd64Nvidia). A model compiled for a given device MUST
 # depend on that device's variant, otherwise the deployment pulls in the
 # wrong LocalServer, which collides on the host ports with the correct
@@ -86,6 +90,7 @@ TARGET_TO_LOCAL_SERVER = {
     'jetson-xavier-jp6': 'aws.edgeml.dda.LocalServer.arm64JP6',  # JetPack 6
     'jetson-xavier-jp7': 'aws.edgeml.dda.LocalServer.arm64JP7',  # JetPack 7
     'arm64-cpu': ARM64_CPU_LOCAL_SERVER,                         # generic arm64 CPU
+    'arm64-cuda': _ARM64_NVIDIA_LOCAL_SERVER,                    # arm64 NVIDIA GPU
     'x86_64-cpu': _AMD64_LOCAL_SERVER,                           # x86_64 CPU
     'x86_64-cuda': _AMD64_NVIDIA_LOCAL_SERVER,                   # x86_64 NVIDIA GPU
     # Compiled-ONNX per-JetPack targets (one Greengrass component per
@@ -94,6 +99,8 @@ TARGET_TO_LOCAL_SERVER = {
     'onnx-jetson-xavier-jp5': 'aws.edgeml.dda.LocalServer.arm64JP5',
     'onnx-jetson-xavier-jp6': 'aws.edgeml.dda.LocalServer.arm64JP6',
     'onnx-jetson-xavier-jp7': 'aws.edgeml.dda.LocalServer.arm64JP7',
+    # The arm64 NVIDIA counterpart of the JetPack 7 compiled-ONNX target.
+    'onnx-arm64-cuda': _ARM64_NVIDIA_LOCAL_SERVER,
 }
 
 # Target to platform mapping
@@ -102,6 +109,7 @@ TARGET_TO_PLATFORM = {
     'jetson-xavier-jp6': 'aarch64',
     'jetson-xavier-jp7': 'aarch64',
     'arm64-cpu': 'aarch64',
+    'arm64-cuda': 'aarch64',
     'x86_64-cpu': 'amd64',
     'x86_64-cuda': 'amd64',
     # Compiled-ONNX per-JetPack targets — KEEP IN SYNC with
@@ -110,6 +118,7 @@ TARGET_TO_PLATFORM = {
     'onnx-jetson-xavier-jp5': 'aarch64',
     'onnx-jetson-xavier-jp6': 'aarch64',
     'onnx-jetson-xavier-jp7': 'aarch64',
+    'onnx-arm64-cuda': 'aarch64',
 }
 
 
@@ -189,8 +198,9 @@ def resolve_local_server_component(target: str, platform: str) -> str:
         f"variant. The model must declare a supported compile target "
         f"(jetson-xavier-jp5, jetson-xavier-jp6, "
         f"jetson-xavier-jp7, x86_64-cpu, x86_64-cuda, arm64-cpu, "
+        f"arm64-cuda, "
         f"onnx-jetson-xavier-jp5, onnx-jetson-xavier-jp6, "
-        f"onnx-jetson-xavier-jp7)."
+        f"onnx-jetson-xavier-jp7, onnx-arm64-cuda)."
     )
 
 
@@ -383,10 +393,10 @@ JP5_VLLM_ENABLED = os.environ.get('JP5_VLLM_ENABLED', 'false').lower() == 'true'
 
 def vllm_supported_architectures() -> list:
     """Supported Target_Architecture set for vLLM_Model_Components:
-    always arm64_jp6 and arm64_jp7, arm64_jp5 only when JP5 support is
-    flagged on, never a CPU-only architecture (2.5). Mirrors
+    always arm64_jp6, arm64_jp7 and arm64_nvidia, arm64_jp5 only when JP5
+    support is flagged on, never a CPU-only architecture (2.5). Mirrors
     packaging.vllm_supported_architectures."""
-    archs = ['arm64_jp6', 'arm64_jp7']
+    archs = ['arm64_jp6', 'arm64_jp7', 'arm64_nvidia']
     if JP5_VLLM_ENABLED:
         archs.append('arm64_jp5')
     return archs
@@ -406,6 +416,7 @@ VLLM_TARGET_TO_ARCH = {
     'jetson-xavier-jp5': 'arm64_jp5',
     'jetson-xavier-jp6': 'arm64_jp6',
     'jetson-xavier-jp7': 'arm64_jp7',
+    'arm64-cuda': 'arm64_nvidia',
 }
 
 

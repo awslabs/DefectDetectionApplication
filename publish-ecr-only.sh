@@ -15,8 +15,9 @@ ARCH="aarch64"
 . "$(dirname "$0")/scripts/s3-bucket-owner-guard.sh"
 
 # Component selection. An explicit component name may be passed as $1 to publish a
-# pre-built image without rebuilding — required for JP6 (arm64JP6), JP7 (arm64JP7)
-# and the generic arm64 CPU component (the bare aws.edgeml.dda.LocalServer.arm64).
+# pre-built image without rebuilding — required for JP6 (arm64JP6), JP7 (arm64JP7),
+# the arm64 NVIDIA component (arm64Nvidia) and the generic arm64 CPU component
+# (the bare aws.edgeml.dda.LocalServer.arm64).
 # With no arg the JP5 component is published (JetPack 4 is no longer supported,
 # so the build host's OS release no longer selects the component).
 COMPONENT_BASE="aws.edgeml.dda.LocalServer.arm64"
@@ -131,8 +132,8 @@ src, out, ecr_backend, ecr_frontend, version, s3_uri, component_name, image_tag 
 with open(src) as f:
     text = f.read()
 
-# recipe.yaml on disk is written for whichever target (arm64 CPU/JP5/JP6/JP7) was
-# published last; retarget every occurrence of its component name (the
+# recipe.yaml on disk is written for whichever target (arm64 CPU/JP5/JP6/JP7/
+# arm64Nvidia) was published last; retarget every occurrence of its component name (the
 # ComponentName field, access-control policy keys, and lifecycle script
 # paths under custom-build/<name>/...) to the component being published,
 # so alternating JP5/JP6 publishes don't register under the wrong name.

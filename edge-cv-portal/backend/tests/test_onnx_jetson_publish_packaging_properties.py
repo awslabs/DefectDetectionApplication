@@ -123,12 +123,14 @@ BASELINE_TARGET_RESOLUTION = {
 #: workflow_packaging.py arch maps as they exist TODAY — asserted
 #: byte-identical (dict equality) because the fix must not touch either
 #: map (3.8). (The x86 GPU LocalServer fix later moved x86_64_nvidia onto
-#: the NVIDIA GPU build.)
+#: the NVIDIA GPU build, and the arm64-nvidia-support spec added the
+#: architecture arm64_nvidia to both maps.)
 BASELINE_ARCH_TO_LOCAL_SERVER_COMPONENT = {
     "arm64_cpu": "aws.edgeml.dda.LocalServer.arm64",
     "arm64_jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "arm64_jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    "arm64_nvidia": "aws.edgeml.dda.LocalServer.arm64Nvidia",
     "x86_64": "aws.edgeml.dda.LocalServer.amd64",
     "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64Nvidia",
 }
@@ -139,6 +141,7 @@ BASELINE_ARCH_TO_GG_PLATFORM = {
     "arm64_jp5": "aarch64",
     "arm64_jp6": "aarch64",
     "arm64_jp7": "aarch64",
+    "arm64_nvidia": "aarch64",
 }
 
 #: The arch → vision publish-target acceptance for the NON-JP7 architectures
@@ -825,7 +828,8 @@ def test_preservation_workflow_arch_maps_byte_identical(props_env):
     `ARCH_TO_LOCAL_SERVER_COMPONENT` and `ARCH_TO_GG_PLATFORM` are asserted
     byte-identical (full dict equality) to the values observed on the
     unfixed tree: the fix touches NEITHER map (only the publish-target
-    acceptance for arm64_jp7 changes, in a different structure).
+    acceptance for arm64_jp7 changes, in a different structure). The
+    baselines carry the arm64_nvidia entries a later spec added.
 
     # Validates: Requirements 3.8
     """
@@ -951,11 +955,22 @@ EXPECTED_ONNX_TARGETS = [
     "onnx-jetson-xavier-jp7",
 ]
 
-#: LocalServer variant each per-JetPack ONNX target MUST resolve to (2.2).
+#: The compiled-ONNX target the arm64-nvidia-support spec added beside the
+#: per-JetPack ones. arm64_nvidia runs the JetPack 7 image on an arm64 host
+#: without Jetson Linux, so its id carries no JetPack token.
+EXPECTED_ARM64_NVIDIA_ONNX_TARGET = "onnx-arm64-cuda"
+
+#: Every compiled-ONNX target, sorted: the independent oracle for
+#: packaging.ONNX_ARCH_TO_TARGET values / ONNX_COMPILED_TARGETS.
+EXPECTED_ALL_ONNX_TARGETS = sorted(
+    EXPECTED_ONNX_TARGETS + [EXPECTED_ARM64_NVIDIA_ONNX_TARGET])
+
+#: LocalServer variant each compiled-ONNX target MUST resolve to (2.2).
 EXPECTED_ONNX_LOCAL_SERVER = {
     "onnx-jetson-xavier-jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "onnx-jetson-xavier-jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "onnx-jetson-xavier-jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    EXPECTED_ARM64_NVIDIA_ONNX_TARGET: "aws.edgeml.dda.LocalServer.arm64Nvidia",
 }
 
 #: The fixed BYO-import DEFAULT target list (2.8) — exact, order included.
@@ -963,6 +978,7 @@ EXPECTED_BYO_DEFAULT = [
     "jetson-xavier-jp5",
     "jetson-xavier-jp6",
     "jetson-xavier-jp7",
+    "arm64-cuda",
     "x86_64-cpu",
 ]
 
@@ -970,6 +986,11 @@ EXPECTED_BYO_DEFAULT = [
 #: then the compiled-ONNX extra (workflow_packaging.publish_targets_for_arch
 #: order; the multi-id error phrase renders them in this order).
 EXPECTED_JP7_ACCEPTED = ("jetson-xavier-jp7", "onnx-jetson-xavier-jp7")
+
+#: arm64_nvidia's accepted publish-target ids, the same shape: primary
+#: first, then the compiled-ONNX extra.
+EXPECTED_ARM64_NVIDIA_ACCEPTED = (
+    "arm64-cuda", EXPECTED_ARM64_NVIDIA_ONNX_TARGET)
 
 #: The frontend JetPack-token inference regex (archCompatibility.ts) — the
 #: oracle for Property 5's "carries a JetPack token whose major equals the
@@ -1001,8 +1022,8 @@ onnx_safe_slugs = _slugs.filter(
     and not s.startswith("vllm-"))
 
 #: Safe slugs long enough that model-{slug}-{onnx target} ALWAYS exceeds the
-#: 128-character Greengrass limit: len('model-') + 110 + 1 + 22 = 139 > 128
-#: for the shortest ONNX target suffix.
+#: 128-character Greengrass limit: len('model-') + 110 + 1 + 15 = 132 > 128
+#: for the shortest ONNX target suffix (onnx-arm64-cuda).
 overlong_safe_slugs = st.text(alphabet=_ALNUM, min_size=110,
                               max_size=130).filter(
     lambda s: not FRONTEND_JP_TOKEN_RE.search(s)
@@ -1080,7 +1101,7 @@ def seed_compiled_onnx_record(env, stage_type, onnx_filename, width, height):
 
 @settings(deadline=None)
 @given(component_name=component_base_names,
-       onnx_target=st.sampled_from(EXPECTED_ONNX_TARGETS),
+       onnx_target=st.sampled_from(EXPECTED_ALL_ONNX_TARGETS),
        unknown_target=unknown_targets)
 def test_property_3_onnx_target_maps_total_and_fail_closed(
         props_env, component_name, onnx_target, unknown_target):
@@ -1091,7 +1112,8 @@ def test_property_3_onnx_target_maps_total_and_fail_closed(
     BOTH `TARGET_TO_LOCAL_SERVER` and `TARGET_TO_PLATFORM`,
     `resolve_target_platform` returns `aarch64` without raising, and
     `resolve_local_server_component` returns the `arm64JP{N}` variant whose
-    JetPack major equals the id's JetPack token. For any generated unmapped
+    JetPack major equals the id's JetPack token (`arm64Nvidia` for
+    `onnx-arm64-cuda`: neither carries one). For any generated unmapped
     target: `resolve_target_platform` raises `PublishError`, and an
     end-to-end publish records it failed with NO `create_component_version`
     call (while a mapped ONNX target in the same publish succeeds). The
@@ -1106,7 +1128,7 @@ def test_property_3_onnx_target_maps_total_and_fail_closed(
 
     # The fixed vocabulary is exactly the designed one (independent oracle).
     assert sorted(packaging.ONNX_ARCH_TO_TARGET.values()) == \
-        EXPECTED_ONNX_TARGETS
+        EXPECTED_ALL_ONNX_TARGETS
     assert list(packaging.ONNX_COMPILED_TARGETS) == \
         list(packaging.ONNX_ARCH_TO_TARGET.values())
 
@@ -1122,7 +1144,10 @@ def test_property_3_onnx_target_maps_total_and_fail_closed(
         local_server = publish_module.resolve_local_server_component(
             target, platform)
         assert local_server == EXPECTED_ONNX_LOCAL_SERVER[target]
-        # The variant's JetPack major equals the target id's JetPack token.
+        # The variant's JetPack major equals the target id's JetPack token
+        # (none on either side for the arm64 NVIDIA target).
+        assert (jp_major_of(target) is None) == (
+            target == EXPECTED_ARM64_NVIDIA_ONNX_TARGET), target
         assert jp_major_of(local_server) == jp_major_of(target), (
             f"{target} (jp{jp_major_of(target)}) resolved to LocalServer "
             f"{local_server} (jp{jp_major_of(local_server)})")
@@ -1192,7 +1217,7 @@ def test_property_4_onnx_fanout_manifest_and_byo_default(
     the .onnx artifact sits at `<stage_type>/<filename>`. For any generated
     absent/explicit BYO target list: the DEFAULT is exactly
     ['jetson-xavier-jp5', 'jetson-xavier-jp6', 'jetson-xavier-jp7',
-    'x86_64-cpu']; an explicit list is honored verbatim.
+    'arm64-cuda', 'x86_64-cpu']; an explicit list is honored verbatim.
 
     # Validates: Requirements 2.6, 2.7, 2.8, 3.5
     """
@@ -1205,9 +1230,9 @@ def test_property_4_onnx_fanout_manifest_and_byo_default(
     assert status == 200, f"compiled-ONNX packaging failed: {body}"
     entries = body["packaged_components"]
     targets = sorted(e["target"] for e in entries)
-    assert targets == EXPECTED_ONNX_TARGETS, (
-        f"fan-out must produce exactly the per-JetPack ONNX entry set "
-        f"{EXPECTED_ONNX_TARGETS} (no 'onnx' entry); got {targets}")
+    assert targets == EXPECTED_ALL_ONNX_TARGETS, (
+        f"fan-out must produce exactly the compiled-ONNX entry set "
+        f"{EXPECTED_ALL_ONNX_TARGETS} (no 'onnx' entry); got {targets}")
     assert all(e["status"] == "packaged" for e in entries), entries
 
     uris = {e["component_package_s3"] for e in entries}
@@ -1263,7 +1288,9 @@ def test_property_5_derived_onnx_names_satisfy_every_gate(
     whose major equals the target's, and does NOT start with `model-vllm-`
     (generated bases are vision `model-{safe}` names: no `vllm-` prefix and
     no embedded JetPack token — the constrained input space the design
-    names). A base long enough that every derived name exceeds 128
+    names). The `onnx-arm64-cuda` target derives `{base}-onnx-arm64-cuda`,
+    which passes the same gates and carries NO JetPack token. A base long
+    enough that every derived name exceeds 128
     characters fails closed PER TARGET: each entry is recorded failed with
     the `PublishError` length message and NO `create_component_version`
     call happens.
@@ -1292,13 +1319,26 @@ def test_property_5_derived_onnx_names_satisfy_every_gate(
             f"{derived} carries JetPack token "
             f"jp{jp_major_of(derived)}, target is jp{jp_major}")
 
+    # The arm64 NVIDIA target: the same gates, and no JetPack token for the
+    # frontend's inference to read.
+    derived = f"{base}-{EXPECTED_ARM64_NVIDIA_ONNX_TARGET.replace('_', '-')}"
+    assert derived == f"{base}-onnx-arm64-cuda"
+    assert derived.startswith("model-")
+    assert not derived.startswith("model-vllm-")
+    assert GG_NAME_ORACLE_RE.match(derived), (
+        f"derived name outside the Greengrass charset: {derived!r}")
+    assert len(derived) <= GG_NAME_MAX_ORACLE
+    module.validate_greengrass_component_name(derived)
+    assert jp_major_of(derived) is None, (
+        f"{derived} carries JetPack token jp{jp_major_of(derived)}")
+
     # Over-long names fail closed per target with PublishError and no
     # create.
     long_base = f"model-{overlong_slug}"
-    for target in EXPECTED_ONNX_TARGETS:
+    for target in EXPECTED_ALL_ONNX_TARGETS:
         assert len(f"{long_base}-{target}") > GG_NAME_MAX_ORACLE
     training_id = seed_packaged_record(
-        props_env, list(EXPECTED_ONNX_TARGETS))
+        props_env, list(EXPECTED_ALL_ONNX_TARGETS))
     gg = FakeGreengrass()
     with pytest.MonkeyPatch.context() as mp:
         status, body = publish(props_env, training_id, long_base, gg, mp)
@@ -1306,7 +1346,7 @@ def test_property_5_derived_onnx_names_satisfy_every_gate(
     assert status == 200, body
     entries = {entry["target"]: entry
                for entry in body["published_components"]}
-    for target in EXPECTED_ONNX_TARGETS:
+    for target in EXPECTED_ALL_ONNX_TARGETS:
         entry = entries[target]
         assert entry["status"] == "failed", (
             f"an over-long derived name must fail closed for {target}: "
@@ -1338,7 +1378,9 @@ def test_property_6_arm64_jp7_resolution_exact_and_fail_closed(
     ids); with NO JP7-accepted published entry, resolution raises
     `PackagingError` naming the model and
     `arm64_jp7 (targets jetson-xavier-jp7 or onnx-jetson-xavier-jp7)`. For
-    every non-JP7 arch the accepted set is exactly today's singleton —
+    every non-JP7 arch of the baseline the accepted set is exactly today's
+    singleton (arm64_nvidia, added later, has the pair `arm64-cuda` /
+    `onnx-arm64-cuda`) —
     `onnx-jetson-xavier-jp5/-jp6` entries never satisfy
     `arm64_jp5`/`arm64_jp6` coverage (their uncovered message keeps the
     singleton `(target …)` phrase).
@@ -1354,6 +1396,8 @@ def test_property_6_arm64_jp7_resolution_exact_and_fail_closed(
             f"{arch} must keep exactly today's singleton acceptance")
     assert workflow.publish_targets_for_arch("arm64_jp7") == \
         EXPECTED_JP7_ACCEPTED
+    assert workflow.publish_targets_for_arch("arm64_nvidia") == \
+        EXPECTED_ARM64_NVIDIA_ACCEPTED
     assert workflow.publish_targets_for_arch("no-such-arch") == ()
 
     # End-to-end resolution with arm64_jp7 always selected.
@@ -1438,6 +1482,9 @@ def test_property_1_full_pipeline_package_then_publish(
     `ComponentDependencies` entry on exactly that JetPack's
     `aws.edgeml.dda.LocalServer.arm64JP{N}` variant, and writes one
     per-target `published_components` entry with `status: 'published'`.
+    The fourth compiled-ONNX target, `onnx-arm64-cuda`, is packaged and
+    published the same way as `{base}-onnx-arm64-cuda` with a HARD
+    dependency on `aws.edgeml.dda.LocalServer.arm64Nvidia`.
 
     # Validates: Requirements 2.1, 2.2, 2.3, 2.5, 2.6, 2.7
     """
@@ -1448,8 +1495,8 @@ def test_property_1_full_pipeline_package_then_publish(
     status, body = package(props_env, training_id)
     assert status == 200, f"packaging failed: {body}"
     entries = body["packaged_components"]
-    assert sorted(e["target"] for e in entries) == EXPECTED_ONNX_TARGETS, (
-        f"expected exactly the per-JetPack packaged entry set; got "
+    assert sorted(e["target"] for e in entries) == EXPECTED_ALL_ONNX_TARGETS, (
+        f"expected exactly the compiled-ONNX packaged entry set; got "
         f"{[e['target'] for e in entries]}")
     for entry in entries:
         assert entry["status"] == "packaged", entry
@@ -1461,8 +1508,9 @@ def test_property_1_full_pipeline_package_then_publish(
             f"{manifest.get('runtime')!r}")
         assert manifest.get("runtime_artifact") == onnx_filename
 
-    # publish': three distinct per-JetPack components with the matching
-    # HARD LocalServer dependency and per-target write-back.
+    # publish': four distinct components (three per-JetPack and the arm64
+    # NVIDIA one) with the matching HARD LocalServer dependency and
+    # per-target write-back.
     base = f"model-{safe_slug}"
     gg = FakeGreengrass()
     with pytest.MonkeyPatch.context() as mp:
@@ -1471,16 +1519,16 @@ def test_property_1_full_pipeline_package_then_publish(
     assert status == 200, f"publish failed: {body}"
     published = {entry["target"]: entry
                  for entry in body["published_components"]}
-    assert sorted(published) == EXPECTED_ONNX_TARGETS
+    assert sorted(published) == EXPECTED_ALL_ONNX_TARGETS
 
-    expected_names = {f"{base}-{t}" for t in EXPECTED_ONNX_TARGETS}
-    assert len(expected_names) == 3
+    expected_names = {f"{base}-{t}" for t in EXPECTED_ALL_ONNX_TARGETS}
+    assert len(expected_names) == 4
     created_names = {name for name, _ in gg.attempts}
     assert created_names == expected_names, (
-        f"expected one create per per-JetPack component "
+        f"expected one create per compiled-ONNX component "
         f"{sorted(expected_names)}; got {sorted(created_names)}")
 
-    for target in EXPECTED_ONNX_TARGETS:
+    for target in EXPECTED_ALL_ONNX_TARGETS:
         entry = published[target]
         assert entry["status"] == "published", entry
         assert entry["platform"] == "aarch64"

@@ -220,6 +220,27 @@ describe('FleetPage launch modal Ubuntu version (jetpack7-support design §10)',
     });
   });
 
+  it('names both targets that need an Ubuntu 24.04 host (arm64-nvidia-support Req 4.6)', async () => {
+    await openLaunchModal();
+    fireEvent.click(screen.getByRole('radio', { name: 'ARM64' }));
+
+    // A JP7 or ARM64_NVIDIA build is refused for a server on another
+    // release, so the dialog names both where the release is chosen.
+    expect(
+      screen.getByText(
+        'JetPack 7 (JP7) and ARM64_NVIDIA builds require an Ubuntu 24.04 host.'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('For JetPack 7 (JP7) and ARM64_NVIDIA builds.')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'For ARM64 edge component builds (e.g. JP5, JP6, JP7, ARM64_NVIDIA).'
+      )
+    ).toBeInTheDocument();
+  });
+
   it('hides the Ubuntu choice for x86_64 and resets a 24.04 selection to 22.04', async () => {
     await openLaunchModal();
 
