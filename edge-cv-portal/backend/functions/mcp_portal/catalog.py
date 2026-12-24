@@ -896,7 +896,7 @@ DEVICE_ID = identifier('The device (IoT thing name).')
 UC_QUERY = {'usecase_id': 'usecase_id'}
 CAMERA_SOURCE_ID_PATTERN = r'^[A-Za-z0-9_.@+=-]{1,128}$'
 TARGET_ARCHITECTURES = ('x86_64', 'x86_64_nvidia', 'arm64_cpu', 'arm64_jp5',
-                        'arm64_jp6', 'arm64_jp7')
+                        'arm64_jp6', 'arm64_jp7', 'arm64_nvidia')
 
 DEVICES: Tuple[ToolSpec, ...] = (
     ToolSpec(

@@ -29,7 +29,8 @@ import {
 /**
  * The plugin Target_Architectures (custom-node-designer requirements
  * glossary): plain x86_64, x86_64 with the NVIDIA GPU runtime, the generic
- * (non-Jetson) arm64 CPU host, and the Jetson JetPack generations. One
+ * (non-Jetson) arm64 CPU host, the Jetson JetPack generations, and the
+ * non-Jetson arm64 host with an NVIDIA GPU. One
  * CodeBuild project per architecture, each with its own custom build image
  * (Requirements 3.1, 5.2). JetPack 4 (arm64_jp4) is no longer a target.
  */
@@ -46,6 +47,11 @@ export const PLUGIN_BUILD_ARCHITECTURES = [
   // Ubuntu 24.04 + CUDA 13, GStreamer 1.24), same CUDA 13 base image as the
   // JetPack 7 LocalServer (src/backend/Dockerfile.jp7).
   'arm64_jp7',
+  // arm64-nvidia-support Requirement 10.2: arm64 hosts with an NVIDIA GPU
+  // and no Jetson Linux. Its build image is built from the JetPack 7
+  // Dockerfile (plugin-build-images/Dockerfile.arm64_jp7) and pushed
+  // under the tag arm64_nvidia.
+  'arm64_nvidia',
 ] as const;
 
 export interface NodeDesignerStackProps extends cdk.StackProps {
@@ -96,8 +102,9 @@ export interface NodeDesignerStackProps extends cdk.StackProps {
  *   per-arch custom build image from the ECR repository created here:
  *   x86_64 (Ubuntu 22.04 / GStreamer 1.20, matching the test-sandbox image),
  *   x86_64_nvidia (same base plus the CUDA toolkit and NVIDIA GStreamer
- *   runtime headers), arm64_cpu (Ubuntu 22.04 / GStreamer 1.20), and arm64
- *   JetPack 5/6/7 images matching each JetPack release (Requirement 5.2).
+ *   runtime headers), arm64_cpu (Ubuntu 22.04 / GStreamer 1.20), arm64
+ *   JetPack 5/6/7 images matching each JetPack release (Requirement 5.2),
+ *   and arm64_nvidia (the JetPack 7 image under its own tag).
  *   Every build runs in a fresh CodeBuild container with a role scoped to
  *   exactly the plugin-source and staging prefixes of that architecture and
  *   NO VpcConfig, so builds have no network path to portal internals
@@ -373,14 +380,16 @@ export class NodeDesignerStack extends cdk.Stack {
     // ------------------------------------------------------------------
     // Per-arch plugin build images. One ECR repository, tagged per
     // Target_Architecture (x86_64, x86_64_nvidia, arm64_cpu, arm64_jp5/jp6/
-    // jp7). The images are built/pushed out of band (like the test-sandbox
-    // image):
+    // jp7, arm64_nvidia). The images are built/pushed out of band (like the
+    // test-sandbox image):
     //   - x86_64:        Ubuntu 22.04 + GStreamer 1.20 (matches the sandbox)
     //   - x86_64_nvidia: same base + CUDA toolkit + NVIDIA GStreamer runtime
     //                    headers
     //   - arm64_cpu:     Ubuntu 22.04 + GStreamer 1.20, no NVIDIA stack
     //   - arm64_jp5/6/7: JetPack build images pinning the L4T / CUDA stack
     //                    matching each JetPack release
+    //   - arm64_nvidia:  the arm64_jp7 image (Ubuntu 24.04 + CUDA 13,
+    //                    GStreamer 1.24) under its own tag
     // The tag defaults to the architecture name; override the tag suffix via
     // the CDK context value `pluginBuildImageTag` (tag = `<arch>-<suffix>`).
     // ------------------------------------------------------------------
@@ -485,7 +494,8 @@ export class NodeDesignerStack extends cdk.Stack {
         }),
         environment: {
           // The JetPack images are native arm64 builds from NVIDIA L4T
-          // bases, so the arm64_jp* projects run on ARM CodeBuild fleets;
+          // bases, so the arm64_jp* projects run on ARM CodeBuild fleets,
+          // and so do arm64_cpu and arm64_nvidia (arm64 images as well);
           // the x86_64 images run on the default Linux (x86_64) fleet.
           buildImage: arch.startsWith('arm64')
             ? codebuild.LinuxArmBuildImage.fromEcrRepository(

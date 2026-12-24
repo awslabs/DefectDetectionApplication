@@ -7,7 +7,9 @@
  * Covers:
  * - warning shown when no architecture is recorded;
  * - editing pre-suggests the value from the installed LocalServer
- *   component suffix (arm64JP6 -> arm64_jp6);
+ *   component suffix (arm64JP6 -> arm64_jp6, arm64Nvidia -> arm64_nvidia);
+ * - the editor offers the seven architectures of devices.py
+ *   TARGET_ARCHITECTURES, arm64_nvidia with its own label;
  * - Save calls PUT /devices/{id} with the selection and updates the view;
  * - recorded value renders as a badge.
  */
@@ -131,6 +133,104 @@ describe('DeviceDetail — Target Architecture editor', () => {
         'Not recorded — vLLM/plugin deployments will be rejected'
       )
     ).toBeNull();
+  });
+
+  it('pre-suggests arm64_nvidia from the arm64Nvidia LocalServer component and saves it (arm64-nvidia-support Requirements 7.5, 7.6)', async () => {
+    updateDeviceFlags.mockResolvedValue({
+      device_id: 'jp6-orinagx',
+      usecase_id: 'usecase-1',
+      test_device: false,
+      target_architecture: 'arm64_nvidia',
+    });
+    await renderPage({
+      ...baseDevice,
+      installed_components: [
+        {
+          componentName: 'aws.edgeml.dda.LocalServer.arm64Nvidia',
+          componentVersion: '1.0.0',
+          lifecycleState: 'RUNNING',
+          isRoot: true,
+        },
+      ],
+    });
+
+    await act(async () => {
+      screen.getByText('Edit').click();
+    });
+
+    // Suggestion derived from ...LocalServer.arm64Nvidia -> arm64_nvidia:
+    // the suffix starts with "arm64" and is not read as the CPU build.
+    const select = wrapper().findSelect()!;
+    const suggested = select.findTrigger().getElement().textContent ?? '';
+    expect(suggested).toContain('arm64_nvidia');
+    expect(suggested).not.toContain('arm64_cpu');
+
+    await act(async () => {
+      screen.getByText('Save').click();
+    });
+
+    expect(updateDeviceFlags).toHaveBeenCalledTimes(1);
+    expect(updateDeviceFlags).toHaveBeenCalledWith(
+      'jp6-orinagx',
+      'usecase-1',
+      { target_architecture: 'arm64_nvidia' }
+    );
+    expect(screen.getByText('arm64_nvidia')).not.toBeNull();
+  });
+
+  it('still suggests arm64_cpu for the bare arm64 LocalServer', async () => {
+    await renderPage({
+      ...baseDevice,
+      installed_components: [
+        {
+          componentName: 'aws.edgeml.dda.LocalServer.arm64',
+          componentVersion: '1.0.0',
+          lifecycleState: 'RUNNING',
+          isRoot: true,
+        },
+      ],
+    });
+
+    await act(async () => {
+      screen.getByText('Edit').click();
+    });
+
+    const suggested =
+      wrapper().findSelect()!.findTrigger().getElement().textContent ?? '';
+    expect(suggested).toContain('arm64_cpu');
+    expect(suggested).not.toContain('arm64_nvidia');
+  });
+
+  it('offers the seven Target_Architectures, arm64_nvidia with its own label (arm64-nvidia-support Requirements 7.5, 11.3)', async () => {
+    await renderPage();
+
+    await act(async () => {
+      screen.getByText('Edit').click();
+    });
+
+    const select = wrapper().findSelect()!;
+    await act(async () => {
+      select.openDropdown();
+    });
+    const labels = select
+      .findDropdown()
+      .findOptions()
+      .map((option) => option.findLabel().getElement().textContent);
+    // The values and their order are devices.py TARGET_ARCHITECTURES.
+    expect(labels).toEqual([
+      'x86_64',
+      'x86_64_nvidia',
+      'arm64_cpu (generic ARM64 CPU)',
+      'arm64_jp5 (JetPack 5)',
+      'arm64_jp6 (JetPack 6)',
+      'arm64_jp7 (JetPack 7)',
+      'arm64_nvidia (NVIDIA GPU, Ubuntu 24.04)',
+    ]);
+
+    await act(async () => {
+      select.selectOptionByValue('arm64_nvidia');
+    });
+    expect(select.findTrigger().getElement().textContent).toContain('arm64_nvidia');
   });
 
   it('renders a recorded architecture as a badge without the warning', async () => {

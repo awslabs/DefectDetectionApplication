@@ -27,8 +27,8 @@ Click **Launch server**.
 | Field | What to enter |
 |-------|---------------|
 | **Server name** | Shown in the fleet list and required to confirm termination, for example `jp6-build-server`. |
-| **CPU architecture** | **ARM64** for ARM64 edge component builds (JP5, JP6, JP7); **x86_64** for x86_64 builds (AMD64, AMD64_NVIDIA). A build can only run on a server whose architecture matches every selected target. |
+| **CPU architecture** | **ARM64** for ARM64 edge component builds (JP5, JP6, JP7, ARM64_NVIDIA); **x86_64** for x86_64 builds (AMD64, AMD64_NVIDIA). A build can only run on a server whose architecture matches every selected target. |
 | **Ubuntu flavor** | **Standard** (regular Ubuntu server) or **Ubuntu Pro** (extended security maintenance for compliance-mandated fleets). |
-| **Ubuntu version** (ARM64 only) | **Ubuntu 22.04 (default)** for JP5 and JP6 builds, **Ubuntu 24.04** for JP7 builds. The Portal rejects a JP7 build for a server on another release. |
+| **Ubuntu version** (ARM64 only) | **Ubuntu 22.04 (default)** for JP5 and JP6 builds, **Ubuntu 24.04** for JP7 and ARM64_NVIDIA builds. The Portal rejects a JP7 or ARM64_NVIDIA build for a server on another release. |
 
 The instance type and volume size come from the build configuration in **Settings → Build Infrastructure** (defaults `m6g.4xlarge` for ARM64, `m6i.4xlarge` for x86_64, 200 GB). Click **Launch server**. The server shows **launching** while the build environment installs itself, then **running**; it then appears under **Build server** on the Builds page when **Dedicated build server** is selected.

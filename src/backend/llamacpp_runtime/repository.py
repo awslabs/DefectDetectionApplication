@@ -40,7 +40,9 @@ one reported:
 10. The entries as a set, reported on ``source.files``: at least one
     ``model`` file, at most one ``mmproj`` file, and several ``model``
     files form one complete split set that the first of them, shard
-    ``00001``, leads.
+    ``00001``, leads. A single ``model`` file whose name has the form of
+    a shard is held to the same rule, so it is accepted only as shard
+    ``00001`` of ``00001``.
 11. ``engine_configuration`` is an object, with no unknown setting (both
     reported on ``engine_configuration``) and with every setting present.
 12. ``ctx_size``, ``image_min_tokens``, ``image_max_tokens``,
@@ -341,25 +343,38 @@ def _check_file_set(files: Tuple[RepositoryFile, ...]) -> None:
         raise RepositoryInvalid(
             "source.files", "must hold at most one \"mmproj\" file, not "
             "{0}".format(projectors))
-    if len(model_paths) > 1:
+    # One model file with a plain name is a model of one file. Several
+    # model files, and one whose name has the form of a shard, are a
+    # split set: the engine is given the first file and looks for every
+    # shard that its name counts.
+    if (len(model_paths) > 1
+            or re.fullmatch(SPLIT_NAME_PATTERN, model_paths[0]) is not None):
         problem = _split_set_problem(model_paths)
         if problem is not None:
             raise RepositoryInvalid("source.files", problem)
 
 
 def _split_set_problem(model_paths: List[str]) -> Optional[str]:
-    """Why several model files are not one complete split set led by shard
-    00001, or ``None`` when they are."""
+    """Why the model files are not one complete split set led by shard
+    00001, or ``None`` when they are. For several model files, and for a
+    single one whose name has the form of a shard."""
+    single = len(model_paths) == 1
     first = re.fullmatch(SPLIT_NAME_PATTERN, model_paths[0])
     if first is None or int(first.group("index")) != 1:
+        if single:
+            return ("holds one \"model\" file with the name of a shard, so "
+                    "it must be shard 00001 of a split model, which {0} is "
+                    "not".format(_shown(model_paths[0])))
         return ("holds {0} \"model\" files, so the first of them must be "
                 "shard 00001 of a split model, which {1} is not".format(
                     len(model_paths), _shown(model_paths[0])))
     total = int(first.group("total"))
     if total != len(model_paths):
-        return ("holds {0} \"model\" files, but {1} names a split model of "
-                "{2} shards".format(
-                    len(model_paths), _shown(model_paths[0]), total))
+        return ("holds {0}, but {1} names a split model of {2} "
+                "shards".format(
+                    "one \"model\" file" if single
+                    else "{0} \"model\" files".format(len(model_paths)),
+                    _shown(model_paths[0]), total))
     expected = [
         "{0}-{1:05d}-of-{2}.gguf".format(
             first.group("prefix"), index, first.group("total"))

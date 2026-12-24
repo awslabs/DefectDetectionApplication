@@ -28,7 +28,11 @@ Route                                       Answer
                                             invalid; 409 ``{name, state:
                                             "UNKNOWN"}`` when the name is not
                                             staged
-``POST /v2/repository/models/{m}/unload``   200 ``{name, unloaded}``
+``POST /v2/repository/models/{m}/unload``   200 ``{name, unloaded}``; 500
+                                            ``{name, state, reason}`` when
+                                            an engine process of the model
+                                            is still running after
+                                            ``SIGKILL``
 ``GET /v2/repository/index``                every known model with its state
                                             and, when it has one, its reason
 ``GET /v2/models/{m}/ready``                200 when the model is ``READY``,
@@ -62,7 +66,7 @@ from llamacpp_runtime.constants import (
     LLAMACPP_RUNTIME_PORT,
     MODEL_NAME_PATTERN,
 )
-from llamacpp_runtime.manager import LlamaCppRuntimeManager
+from llamacpp_runtime.manager import EngineStopFailed, LlamaCppRuntimeManager
 from vllm_runtime.manager import ModelState, ModelStatus
 
 logger = logging.getLogger(__name__)
@@ -113,7 +117,16 @@ def create_app(manager: LlamaCppRuntimeManager) -> FastAPI:
         # another model is answered meanwhile. Unloading a model that is
         # not tracked succeeds, so a component's shutdown can always ask.
         _check(model_name)
-        return {"name": model_name, "unloaded": manager.unload(model_name)}
+        try:
+            unloaded = manager.unload(model_name)
+        except EngineStopFailed as failure:
+            # The model is unloaded, and an engine process of it is still
+            # running: an error, with the state the name reports now.
+            return JSONResponse(status_code=500, content={
+                "name": model_name,
+                "state": manager.state(model_name).state.value,
+                "reason": failure.reason})
+        return {"name": model_name, "unloaded": unloaded}
 
     @app.get("/v2/repository/index")
     async def repository_index():

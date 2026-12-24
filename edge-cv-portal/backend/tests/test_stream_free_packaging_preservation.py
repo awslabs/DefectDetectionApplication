@@ -97,12 +97,14 @@ ARCH_FLOOR_ATTR = 'MIN_LOCAL_SERVER_VERSIONS'
 # --------------------------------------------------------------------------
 
 #: arch id -> LocalServer variant component name (x86_64_nvidia moved to
-#: the NVIDIA GPU build with the x86 GPU LocalServer fix).
+#: the NVIDIA GPU build with the x86 GPU LocalServer fix; arm64_nvidia
+#: was added by the arm64-nvidia-support spec).
 GOLDEN_LOCAL_SERVER_VARIANTS = {
     "arm64_cpu": "aws.edgeml.dda.LocalServer.arm64",
     "arm64_jp5": "aws.edgeml.dda.LocalServer.arm64JP5",
     "arm64_jp6": "aws.edgeml.dda.LocalServer.arm64JP6",
     "arm64_jp7": "aws.edgeml.dda.LocalServer.arm64JP7",
+    "arm64_nvidia": "aws.edgeml.dda.LocalServer.arm64Nvidia",
     "x86_64": "aws.edgeml.dda.LocalServer.amd64",
     "x86_64_nvidia": "aws.edgeml.dda.LocalServer.amd64Nvidia",
 }
@@ -156,8 +158,10 @@ FLOOR_MAP_CASES = {
     # Fully configured with distinct values per lineage.
     "complete": {"arm64_cpu": "1.0.3", "arm64_jp5": "1.0.7",
                  "arm64_jp6": "1.1.0", "arm64_jp7": "1.2.0",
+                 "arm64_nvidia": "1.3.0",
                  "x86_64": "1.0.9", "x86_64_nvidia": "1.0.10"},
-    # Configured but missing two KNOWN archs -> the safe per-lineage floor.
+    # Configured but missing three KNOWN archs (arm64_jp5, arm64_jp7,
+    # arm64_nvidia) -> the safe per-lineage floor.
     "partial": {"arm64_jp6": "1.1.0", "x86_64": "1.0.9",
                 "x86_64_nvidia": "1.0.9", "arm64_cpu": "1.0.3"},
     # Degenerate single entry: one arch mapped, the rest fall through.

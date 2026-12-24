@@ -34,6 +34,25 @@ describe('architectureLabel', () => {
     expect(architectureLabel('arm64_jp5')).toBe('arm64 JetPack 5');
   });
 
+  it('labels arm64_nvidia as an arm64 device with an NVIDIA GPU, apart from the JetPack labels (arm64-nvidia-support Requirement 11.3)', () => {
+    // The string of workflow_core.catalog.platforms for this platform.
+    expect(architectureLabel('arm64_nvidia')).toBe('arm64 (NVIDIA GPU)');
+    expect(architectureLabel('arm64_jp7')).toBe('arm64 JetPack 7');
+    const labels = [
+      'x86_64',
+      'x86_64_nvidia',
+      'arm64_cpu',
+      'arm64_jp5',
+      'arm64_jp6',
+      'arm64_jp7',
+      'arm64_nvidia',
+    ].map(architectureLabel);
+    // Seven architectures, seven different labels, none the raw id of
+    // arm64_nvidia.
+    expect(new Set(labels).size).toBe(7);
+    expect(labels).not.toContain('arm64_nvidia');
+  });
+
   it('falls back to the raw value for unknown architectures', () => {
     expect(architectureLabel('riscv')).toBe('riscv');
   });

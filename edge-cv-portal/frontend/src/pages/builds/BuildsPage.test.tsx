@@ -2,8 +2,9 @@
  * Render tests for the Builds page submit form
  * (portal-build-fleet-and-workflow-gates Requirements 1.1, 2.1, 2.5):
  *
- * - the five supported Build_Targets are selectable and the submit
- *   control posts the selection in order (Req 1.1),
+ * - the six supported Build_Targets are selectable and the submit
+ *   control posts the selection in order (Req 1.1; ARM64_NVIDIA is
+ *   arm64-nvidia-support Requirement 4.8),
  * - the execution-mode RadioGroup offers ephemeral and dedicated, with
  *   the dedicated option listing only running fleet servers (Req 2.1),
  * - ephemeral is the only selectable mode while the fleet has no
@@ -117,18 +118,26 @@ async function renderPage() {
 }
 
 describe('BuildsPage submit form', () => {
-  it('offers the five supported Build_Targets and submits the selection in order (Requirement 1.1; JP7 added by jetpack7-support)', async () => {
+  it('offers the six supported Build_Targets and submits the selection in order (Requirement 1.1; JP7 added by jetpack7-support, ARM64_NVIDIA by arm64-nvidia-support)', async () => {
     const { container } = await renderPage();
 
     const targets = createWrapper(container).findMultiselect()!;
     targets.openDropdown();
 
-    // All five supported Build_Targets are selectable (Req 1.1).
+    // All six supported Build_Targets are selectable (Req 1.1), in the
+    // order of build_domain.py BUILD_TARGETS.
     const optionLabels = targets
       .findDropdown()
       .findOptions()
       .map((o) => o.findLabel().getElement().textContent);
-    expect(optionLabels).toEqual(['JP5', 'JP6', 'JP7', 'AMD64', 'AMD64_NVIDIA']);
+    expect(optionLabels).toEqual([
+      'JP5',
+      'JP6',
+      'JP7',
+      'ARM64_NVIDIA',
+      'AMD64',
+      'AMD64_NVIDIA',
+    ]);
 
     // Select two targets; selection order defines the request order.
     targets.selectOptionByValue('JP6');
@@ -142,6 +151,31 @@ describe('BuildsPage submit form', () => {
       execution_mode: 'ephemeral',
     });
     await screen.findByText('Build request submitted: 1 job created.');
+  });
+
+  it('offers ARM64_NVIDIA with its description and submits it (arm64-nvidia-support Requirement 4.8)', async () => {
+    const { container } = await renderPage();
+
+    const targets = createWrapper(container).findMultiselect()!;
+    targets.openDropdown();
+
+    const option = targets
+      .findDropdown()
+      .findOptions()
+      .find((o) => o.findLabel().getElement().textContent === 'ARM64_NVIDIA')!;
+    expect(option.findDescription()!.getElement().textContent).toBe(
+      'arm64 with NVIDIA GPU, Ubuntu 24.04',
+    );
+
+    targets.selectOptionByValue('ARM64_NVIDIA');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit build request' }));
+
+    await waitFor(() => expect(submitBuild).toHaveBeenCalledTimes(1));
+    expect(submitBuild).toHaveBeenCalledWith({
+      targets: ['ARM64_NVIDIA'],
+      execution_mode: 'ephemeral',
+    });
   });
 
   it('rejects an empty target selection client-side without calling the API (Requirement 1.1)', async () => {

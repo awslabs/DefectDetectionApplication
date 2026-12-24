@@ -164,11 +164,11 @@ X86_64_AMI_SSM_PARAMETER = os.environ.get(
     'X86_64_AMI_SSM_PARAMETER',
     '/aws/service/canonical/ubuntu/server/22.04/stable/current/amd64/'
     'hvm/ebs-gp2/ami-id')
-#: Ubuntu 24.04 (noble) arm64 AMI resolution for JP7 ephemeral runners,
-#: following build_fleet.resolve_ubuntu_ami's verified conventions. Note
-#: the canonical parameter's volume-type segment is ebs-gp3 for noble,
-#: not the jammy ebs-gp2 (verified against the published canonical
-#: parameter tree by build_fleet).
+#: Ubuntu 24.04 (noble) arm64 AMI resolution for JP7 and ARM64_NVIDIA
+#: ephemeral runners, following build_fleet.resolve_ubuntu_ami's verified
+#: conventions. Note the canonical parameter's volume-type segment is
+#: ebs-gp3 for noble, not the jammy ebs-gp2 (verified against the
+#: published canonical parameter tree by build_fleet).
 ARM64_NOBLE_AMI_SSM_PARAMETER = os.environ.get(
     'ARM64_NOBLE_AMI_SSM_PARAMETER',
     '/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/'

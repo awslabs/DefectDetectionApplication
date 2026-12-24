@@ -8,7 +8,11 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import WorkflowToolbar, { canEditWorkflows, type WorkflowMeta } from './WorkflowToolbar';
+import WorkflowToolbar, {
+  PACKAGE_ARCH_OPTIONS,
+  canEditWorkflows,
+  type WorkflowMeta,
+} from './WorkflowToolbar';
 import type { UserRole } from '../../types';
 import type { ValidationFinding, WorkflowDefinition } from './types';
 
@@ -536,6 +540,57 @@ describe('WorkflowToolbar package action', () => {
     expect(
       await screen.findByText(/Packaged 'Line inspection' v3 as dda\.workflow\.wf-1 3\.0\.0/)
     ).toBeInTheDocument();
+  });
+
+  it('offers the seven device architectures, arm64_nvidia after arm64_jp7 with its own label (arm64-nvidia-support Requirements 8.6, 11.3)', () => {
+    // The backend DEVICE_ARCHITECTURES (workflow_core.catalog), in its order.
+    expect(PACKAGE_ARCH_OPTIONS.map((option) => option.value)).toEqual([
+      'x86_64',
+      'x86_64_nvidia',
+      'arm64_cpu',
+      'arm64_jp5',
+      'arm64_jp6',
+      'arm64_jp7',
+      'arm64_nvidia',
+    ]);
+    const labelOf = (value: string) =>
+      PACKAGE_ARCH_OPTIONS.find((option) => option.value === value)?.label;
+    expect(labelOf('arm64_nvidia')).toBe('ARM64 · NVIDIA GPU');
+    expect(labelOf('arm64_jp7')).toBe('ARM64 · JetPack 7');
+    // Every option has a label of its own.
+    expect(new Set(PACKAGE_ARCH_OPTIONS.map((option) => option.label)).size).toBe(
+      PACKAGE_ARCH_OPTIONS.length
+    );
+  });
+
+  it('packages a workflow for arm64_nvidia (arm64-nvidia-support Requirement 8.6)', async () => {
+    validateWorkflow.mockResolvedValue(PASSED_VALIDATION);
+    packageWorkflow.mockResolvedValue({
+      workflow_id: 'wf-1',
+      version: 3,
+      component_name: 'dda.workflow.wf-1',
+      component_version: '3.0.0',
+      component_arn: 'arn:aws:greengrass:...:components:dda.workflow.wf-1:versions:3.0.0',
+      architectures: ['arm64_nvidia'],
+      artifacts: { arm64_nvidia: 's3://bucket/key' },
+    });
+
+    const { container } = renderToolbar();
+    fireEvent.click(toolbarPackageButton(container));
+
+    await screen.findByText('Package workflow for deployment');
+    // "x86_64 (NVIDIA GPU)" names a GPU too: the ARM64 prefix picks the option.
+    await selectArch('ARM64 · NVIDIA GPU');
+    const confirm = screen.getByRole('button', { name: 'Package workflow' });
+    await waitFor(() => expect(isDisabled(confirm)).toBe(false));
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(packageWorkflow).toHaveBeenCalledWith('wf-1', {
+        architectures: ['arm64_nvidia'],
+        version: 3,
+      })
+    );
   });
 
   it('saves unsaved canvas changes before packaging (5.2)', async () => {

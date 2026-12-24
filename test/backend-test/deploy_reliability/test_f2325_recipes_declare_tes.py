@@ -48,6 +48,7 @@ RECIPES = (
     "recipe-arm64-jp5.yaml",
     "recipe-arm64-jp6.yaml",
     "recipe-arm64-jp7.yaml",
+    "recipe-arm64-nvidia.yaml",
     "recipe.yaml",
 )
 

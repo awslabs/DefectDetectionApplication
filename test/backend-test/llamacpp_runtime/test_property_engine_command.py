@@ -58,6 +58,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from llamacpp_fakes import ChildScript, FakePopen, free_port_range
+from llamacpp_runtime.constants import ENGINE_UID
 from llamacpp_runtime.engine_process import (
     EngineProcess,
     EngineStartError,
@@ -470,9 +471,10 @@ def directory_reads(draw):
     """What reading the engine's directory and its parents gives: for each
     path a mode and an owner, or an error. Half of the cases start from
     directories that only root can write, with up to two faults."""
-    run_as_uid = draw(st.sampled_from([None, 1000]))
-    engine_uid = run_as_uid if run_as_uid is not None else os.geteuid()
-    owners = st.sampled_from([0, engine_uid, engine_uid + 4321])
+    # No start is without a user of the engine's own: the device's, or
+    # one that a test passes.
+    run_as_uid = draw(st.sampled_from([ENGINE_UID, 1000]))
+    owners = st.sampled_from([0, run_as_uid, run_as_uid + 4321])
     if draw(st.booleans()):
         results = {path: (stat.S_IFDIR | 0o755, 0) for path in CHAIN}
         faulty = draw(st.lists(st.sampled_from(CHAIN), max_size=2))
@@ -493,12 +495,13 @@ def test_the_engine_starts_in_its_own_directory_or_not_at_all(case):
 
     **Validates: Requirements 17.9**
 
-    For any result of reading the engine's directory and its parents, the
-    start passes the directory of the engine binary to the child as its
-    working directory, with an environment without ``LD_LIBRARY_PATH``,
-    exactly when every entry was read and the rule accepts them. Otherwise
-    no child is started and the reason, ``engine-start-failed:``, names
-    the directory.
+    For any result of reading the engine's directory and its parents, and
+    for the engine's user of a device as for another, the start passes
+    the directory of the engine binary to the child as its working
+    directory, with an environment without ``LD_LIBRARY_PATH`` and as the
+    engine's user with no supplementary group, exactly when every entry
+    was read and the rule accepts them. Otherwise no child is started and
+    the reason, ``engine-start-failed:``, names the directory.
     """
     results, run_as_uid = case
     read = []
@@ -511,22 +514,22 @@ def test_the_engine_starts_in_its_own_directory_or_not_at_all(case):
         return types.SimpleNamespace(st_mode=result[0], st_uid=result[1])
 
     environ = {"PATH": "/usr/bin", "LD_LIBRARY_PATH": ":/usr/local/nvidia/lib"}
-    if run_as_uid is not None:
-        environ.update(DDA_SYSTEM_USER_ID=str(run_as_uid),
-                       DDA_SYSTEM_GROUP_ID="1001")
     unreadable = any(isinstance(results[path], OSError) for path in CHAIN)
     refused = unreadable or must_refuse(
-        [(path,) + results[path] for path in CHAIN],
-        run_as_uid if run_as_uid is not None else os.geteuid())
+        [(path,) + results[path] for path in CHAIN], run_as_uid)
 
     popen = FakePopen(default=ChildScript(engine=False))
     with tempfile.TemporaryDirectory() as directory:
+        # A start makes no directory: on a device the repair of the load
+        # has made the one the key file goes into.
+        os.mkdir(os.path.join(directory, "run"))
         process = EngineProcess(
             SPEC, os.path.join(directory, "weights"), GPU_UUID,
+            engine_user=(run_as_uid, 1001),
             popen=popen, lstat=lstat, environ=environ, server_bin=SERVER_BIN,
             health_probe=lambda port: True,
             props_reader=lambda port, api_key: {},
-            chown=lambda path, uid, gid: None,
+            fchown=lambda descriptor, uid, gid: None,
             state_dir=os.path.join(directory, "run"),
             cuda_cache_dir=os.path.join(directory, "cuda_cache"),
             port_range=PORT_RANGE, poll_interval_s=0.01)
@@ -543,6 +546,8 @@ def test_the_engine_starts_in_its_own_directory_or_not_at_all(case):
                 (argv, options), = popen.calls
                 assert options["cwd"] == WORKING_DIRECTORY
                 assert "LD_LIBRARY_PATH" not in options["env"]
+                assert (options["user"], options["group"],
+                        options["extra_groups"]) == (run_as_uid, 1001, [])
                 assert argv[0] == SERVER_BIN
                 assert read == CHAIN
         finally:

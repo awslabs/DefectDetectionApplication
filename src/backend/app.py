@@ -393,10 +393,13 @@ def start_llamacpp_runtime():
     feature-config status merge, the two hooks the vLLM runtime uses. The
     manager gets the device reasoning setting, which reads its stored level
     here and is installed into the Reasoning_Settings_API router once the
-    manager is (Requirements 4.16, 4.18). On every other image this returns
-    at once and imports nothing. Failures are contained: the vision stack
-    and every existing router start exactly as before, and the
-    text-generation and settings routes answer 503 (Requirement 3.9).
+    manager is (Requirements 4.16, 4.18). Last, with the Control_Server's
+    port open and the manager installed, the manager starts the reload of
+    the staged models on a thread of its own (Requirements 8.1, 8.6). On
+    every other image this returns at once and imports nothing. Failures
+    are contained: the vision stack and every existing router start
+    exactly as before, and the text-generation and settings routes answer
+    503 (Requirement 3.9). A start that is contained starts no reload.
     """
     if not LLAMACPP_AVAILABLE:
         return None
@@ -416,6 +419,9 @@ def start_llamacpp_runtime():
         text_generation.set_runtime(manager)
         feature_configs_utils.set_vllm_manager(manager)
         text_generation_settings.set_reasoning_setting(reasoning_setting)
+        # The reload waits before its first load, so that the cleanup of a
+        # model component that restarts with the LocalServer comes first.
+        manager.start_reload()
         logger.info("llama.cpp runtime manager started.")
         return llamacpp_server
     except Exception:

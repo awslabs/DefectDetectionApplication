@@ -16,7 +16,7 @@ The built-in workflow nodes cover cameras, models and PLC outputs. When a statio
 | **Origin** | **scaffold** (created in the wizard), **generated** (created with AI) or **imported** (from a GStreamer module or a Git repository). |
 | **Lifecycle** | **dev** → **test** → **prod**. Only prod plugins may be registered as node types for production workflows; a prod version's source is locked. |
 | **Classification** | For imported upstream plugins: the GStreamer module's licence classification (**good**, **bad**, **ugly**, **unclassified**). |
-| **Builds** | One line per target architecture (arm64 JetPack 5/6/7, x86_64, x86_64 NVIDIA GPU) with **queued**, **succeeded**, **failed** or **import failed**. |
+| **Builds** | One line per target architecture (arm64 JetPack 5/6/7, arm64 NVIDIA GPU, x86_64, x86_64 NVIDIA GPU) with **queued**, **succeeded**, **failed** or **import failed**. |
 | **Security review** | **pending** or **approved**; set in Plugin Review. |
 
 The buttons at the top offer the three ways to make a plugin: **Generate with AI**, **Import plugin** and **Create custom node**. The use case selector scopes the list.

@@ -267,7 +267,8 @@ def test_package_detection_builds_component_zip(env):
     assert status == 200, body
     pcs = body["packaged_components"]
     assert [c["target"] for c in pcs] == [
-        "jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "x86_64-cpu"]
+        "jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "arm64-cuda",
+        "x86_64-cpu"]
     assert all(c["status"] == "packaged" for c in pcs)
     uris = {c["component_package_s3"] for c in pcs}
     assert len(uris) == 1
@@ -479,7 +480,8 @@ def test_package_rfdetr_builds_component_zip(env):
     assert status == 200, body
     pcs = body["packaged_components"]
     assert [c["target"] for c in pcs] == [
-        "jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "x86_64-cpu"]
+        "jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "arm64-cuda",
+        "x86_64-cpu"]
     assert len({c["component_package_s3"] for c in pcs}) == 1
 
     names, manifest, members = _read_zip_members(env, pcs[0]["component_package_s3"])
@@ -684,7 +686,8 @@ def test_package_seg_instance_builds_component_zip_and_persists_the_mode(env):
     assert status == 200, body
     pcs = body["packaged_components"]
     assert [c["target"] for c in pcs] == [
-        "jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "x86_64-cpu"]
+        "jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "arm64-cuda",
+        "x86_64-cpu"]
     assert all(c["status"] == "packaged" for c in pcs)
     assert body["message"].startswith("Packaged detection (ONNX) component")
 
@@ -1071,8 +1074,9 @@ def test_audit_model_type_names_the_record_type(env, monkeypatch):
     assert by_id[seg_id]["details"]["model_type"] == "instance_segmentation"
     assert by_id[seg_id]["details"]["runtime"] == "onnx" and by_id[seg_id]["result"] == "success"
     assert by_id[yolo_id]["details"] == {
-        "targets": ["jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "x86_64-cpu"],
-        "packaged_count": 4, "runtime": "onnx", "model_type": "object_detection"}
+        "targets": ["jetson-xavier-jp5", "jetson-xavier-jp6", "jetson-xavier-jp7", "arm64-cuda",
+                    "x86_64-cpu"],
+        "packaged_count": 5, "runtime": "onnx", "model_type": "object_detection"}
 
 
 

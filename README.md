@@ -27,6 +27,7 @@ The Defect Detection Application (DDA) is an edge-deployed computer vision solut
   - [Step 6: Create UseCase](#step-6-create-usecase)
   - [Step 7: Set Up Edge Devices (Add Device)](#step-7-set-up-edge-devices-add-device)
     - [JetPack 7 (JP7) Devices](#76-jetpack-7-jp7-devices)
+    - [ARM64 NVIDIA Devices](#77-arm64-nvidia-devices)
 - [Deploy DDA Application to Edge Device](#deploy-dda-application-to-edge-device)
   - [Revise a Deployment](#revise-a-deployment)
 - [Devices](#devices)
@@ -69,7 +70,7 @@ DDA provides real-time defect detection capabilities for manufacturing quality c
 | **Training** | SageMaker training with AWS Marketplace algorithm and manifest validation |
 | **Compilation** | Compile models for edge (x86-64, ARM64) |
 | **Components** | Manage Greengrass components |
-| **Builds** | Build and publish the DDA LocalServer component (JP5, JP6, JP7, AMD64, AMD64_NVIDIA) on ephemeral or dedicated build compute |
+| **Builds** | Build and publish the DDA LocalServer component (JP5, JP6, JP7, ARM64_NVIDIA, AMD64, AMD64_NVIDIA) on ephemeral or dedicated build compute |
 | **Build Fleet** | Launch, start, stop, and terminate dedicated build servers (PortalAdmin only) |
 | **Deployments** | Deploy LocalServer, models, and workflows to edge devices, revise a device's deployment, optional Inference Uploader |
 | **Inference Uploader** | Automatically upload inference results from edge devices to S3 |
@@ -604,7 +605,7 @@ Build instances reach the internet through the build VPC's internet gateway. If 
 Optional PortalAdmin setup:
 
 - **Settings** → **Build Infrastructure**: **ARM64 instance type** (default `m6g.4xlarge`), **x86_64 instance type** (default `m6i.4xlarge`), **Volume size (GB)** (default 200), **Max runtime (hours)** (default 4), **Ephemeral runners** (Spot instances, off by default), **Default Ubuntu flavor**, and optional **Per-target volume sizes** and **Runtime budgets (per target and mode)**. A build keeps the settings that were in effect when it was submitted.
-- **Build Fleet** → **Launch server** (dedicated builds): enter a **Server name**; pick the **CPU architecture** (**ARM64** for JP5, JP6, and JP7, **x86_64** for AMD64 and AMD64_NVIDIA) and the **Ubuntu flavor** (**Standard** or **Ubuntu Pro**); for ARM64, also pick the **Ubuntu version** (**Ubuntu 22.04 (default)** for JP5/JP6, **Ubuntu 24.04** for JP7). The build environment installs automatically, and the server shows `running` when it is ready. **Start** works on a stopped server; **Stop** and **Terminate** work only while no build runs on the server. **Terminate** asks you to type the server name and permanently destroys the instance and its build workspace. Stop dedicated servers you are not using to save cost.
+- **Build Fleet** → **Launch server** (dedicated builds): enter a **Server name**; pick the **CPU architecture** (**ARM64** for JP5, JP6, JP7, and ARM64_NVIDIA, **x86_64** for AMD64 and AMD64_NVIDIA) and the **Ubuntu flavor** (**Standard** or **Ubuntu Pro**); for ARM64, also pick the **Ubuntu version** (**Ubuntu 22.04 (default)** for JP5/JP6, **Ubuntu 24.04** for JP7 and ARM64_NVIDIA). The build environment installs automatically, and the server shows `running` when it is ready. **Start** works on a stopped server; **Stop** and **Terminate** work only while no build runs on the server. **Terminate** asks you to type the server name and permanently destroys the instance and its build workspace. Stop dedicated servers you are not using to save cost.
 - Subscribe to the `dda-portal-build-alerts` SNS topic for orphaned-runner notifications.
 
 #### 4.2 Start a Build
@@ -618,6 +619,7 @@ On **Builds**, fill in **Submit build**:
    | JP5 | `aws.edgeml.dda.LocalServer.arm64JP5` | Jetson, JetPack 5 (L4T R35, Ubuntu 20.04): `arm64_jp5` |
    | JP6 | `aws.edgeml.dda.LocalServer.arm64JP6` | Jetson, JetPack 6 (L4T R36, Ubuntu 22.04): `arm64_jp6` |
    | JP7 | `aws.edgeml.dda.LocalServer.arm64JP7` | Jetson Thor, JetPack 7 (L4T R38 or R39, Ubuntu 24.04): `arm64_jp7` |
+   | ARM64_NVIDIA | `aws.edgeml.dda.LocalServer.arm64Nvidia` | arm64 with an NVIDIA GPU of compute capability 12.1, Ubuntu 24.04, no Jetson Linux: `arm64_nvidia` ([7.7](#77-arm64-nvidia-devices)) |
    | AMD64 | `aws.edgeml.dda.LocalServer.amd64` | x86_64 CPU: `x86_64` |
    | AMD64_NVIDIA | `aws.edgeml.dda.LocalServer.amd64Nvidia` | x86_64 with an NVIDIA GPU: `x86_64_nvidia` |
 
@@ -626,7 +628,7 @@ On **Builds**, fill in **Submit build**:
 4. **Execution mode**: **Ephemeral compute** (default) launches a build instance for the job and terminates it when the job ends. **Dedicated build server** runs on a running fleet server that you select; its CPU architecture must match every selected target. This option is unavailable until the fleet has a server.
 5. Click **Submit build request**. The page confirms how many build jobs were created.
 
-Portal builds always use the default build options: the JetPack targets compile the GPU ONNX Runtime from source, and JP6 and JP7 include vLLM. The portal has no option for a vLLM-free (`VLLM_ENABLE=0`) or CPU-only ONNX Runtime image.
+Portal builds always use the default build options: the JetPack targets and ARM64_NVIDIA compile the GPU ONNX Runtime from source, and JP6, JP7, and ARM64_NVIDIA include vLLM. The portal has no option for a vLLM-free (`VLLM_ENABLE=0`) or CPU-only ONNX Runtime image.
 
 > **Not a Build Fleet target:** the generic ARM64 CPU component, `aws.edgeml.dda.LocalServer.arm64` (non-Jetson arm64 devices such as AWS Graviton, Target Architecture `arm64_cpu`), cannot be built from the portal.
 
@@ -668,15 +670,19 @@ Every build of a target publishes to the same component, whatever its repository
 How the new version becomes deployable:
 
 - **Single-account setup** (the UseCase uses the portal account): the version appears on **Create Deployment** right away, on the **Recommended** and **Portal Components** tabs.
-- **Multi-account setup**: the portal copies LocalServer components into each UseCase account. Creating a UseCase ([Step 6](#step-6-create-usecase)) copies the latest version of each published variant. After a later build, a UseCaseAdmin or PortalAdmin opens **Use Cases** → **Actions** → **Re-provision Shared Components** for the UseCase. A PortalAdmin can also click **Update All Usecases** in the **Shared Components Status** panel when it lists UseCases that need an update. The copy covers the `arm64JP5`, `arm64JP6`, `amd64`, `amd64Nvidia`, and generic `arm64` variants. `arm64JP7` is not copied yet, so in a multi-account setup its builds do not appear on Create Deployment.
+- **Multi-account setup**: the portal copies LocalServer components into each UseCase account. Creating a UseCase ([Step 6](#step-6-create-usecase)) copies the latest version of each published variant. After a later build, a UseCaseAdmin or PortalAdmin opens **Use Cases** → **Actions** → **Re-provision Shared Components** for the UseCase. A PortalAdmin can also click **Update All Usecases** in the **Shared Components Status** panel when it lists UseCases that need an update. The copy covers the `arm64JP5`, `arm64JP6`, `arm64Nvidia`, `amd64`, `amd64Nvidia`, and generic `arm64` variants. `arm64JP7` is not copied yet, so in a multi-account setup its builds do not appear on Create Deployment.
 
 To move a device to the new version, revise its deployment and click **Update to latest** on the LocalServer row (see [Revise a Deployment](#revise-a-deployment)).
 
 #### 4.5 JetPack 7 (JP7) Builds
 
-- Ephemeral JP7 builds run on an Ubuntu 24.04 arm64 build instance, selected automatically.
-- Dedicated JP7 builds need an **ARM64** server launched with **Ubuntu 24.04**. The portal rejects a JP7 request for a server on another Ubuntu release.
-- No prebuilt GPU ONNX Runtime or vLLM wheels exist for Jetson Thor, so the JP7 image compiles both from source (vLLM `v0.11.2`). If JP7 builds fail on the runtime limit, a PortalAdmin can raise **Max runtime (hours)** or add a JP7 entry under **Runtime budgets (per target and mode)** in **Settings** → **Build Infrastructure**, then submit the build again.
+The ARM64_NVIDIA target (`aws.edgeml.dda.LocalServer.arm64Nvidia`, for `arm64_nvidia` devices) builds from the JetPack 7 image inputs: `src/backend/Dockerfile.jp7`, CUDA 13.0 on Ubuntu 24.04. This section therefore applies to both targets.
+
+- Ephemeral JP7 and ARM64_NVIDIA builds run on an Ubuntu 24.04 arm64 build instance, selected automatically.
+- Dedicated JP7 and ARM64_NVIDIA builds need an **ARM64** server launched with **Ubuntu 24.04**. The portal rejects a request for either target for a server on another Ubuntu release.
+- No prebuilt GPU ONNX Runtime or vLLM wheels exist for Jetson Thor, so the JP7 image compiles both from source (vLLM `v0.11.2`). The ARM64_NVIDIA image compiles the same two releases for its own GPUs, CUDA compute capability 12.1 instead of Thor's 11.0, and the image build checks the compiled GPU code ([4.6](#46-onnx-runtime-wheels-for-the-jetson-images)). If JP7 or ARM64_NVIDIA builds fail on the runtime limit, a PortalAdmin can raise **Max runtime (hours)** or add an entry for the target under **Runtime budgets (per target and mode)** in **Settings** → **Build Infrastructure**, then submit the build again.
+- **Build time.** The first ARM64_NVIDIA build that ran to the end took 3 hours 3 minutes on a dedicated `m6g.4xlarge` server: 1 hour 58 minutes of it for vLLM, with a staged ONNX Runtime wheel ([4.6](#46-onnx-runtime-wheels-for-the-jetson-images)) and the SDK image's early layers in the server's cache. Compiling ONNX Runtime took 49 minutes in the build before it. By these figures a build on a new server without a staged wheel takes about 4 hours 15 minutes, which is above the default **Max runtime (hours)** of 4: raise it before the first build.
+- **Disk.** 200 GB, the default **Volume size (GB)**, was not enough for that build. The server's Docker (29.10) keeps an image's layers twice in its containerd image store. The volume held 184 GB once the images were saved, 34 GB of it the cache of the build before, and the archive and its copy then added about 30 GB. The volume was enlarged to 400 GB while the build ran. A dedicated server takes its volume size from **Settings** → **Build Infrastructure** when it is launched, so set **Volume size (GB)** to 400 before you launch a server for JP7 or ARM64_NVIDIA builds. A launch with that value was not tried ([verification notes](.kiro/specs/arm64-nvidia-support/verification-notes.md), "16.1 Build").
 
 #### 4.6 ONNX Runtime wheels for the Jetson images
 
@@ -686,6 +692,20 @@ The JP5, JP6 and JP7 images carry a GPU `onnxruntime` built from source (a 1-2 h
 - **Source build.** With no staged wheel, the script clones the ONNX Runtime repository (`ORT_SOURCE_REPO_URL`, a complete mirror by default) and checks out the manifest's release commit by id, so the checkout does not depend on which tags the mirror carries. The build stops unless the checked-out tree's `VERSION_NUMBER` equals the manifest's version.
 
 To stage a wheel, take it from a published image of that JetPack line (`install_onnxruntime_gpu.sh` keeps a copy of every wheel it installs under `/opt/onnxruntime-wheels/` in the image), check that its sha256 equals the manifest row, and upload it with `aws s3api put-object --expected-bucket-owner <account>` to `onnxruntime-wheels/<file>` in the component bucket of every account that builds. A new ONNX Runtime version needs a new manifest row: the version, the wheel name a source build of it produces, that wheel's sha256, and the 40-character release commit. The commit recorded for each wheel is the one the wheel's own build info reports (`python3 -c 'import onnxruntime as o; print(o.get_build_info())'`); compare it against the upstream release tag when you update a row. `ORT_STAGED_WHEEL=0` skips the staging step for one build.
+
+The ARM64_NVIDIA image (`aws.edgeml.dda.LocalServer.arm64Nvidia`, for `arm64_nvidia` devices) is built from the JetPack 7 inputs with the same ONNX Runtime release, compiled for CUDA compute capability 12.1. The JetPack 7 wheel carries GPU code for Thor only. The two wheels have the same file name, so the ARM64_NVIDIA wheel has a line of its own, `arm64nvidia`:
+
+- **Manifest.** `scripts/onnxruntime-wheels-arm64nvidia.manifest`, in the format of `onnxruntime-wheels.manifest`, with one row. Its first column is 7, because the target builds with the JetPack 7 line of the scripts. `build-custom.sh` copies the file into the image build, where `install_onnxruntime_gpu.sh` reads it in place of the JetPack manifest.
+- **Key.** `onnxruntime-wheels/arm64nvidia/<file>` in the component bucket. The JetPack keys stay `onnxruntime-wheels/<file>`.
+- **The row today.** It holds the sha256 of a wheel that the unchanged `install_onnxruntime_gpu.sh` built for 12.1 (`CUDA_ARCHITECTURES=121`) in a published JetPack 7 image, and that ran on the reference device. No published image has shipped that wheel. A build that finds no staged wheel compiles from source and does not use the sha256.
+- **Staging, and replacing the row.** Stage the wheel as above, under the line's key, after checking its sha256 against this manifest. Once an ARM64_NVIDIA image is published, take the wheel from that image. If its sha256 differs from the row, write the new sha256 into the row before you stage the wheel: a staged wheel whose digest differs from the manifest stops the build.
+
+The ARM64_NVIDIA image build also checks the GPU code it compiled, in two steps of `src/backend/Dockerfile.jp7` that a JetPack 7 build skips. Each step reads a library with `cuobjdump --list-elf` and stops the build, naming the library and the compute capability, unless the library lists code that runs on each supported capability. For a capability `M.m` that is an architecture `sm_M<n>` with `n` from 0 to `m`: for 12.1, `sm_120` or `sm_121`. Code for another GPU generation (Thor's `sm_110`), a variant with a letter suffix (`sm_120a`), and PTX do not count.
+
+- **ONNX Runtime**, directly after its install step: the CUDA provider, `libonnxruntime_providers_cuda.so`. With a wheel built for Thor, a session on a 12.1 GPU still lists the CUDA provider, and inference then fails with `cudaErrorSymbolNotFound`.
+- **vLLM**, directly after its build: `vllm/_C.abi3.so` and `vllm/_moe_C.abi3.so`. A vLLM built for Thor loads a model on a 12.1 GPU and returns wrong text without reporting an error.
+
+The supported compute capabilities are one list, `ARM64_NVIDIA_COMPUTE_CAPS` in `scripts/build-target-derivation.sh` (`12.1`). `station_install/quick_setup/detect_arch.sh` carries a copy for the device setup ([7.7](#77-arm64-nvidia-devices)), and a test fails when the two differ. To support another GPU generation, add its capability to both lists and build again.
 
 #### 4.7 llama.cpp engine in the amd64Nvidia image
 
@@ -887,14 +907,20 @@ Register each edge device with **Add Device** on the **Devices** page. The porta
 
 #### 7.1 Device Prerequisites
 
-- Ubuntu 20.04, 22.04, or 24.04 on x86_64 or aarch64. That covers Jetson devices on JetPack 5 (Ubuntu 20.04), JetPack 6 (Ubuntu 22.04), or JetPack 7 (Ubuntu 24.04), x86_64 machines with or without an NVIDIA GPU, and generic arm64 machines. JetPack 4 (Ubuntu 18.04) is not supported.
+- Ubuntu 20.04, 22.04, or 24.04 on x86_64 or aarch64. That covers Jetson devices on JetPack 5 (Ubuntu 20.04), JetPack 6 (Ubuntu 22.04), or JetPack 7 (Ubuntu 24.04), x86_64 machines with or without an NVIDIA GPU, arm64 machines with a supported NVIDIA GPU on Ubuntu 24.04 without Jetson Linux ([7.7](#77-arm64-nvidia-devices)), and generic arm64 machines. JetPack 4 (Ubuntu 18.04) is not supported.
 - `sudo` access and the `curl` (or `wget`), `sha256sum`, `tar`, and `lsb_release` commands.
 - At least 2 GB free on `/` for the installer. The LocalServer container images deployed later are larger than 2 GB, so leave room for them.
 - Outbound internet access to the portal API and AWS. The installer downloads packages and the Greengrass software.
 
 The installer checks these first. If any are missing, it lists every unmet prerequisite and exits without changing the system.
 
+Every device also needs systemd as its init system, because Greengrass is installed as a systemd service. The setup checks this later, after it has installed the host packages and before it installs Greengrass, and stops there when systemd is not running. Under WSL2 the message names the setting that turns systemd on ([7.7](#77-arm64-nvidia-devices)).
+
 x86_64 machines with an NVIDIA GPU also need the NVIDIA driver and the NVIDIA Container Toolkit, configured for Docker, before you deploy `aws.edgeml.dda.LocalServer.amd64Nvidia`. The setup does not install them, and it registers the NVIDIA container runtime only on Jetson.
+
+arm64 machines that are to run `aws.edgeml.dda.LocalServer.arm64Nvidia` (Target Architecture `arm64_nvidia`, build target ARM64_NVIDIA) need three more things before you run the setup command: the NVIDIA driver (`nvidia-smi` lists the GPU), Docker, and the NVIDIA Container Toolkit configured for Docker (`sudo nvidia-ctk runtime configure --runtime=docker`, then `sudo systemctl restart docker`). The setup keeps a Docker that is already installed. It installs neither the driver nor the toolkit, and it does not configure Docker for the GPU. On a host that it detects as `arm64_nvidia` it checks them at the same point as systemd: it runs `docker run --rm --gpus all nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04 nvidia-smi`, with the image pinned by digest, and stops when that command fails. Docker pulls the image from `nvcr.io` unless the host already has it.
+
+When one of the two checks stops the setup, Greengrass is not installed, the output shows `Provisioning failed at step: Provision station (setup_station.sh)` with the path of the installation log, and the registration becomes `Failed`. The message that names the missing prerequisite, with the output of the failed command, is in that log ([7.3](#73-run-the-setup-command-on-the-device)). Fix the prerequisite, click **Regenerate**, and run the new command.
 
 To try the portal without edge hardware, launch an Ubuntu x86_64 EC2 instance with 30 GB or more of disk and run the setup command on it. A Graviton (arm64) instance is detected as `arm64_cpu` and needs the generic ARM64 LocalServer, which Build Fleet does not build ([4.2](#42-start-a-build)).
 
@@ -924,9 +950,9 @@ Paste the command into a shell on the device, as a user that can run `sudo`, and
 2. Checks the prerequisites.
 3. Downloads the setup bundle and verifies its checksum.
 4. Exchanges the token for short-lived AWS credentials limited to the provisioning steps for this device. The token is used up here. The credentials stay in memory and are cleared when the run ends.
-5. Provisions the device. It installs Java, Python 3.11, the AWS CLI, GStreamer, and Docker; on Jetson it also registers the NVIDIA container runtime. It installs Greengrass Core v2 under `/aws_dda/greengrass/v2`, creates the IoT thing in the device group, sets up the `GreengrassV2TokenExchangeRole` permissions, and tags the core device `dda-portal:managed=true` so the portal lists it.
+5. Provisions the device. It installs Java, Python 3.11, the AWS CLI, GStreamer, and Docker; on Jetson it also registers the NVIDIA container runtime. For the host scripts of model components it gives the system Python the `protobuf` and `requests` packages: with pip, or from the distribution's packages (`python3-protobuf`, `python3-requests`) where the distribution manages the system Python and pip may not install, as on Ubuntu 24.04. It then checks that the host runs systemd and, on an `arm64_nvidia` host, that a container can use the GPU, which `aws.edgeml.dda.LocalServer.arm64Nvidia` (build target ARM64_NVIDIA) needs ([7.1](#71-device-prerequisites)). It installs Greengrass Core v2 under `/aws_dda/greengrass/v2`, creates the IoT thing in the device group, sets up the `GreengrassV2TokenExchangeRole` permissions, and tags the core device `dda-portal:managed=true` so the portal lists it.
 6. Checks that the device is in the device group and that the `greengrass` service is active.
-7. Detects the device's DDA Target Architecture (`arm64_jp5`, `arm64_jp6`, `arm64_jp7`, `x86_64`, `x86_64_nvidia`, or `arm64_cpu`) and reports the result to the portal.
+7. Detects the device's DDA Target Architecture (`arm64_jp5`, `arm64_jp6`, `arm64_jp7`, `arm64_nvidia`, `x86_64`, `x86_64_nvidia`, or `arm64_cpu`) and reports the result to the portal.
 
 The output shows each step and ends with `✅ Station Quick Setup completed successfully`. The full log is in `/var/log/dda-quick-setup-<timestamp>.log` (in `/tmp` if `/var/log` is not writable).
 
@@ -962,6 +988,85 @@ For details of the setup flow, see [station_install/quick_setup/README.md](stati
 - GPU access needs the NVIDIA container runtime registered with Docker. The setup registers it with `nvidia-ctk` or in `/etc/docker/daemon.json`. If the output warns that neither `nvidia-ctk` nor `nvidia-container-runtime` was found, GPU containers will not start: install the NVIDIA Container Toolkit on the device before you deploy.
 - DLR-only (Neo-compiled) models are not supported on JP7. Use ONNX models instead ([Using ONNX Models](#using-onnx-models)).
 - The JP7 LocalServer includes vLLM ([Using LLMs (vLLM)](#using-llms-vllm)).
+
+#### 7.7 ARM64 NVIDIA Devices
+
+An arm64 machine with a supported NVIDIA GPU that runs Ubuntu 24.04 without Jetson Linux (L4T) is recorded as `arm64_nvidia` and needs `aws.edgeml.dda.LocalServer.arm64Nvidia`, the ARM64_NVIDIA build target ([4.2](#42-start-a-build)). The reference device is an NVIDIA Spark-class Windows on Arm machine that runs Ubuntu 24.04 under WSL2. This section describes WSL2 as the setup that was tried, not as general support. A bare-metal machine with the same GPU is the same target and has not been tried.
+
+> **Validated on the reference device.** Version 1.0.0 of this LocalServer was built from a test portal and run on the reference device on 2026-12-24: the setup command, the component, an ONNX object detector on the GPU, two workflows and a vLLM model. The detector's and the LLM's results equal those of CPU references ([verification notes](.kiro/specs/arm64-nvidia-support/verification-notes.md), "Task 16"). Below, **not tested** marks what is still open.
+
+Which hosts are recorded as `arm64_nvidia`:
+
+- **Supported GPUs.** The image carries GPU code for CUDA compute capability 12.1 and for no other. `nvidia-smi --query-gpu=compute_cap --format=csv,noheader` prints a GPU's capability. The setup records `arm64_nvidia` when the host has no L4T, `nvidia-smi` lists at least one GPU, and every GPU it lists reports 12.1.
+- **Other NVIDIA GPUs stay `arm64_cpu`.** An arm64 host with an NVIDIA GPU that reports another capability, for example a Graviton instance with a T4G (7.5), or whose capability cannot be read, is set up for the CPU LocalServer, `aws.edgeml.dda.LocalServer.arm64`. The installation log says so and names the capability that was read, or that none could be read.
+- **Hosts recorded as `arm64_cpu` until now.** Before this target existed, every arm64 host without Jetson Linux was recorded as `arm64_cpu`. Such a host with a 12.1 GPU is recorded as `arm64_nvidia` at its next quick setup. Its record does not change before that.
+- **Changing the record.** The recorded architecture can be changed on the device's page in the portal: **Overview** → **Target Architecture (DDA)** → **Edit** ([7.5](#75-verify-the-device)). The edit changes the portal's record, which decides what Create Deployment offers. It does not change the device. The setup also writes the architecture into the device's Greengrass configuration (`platformOverride.variant`), and Greengrass matches plugin components, and workflow components packaged for more than one arm64 architecture, against that value. To change both, delete the device in the portal together with its IoT thing, register it again and run the new setup command. On the reference device that second setup rewrote the value and the record, in both directions.
+- **Create Deployment** offers a device recorded as `arm64_nvidia` this LocalServer and the model components published for it. It does not offer such a device the JetPack or CPU LocalServer or their model components. It hides this LocalServer and its model components for a device of another recorded architecture and for a device with no recorded architecture.
+
+Host and GPU access:
+
+- **Prerequisites.** The NVIDIA driver, Docker, the NVIDIA Container Toolkit configured for Docker, and systemd ([7.1](#71-device-prerequisites)). Under WSL2 the Windows NVIDIA driver provides the GPU, and `nvidia-smi` is `/usr/lib/wsl/lib/nvidia-smi`, which is not on root's `PATH`. The setup looks for it there too.
+- **GPU access.** The component starts its backend under the Compose profile `generic_nvidia`, which requests the GPUs through the NVIDIA Container Toolkit, as `aws.edgeml.dda.LocalServer.amd64Nvidia` does. The image is built from the JetPack 7 inputs, with its ONNX Runtime and vLLM compiled for 12.1 ([4.6](#46-onnx-runtime-wheels-for-the-jetson-images)). It uses its own CUDA 13.0, and nothing of a Jetson is mounted into it.
+- **CSI cameras are not supported.** The component installs no CSI camera service.
+- **If the component does not start.** The component reports RUNNING only after the backend container has passed its health check. Otherwise the deployment fails. Read `/aws_dda/greengrass/v2/logs/aws.edgeml.dda.LocalServer.arm64Nvidia.log` and the backend container's log (`docker ps -a` names the container, `docker logs <container>` prints its log). A container that cannot get the GPU, or that misses a driver library, points to the prerequisites: the NVIDIA driver, the NVIDIA Container Toolkit, and Docker's GPU support.
+
+Models, workflows, and LLMs:
+
+- A model's components for this target are named `model-<name>-arm64-cuda` and, for a compiled ONNX export, `model-<name>-onnx-arm64-cuda`. They depend on `aws.edgeml.dda.LocalServer.arm64Nvidia`. A model published before the portal knew this target has no such component: package and publish it again, then package the workflows that use it for `arm64_nvidia`.
+- DLR-only (Neo-compiled) models are not supported, as on JP7. Use ONNX models instead ([Using ONNX Models](#using-onnx-models)).
+- **The first model on a new device needs one restart.** On a device that has never had a model, the first model does not load: the model component's log ends with `the load request was not accepted (last state unknown, last start answer HTTP 500)`. Restart the application once, with **Restart application** in the device web UI or with `curl -X POST http://localhost:5000/restart-dda` on the device. The model then loads, and later models need no restart. This holds for every LocalServer variant, not only this one, and a fix is in a separate change.
+- A workflow with a stream camera (RTSP or RTMP) or scene analytics node, or with an RF-DETR-Seg model, cannot be packaged for `arm64_nvidia` yet (`STREAM_CAMERAS_UNSUPPORTED_ARCH`, `RFDETR_SEG_UNSUPPORTED_ARCH`). Each feature is turned on for this target once a build has run it on a device.
+- The LocalServer includes vLLM, built for compute capability 12.1 ([Using LLMs (vLLM)](#using-llms-vllm)). Its model components are named `model-vllm-<name>-arm64-cuda`. The portal's memory fit check has no profile for this target, so it neither warns about nor blocks a model for it.
+- **vLLM's memory check under WSL2.** At start, vLLM treats a 12.1 GPU as one that shares the system's memory, and compares `gpu_memory_utilization` times the GPU's memory with the free memory of the WSL distribution. With WSL's default memory (50% of the Windows memory, about 25 GiB on the reference device against 110 GiB that CUDA reports), `gpu_memory_utilization` has to stay below about 0.2 there. The value 0.3 of the smoke test in [Using LLMs (vLLM)](#using-llms-vllm) stops with `Free memory on device ... is less than desired GPU memory utilization`, and 0.15 starts. Raising `[wsl2] memory` in `.wslconfig` should raise that bound: **not tested**. The two values were measured with a vLLM installed by hand into the JetPack 7 image. A deployed vLLM model component with 0.15 loaded on the reference device, beside a loaded ONNX model.
+
+WSL2, the reference setup. The reference device needed these three settings. On a WSL2 host the setup writes them to the installation log. It reads and changes nothing on the Windows side.
+
+- `/etc/wsl.conf` in the distribution, so that systemd runs. After the change, run `wsl --shutdown` in Windows and start the distribution again.
+
+  ```ini
+  [boot]
+  systemd=true
+  ```
+
+- `%UserProfile%\.wslconfig` on Windows, so that WSL does not stop the distribution while it is idle. By default WSL stops a distribution that has been idle for 15 seconds. With this setting the reference device's distribution kept running for 11 minutes after every terminal window was closed. That test does not settle it, because WSL's own init process still held the closed terminal. A run after a Windows restart is **not tested**.
+
+  ```ini
+  [general]
+  instanceIdleTimeout=-1
+  ```
+
+- Windows power settings: the machine must not go to sleep.
+
+On the reference device the setup ran the GPU container command of [7.1](#71-device-prerequisites) with the NVIDIA driver 617.74 on Windows and, inside the distribution, Docker Engine 29.10.2 and NVIDIA Container Toolkit 1.20.3. Docker Desktop was not tried.
+
+Starting the distribution after Windows restarts (**not tested**). Microsoft's `.wslconfig` reference lists no setting that starts a distribution with Windows. A scheduled task can start it when the Windows account that owns the distribution logs on. These steps have not been run on the reference device, and no Windows restart has been tested. In PowerShell, signed in as that account and not elevated (`wsl -l -v` lists the distribution's name, `Ubuntu-24.04` on the reference device):
+
+```powershell
+$action   = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wsl.exe" -Argument "-d Ubuntu-24.04 --exec /bin/true"
+$trigger  = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "Start WSL Ubuntu-24.04" -Action $action -Trigger $trigger -Settings $settings
+```
+
+The task starts the distribution, runs `/bin/true`, and ends. systemd then starts the enabled services, Docker and Greengrass among them. Nothing stays attached, so the distribution keeps running only because of `instanceIdleTimeout=-1`. `Unregister-ScheduledTask -TaskName "Start WSL Ubuntu-24.04" -Confirm:$false` removes the task. Its limits:
+
+- The distribution starts when that account logs on, not when Windows starts. After a restart without a logon, for example one that Windows Update does at night, the device stays down until someone signs in. Starting it before logon was not tried.
+- Without `instanceIdleTimeout=-1`, WSL stops the distribution about 15 seconds after the task's command ends.
+
+To check the task without a Windows restart, run the following in PowerShell. It stops everything that runs in the distribution. Afterwards `wsl -l -v` should show the distribution as `Running` with no terminal window open.
+
+```powershell
+wsl --shutdown
+Start-ScheduledTask -TaskName "Start WSL Ubuntu-24.04"
+Start-Sleep 90
+wsl -l -v
+```
+
+Cameras and the device web UI on the reference device:
+
+- **Verified:** the static image camera and the folder source. A workflow with each ran to a result. The static image was pinned from the device's page in the portal, and the workflow's camera node was bound to it at deployment; the portal refuses the deployment without that binding.
+- **Not tried:** USB (V4L2), GigE Vision, RTSP, RTMP, and the static video camera. Camera discovery lists Aravis' fake camera.
+- **The device web UI from Windows.** The reference device's `.wslconfig` has `networkingMode=mirrored`. With it, Windows reaches the web UI at `http://localhost:3000` (and at `https://localhost:3443`, with a self-signed certificate) and the API at `http://localhost:5000`. This was checked with Windows' `curl.exe`, not in a browser. The machine's own network address does not answer from Windows itself. Access from another machine on the network, and WSL's default NAT networking, are **not tested**.
 
 ## Deploy DDA Application to Edge Device
 

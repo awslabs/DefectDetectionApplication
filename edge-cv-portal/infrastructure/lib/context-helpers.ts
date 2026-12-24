@@ -368,6 +368,7 @@ export const MIN_VERSIONS_FLOOR_ARCHES = [
   'arm64_jp5',
   'arm64_jp6',
   'arm64_jp7',
+  'arm64_nvidia',
   'x86_64',
   'x86_64_nvidia',
 ];

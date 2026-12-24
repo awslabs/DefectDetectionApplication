@@ -39,6 +39,17 @@
  * carry. The contract is pinned by the fast-check property suite in
  * `onnxComponentArch.property.test.ts` and the
  * `CreateDeployment.archFilter.test.tsx` JP7 ONNX cases.
+ *
+ * arm64 NVIDIA note (arm64-nvidia-support Requirements 7.2 to 7.4): the
+ * LocalServer `aws.edgeml.dda.LocalServer.arm64Nvidia` and the model
+ * components published for its targets (`model-{safe}-arm64-cuda`,
+ * `model-{safe}-onnx-arm64-cuda`) are NON-gated too, and no backend gate
+ * checks their architecture. `inferComponentTargetArchs` resolves them to
+ * `arm64_nvidia`, and `isInferredArchCompatibleWithAllDevices` is the
+ * rule the deployment screen applies to every name-inferred component:
+ * with no backend gate for them, it is where these components are
+ * matched to a device. The vLLM twin `model-vllm-{safe}-arm64-cuda` is
+ * gated and resolved through `vllmArchGate.ts`.
  */
 import { architectureLabel, isPluginComponent } from './pluginComponents';
 import { isVllmModelComponent } from './vllmArchGate';
@@ -55,20 +66,32 @@ const ARM64_CPU_LOCAL_SERVER_NAMES = new Set([
 const ARM64_CPU_TARGET_SUFFIX = '-arm64-cpu';
 /** Component-name suffix of the retired JetPack 4 'jetson-xavier' target. */
 const RETIRED_JP4_TARGET_SUFFIX = '-jetson-xavier';
+/**
+ * The Target_Architecture of arm64 hosts with an NVIDIA GPU and no Jetson
+ * Linux, served by `aws.edgeml.dda.LocalServer.arm64Nvidia`.
+ */
+const ARM64_NVIDIA_ARCH = 'arm64_nvidia';
+/** Lower-cased LocalServer name of the arm64 NVIDIA GPU build. */
+const ARM64_NVIDIA_LOCAL_SERVER_NAME = 'aws.edgeml.dda.localserver.arm64nvidia';
+/**
+ * Component-name suffix greengrass_publish.py gives 'arm64-cuda' publishes.
+ * The compiled-ONNX target 'onnx-arm64-cuda' ends in it as well.
+ */
+const ARM64_NVIDIA_TARGET_SUFFIX = '-arm64-cuda';
 
 /**
- * Infer the DDA JetPack Target_Architecture(s) a component targets from
- * the JetPack token encoded in its component name — the DDA naming
- * convention (`*-jp5`, `*JP6`, `arm64JP5`, `LocalServer.arm64JP6`, …) —
- * or from the generic arm64 CPU naming (the bare `LocalServer.arm64`,
- * `*-arm64-cpu`).
+ * Infer the DDA Target_Architecture(s) a component targets from its
+ * component name: the JetPack token of the DDA naming convention
+ * (`*-jp5`, `*JP6`, `arm64JP5`, `LocalServer.arm64JP6`, …), the arm64
+ * NVIDIA GPU naming (`LocalServer.arm64Nvidia`, `*-arm64-cuda`), or the
+ * generic arm64 CPU naming (the bare `LocalServer.arm64`, `*-arm64-cpu`).
  *
  * This covers ordinary (non-gated) model and LocalServer components,
  * which the backend deployment gate does NOT arch-check but which still
  * only run on the matching JetPack major: a `-jp5` build must not be
  * offered for a jp6 device (device-arch-compatibility Req 3). Returns
  * the inferred fixed-set arch(es), or `[]` when the name carries no
- * JetPack or CPU token (arch cannot be judged from the name — the
+ * JetPack, NVIDIA or CPU token (arch cannot be judged from the name — the
  * component is left to the coarse arm64/amd64 filter and kept).
  *
  * Matched case-insensitively; the `jpN` token is bounded by a non-digit
@@ -96,12 +119,52 @@ export function inferComponentTargetArchs(componentName: string): string[] {
   if (name.endsWith(RETIRED_JP4_TARGET_SUFFIX)) {
     archs.add('arm64_jp4');
   }
+  // The arm64 NVIDIA GPU build for hosts without Jetson Linux
+  // (arm64-nvidia-support Requirements 7.2, 7.3): its LocalServer name and
+  // models published for the 'arm64-cuda' and 'onnx-arm64-cuda' targets.
+  // "…LocalServer.arm64Nvidia" starts with the bare CPU name, so it is
+  // tested before that name; the CPU names below are matched whole, and
+  // the two builds are never confused.
+  if (name === ARM64_NVIDIA_LOCAL_SERVER_NAME || name.endsWith(ARM64_NVIDIA_TARGET_SUFFIX)) {
+    archs.add(ARM64_NVIDIA_ARCH);
+  }
   // The generic arm64 CPU build: the bare LocalServer name (and its legacy
   // aarch64 alias) and models published for the 'arm64-cpu' compile target.
   if (ARM64_CPU_LOCAL_SERVER_NAMES.has(name) || name.endsWith(ARM64_CPU_TARGET_SUFFIX)) {
     archs.add('arm64_cpu');
   }
   return [...archs];
+}
+
+/**
+ * True iff a NON-gated component whose Target_Architecture(s) were
+ * inferred from its name (`inferComponentTargetArchs`) may be offered for
+ * EVERY selected device.
+ *
+ * - An empty inferred set is not judged by name: true (the component is
+ *   left to the coarse arm64/amd64 filter).
+ * - A device with a recorded Target_Architecture is compatible only when
+ *   that architecture is in the inferred set, by exact name.
+ * - A device with NO recorded Target_Architecture cannot be judged by
+ *   name and does not hide the component. That is the rule this screen
+ *   has always applied to name-inferred components, and it is unchanged
+ *   for every architecture but one: a component that targets
+ *   `arm64_nvidia` (the arm64 NVIDIA LocalServer and the models published
+ *   for it) is incompatible with such a device until its architecture is
+ *   recorded (arm64-nvidia-support Requirement 7.4).
+ */
+export function isInferredArchCompatibleWithAllDevices(
+  inferred: string[],
+  deviceArchs: (string | null)[]
+): boolean {
+  if (inferred.length === 0) {
+    return true;
+  }
+  const targets = new Set(inferred);
+  const failsClosedOnUnrecorded = targets.has(ARM64_NVIDIA_ARCH);
+  return deviceArchs.every((arch) =>
+    arch === null ? !failsClosedOnUnrecorded : targets.has(arch)
+  );
 }
 
 /**

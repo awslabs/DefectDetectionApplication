@@ -269,7 +269,8 @@ class TestCsiCameraSourceNodeType:
                                  "videoflip"], arch
             assert mapping.element_chain[0]["args_template"]["location"] == (
                 "/aws_dda/nvidia-csi-capture/latest.jpg"), arch
-        for arch in ("arm64_jp5", "arm64_jp7"):
+        # arm64_nvidia runs the JetPack 7 image and takes its chain.
+        for arch in ("arm64_jp5", "arm64_jp7", "arm64_nvidia"):
             mapping = descriptor.mapping_for(arch)
             factories = [entry["factory"] for entry in mapping.element_chain]
             assert factories == ["filesrc", "emexifextract", "jpegparse",
@@ -559,7 +560,7 @@ class TestModelInferenceNodeType:
         device_mappings = [m for m in descriptor.mappings if m.arch != "sim"]
         assert sorted(m.arch for m in device_mappings) == sorted(
             ["x86_64", "x86_64_nvidia", "arm64_cpu", "arm64_jp5", "arm64_jp6",
-             "arm64_jp7"])
+             "arm64_jp7", "arm64_nvidia"])
         for mapping in device_mappings:
             factories = [entry["factory"] for entry in mapping.element_chain]
             assert factories == ["capsfilter", "emltriton"]
@@ -661,7 +662,7 @@ class TestBedrockInferenceNodeType:
         device_mappings = [m for m in descriptor.mappings if m.arch != "sim"]
         assert sorted(m.arch for m in device_mappings) == sorted(
             ["x86_64", "x86_64_nvidia", "arm64_cpu", "arm64_jp5", "arm64_jp6",
-             "arm64_jp7"])
+             "arm64_jp7", "arm64_nvidia"])
         for mapping in device_mappings:
             assert mapping.element_chain == []
             assert mapping.executor_binding == "bedrock_inference"

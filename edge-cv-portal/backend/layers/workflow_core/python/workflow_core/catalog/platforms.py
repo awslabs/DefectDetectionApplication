@@ -23,6 +23,7 @@ from .models import (
     ARCH_ARM64_JP5,
     ARCH_ARM64_JP6,
     ARCH_ARM64_JP7,
+    ARCH_ARM64_NVIDIA,
     ARCH_X86_64,
     ARCH_X86_64_NVIDIA,
 )
@@ -83,6 +84,16 @@ BUILD_PLATFORMS: Dict[str, Dict[str, str]] = {
         "notes": "Jetson Thor (r38.x); CUDA 13 base image shared with the "
                  "JetPack 7 LocalServer; meson subproject fallback available.",
     },
+    ARCH_ARM64_NVIDIA: {
+        "label": "arm64 (NVIDIA GPU)",
+        "os": "Ubuntu 24.04 + CUDA 13",
+        "gstreamer": "1.24",
+        "meson": "1.3",
+        "compiler": "gcc 13",
+        "notes": "arm64 host with an NVIDIA GPU and no Jetson Linux; the "
+                 "build image comes from the JetPack 7 Dockerfile (CUDA 13 "
+                 "base); meson subproject fallback available.",
+    },
 }
 
 #: Platforms whose build image toolchain (Ubuntu 22.04 or newer: modern
@@ -92,10 +103,11 @@ BUILD_PLATFORMS: Dict[str, Dict[str, str]] = {
 #: GStreamer >= 1.24) builds fine on the Ubuntu 22.04 platforms via the
 #: fallback, while the Ubuntu 20.04 platform (arm64_jp5) fails with an
 #: obscure meson subproject error. arm64_cpu uses the same Ubuntu 22.04
-#: packages as x86_64.
+#: packages as x86_64, and arm64_nvidia the Ubuntu 24.04 ones of
+#: arm64_jp7.
 PLATFORMS_WITH_SUBPROJECT_FALLBACK = frozenset(
     {ARCH_X86_64, ARCH_X86_64_NVIDIA, ARCH_ARM64_CPU, ARCH_ARM64_JP6,
-     ARCH_ARM64_JP7})
+     ARCH_ARM64_JP7, ARCH_ARM64_NVIDIA})
 
 
 def platform_gstreamer_versions() -> Dict[str, str]:

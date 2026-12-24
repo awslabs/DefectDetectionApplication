@@ -27,6 +27,10 @@ module imports nothing of the ``llamacpp_runtime`` package when it is
 imported: the setting arrives as an object, and the handler that needs
 the package's exception class imports it when it runs.
 
+A level that the setting refuses is answered with one fixed text,
+``INVALID_LEVEL_REASON``, whatever was refused. The answer holds nothing
+of the request and nothing of an error's text.
+
 Both handlers and the dependency are plain functions, which FastAPI runs
 on its thread pool, so their database I/O does not block the event loop.
 """
@@ -38,6 +42,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from endpoints.route.access_log_router import get_api_router
+
+#: The message of the 422 and the reason of its finding, for every value
+#: that is refused. It is a literal, because this module imports nothing
+#: of ``llamacpp_runtime`` when it is imported. A test holds it equal to
+#: the sentence built from the runtime's levels.
+INVALID_LEVEL_REASON = "level must be one of off, low, high, xhigh"
 
 _reasoning_setting: Optional[Any] = None
 
@@ -152,7 +162,9 @@ def put_reasoning_effort(
     * 422 ``{"message", "findings": [{"field": "level", "reason"}]}`` when
       the body is not a JSON object, an empty body included, or its
       ``level`` is absent or not exactly one of ``off``, ``low``, ``high``
-      and ``xhigh``.
+      and ``xhigh``. The message and the reason are
+      ``INVALID_LEVEL_REASON``, whatever was refused. The setting decides
+      whether a level is valid, and nothing is read from its error.
     * 400 ``{"message", "request_id"}``, from the app's handler, when a
       non-empty body is sent as JSON, or with no content type, and does
       not parse as JSON.
@@ -167,13 +179,13 @@ def put_reasoning_effort(
     level = body.get("level") if isinstance(body, Mapping) else None
     try:
         return setting.set(level, _request_actor(request))
-    except ValueError as error:
-        reason = str(error)
+    except ValueError:
         return JSONResponse(
             status_code=422,
             content={
-                "message": reason,
-                "findings": [{"field": "level", "reason": reason}],
+                "message": INVALID_LEVEL_REASON,
+                "findings": [
+                    {"field": "level", "reason": INVALID_LEVEL_REASON}],
             },
         )
     except ReasoningSettingUnavailable as error:

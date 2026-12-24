@@ -6,7 +6,7 @@
  * suite (the runtime half lives in backend/tests/test_plugin_builds.py and
  * test_plugin_components.py):
  *
- * - All five per-Target_Architecture CodeBuild projects plus the lightweight
+ * - All seven per-Target_Architecture CodeBuild projects plus the lightweight
  *   fetch project exist (Requirement 3.1), captured in a stack snapshot.
  * - Each build project's IAM role is scoped to exactly the plugin-sources
  *   read prefix and its own architecture's staging/Plugin_Library prefixes:
@@ -16,8 +16,9 @@
  *   portal internals (Requirement 3.2).
  * - Each build role is granted kms:Sign on the plugin signing key
  *   (Requirement 3.1 signing step).
- * - The EventBridge rule delivers terminal build results for all six
- *   projects to the plugin_builds handler (Requirement 3.4 delivery).
+ * - The EventBridge rule delivers terminal build results for all eight
+ *   projects (seven builds and the fetch) to the plugin_builds handler
+ *   (Requirement 3.4 delivery).
  */
 import * as cdk from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
@@ -100,7 +101,7 @@ const resourceText = (resource: any): string =>
   typeof resource === 'string' ? resource : JSON.stringify(resource);
 
 describe('plugin build CodeBuild projects (Requirements 3.1, 3.2)', () => {
-  test('all six per-architecture projects plus the fetch and git-sync projects exist', () => {
+  test('all seven per-architecture projects plus the fetch and git-sync projects exist', () => {
     const names = Object.keys(projectsByName()).sort();
     const expected = [
       ...PLUGIN_BUILD_ARCHITECTURES.map((arch) => `dda-plugin-build-${arch}`),
@@ -111,6 +112,8 @@ describe('plugin build CodeBuild projects (Requirements 3.1, 3.2)', () => {
     expect(names).toEqual(expected);
     // Requirement 7.1: arm64_jp7 is a build target.
     expect(names).toContain('dda-plugin-build-arm64_jp7');
+    // arm64-nvidia-support Requirement 10.2: arm64_nvidia is a build target.
+    expect(names).toContain('dda-plugin-build-arm64_nvidia');
   });
 
   test('no build project has a VpcConfig (no network path to portal internals)', () => {
@@ -123,7 +126,7 @@ describe('plugin build CodeBuild projects (Requirements 3.1, 3.2)', () => {
   });
 
   test('all build projects stack snapshot', () => {
-    // Full definition snapshot of the eight CodeBuild projects (six
+    // Full definition snapshot of the nine CodeBuild projects (seven
     // per-architecture builds + fetch + git-sync): environment image,
     // buildspec, source, timeout, and role wiring.
     expect(projectsByName()).toMatchSnapshot();
@@ -255,7 +258,7 @@ describe('build-project IAM policy static assertions (Requirement 3.2)', () => {
 });
 
 describe('EventBridge build-result delivery (Requirement 3.4)', () => {
-  test('rule matches terminal statuses for all six projects', () => {
+  test('rule matches terminal statuses for all eight projects', () => {
     const rules = template.findResources('AWS::Events::Rule');
     const rule: any = Object.values(rules).find(
       (r: any) => r.Properties.Name === 'dda-portal-plugin-build-results'

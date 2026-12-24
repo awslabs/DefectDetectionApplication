@@ -88,7 +88,7 @@ describe('selectableArchitectures', () => {
     ]);
   });
 
-  it('offers all six Target_Architectures otherwise', () => {
+  it('offers all seven Target_Architectures otherwise', () => {
     expect(selectableArchitectures(false)).toEqual([
       'x86_64',
       'x86_64_nvidia',
@@ -96,6 +96,7 @@ describe('selectableArchitectures', () => {
       'arm64_jp5',
       'arm64_jp6',
       'arm64_jp7',
+      'arm64_nvidia',
     ]);
   });
 });
@@ -109,6 +110,10 @@ describe('restrictArchitectureSelection', () => {
     expect(
       restrictArchitectureSelection(['arm64_cpu', 'arm64_jp6'], true)
     ).toEqual(['arm64_jp6']);
+    // Nor has the arm64 NVIDIA build, which runs the JetPack 7 image.
+    expect(
+      restrictArchitectureSelection(['arm64_nvidia', 'arm64_jp7', 'arm64_jp5'], true)
+    ).toEqual(['arm64_jp5']);
   });
 
   it('keeps the selection unchanged when DeepStream is off', () => {
@@ -720,6 +725,7 @@ const ALL_ARCHS = [
   'arm64_jp5',
   'arm64_jp6',
   'arm64_jp7',
+  'arm64_nvidia',
 ] as const;
 
 const versionArb = fc.constantFrom('1.14', '1.16', '1.18', '1.20', '1.24.0');
