@@ -1,0 +1,17 @@
+# FFmpeg for the llama.cpp engine of the LocalServer images: the one place
+# that names, per image target, the FFmpeg release whose ffmpeg and ffprobe
+# programs the image builds for the engine's video input, and the release
+# commit that build checks out.
+#
+# install_ffmpeg_for_llamacpp.sh <target> reads the row of its target. It
+# fetches the release tag (nX.Y or nX.Y.Z) from the official repository and
+# stops unless the tag resolves to the commit recorded here, so the commit id
+# is what the build checks out, whatever a tag later points to. Nothing
+# unlisted is built: a target without a row fails the image build.
+#
+# A new FFmpeg version is a change of this one row, followed by the
+# on-hardware validation of the new build before it is rolled out. See
+# README.md "llama.cpp engine in the amd64Nvidia image".
+#
+# Columns: <target> <release tag> <commit>
+x86_64_nvidia n6.1.1 e38092ef9395d7049f871ef4d5411eb410e283e0

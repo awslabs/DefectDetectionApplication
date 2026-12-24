@@ -728,6 +728,14 @@ The columns are the image target, the llama.cpp release tag, the 40-character co
 
 A later layer stops the build unless `ffmpeg` and `ffprobe` are on `PATH`, because the engine's video input runs them.
 
+The `ffmpeg` of the image's packages is release 4.4.2 on Ubuntu 22.04, and its `ffprobe` rejects the query the engine sends for a video. So the image also builds a newer FFmpeg for the engine alone. The last layer before the application code runs `src/backend/llamacpp_ffmpeg/install_ffmpeg_for_llamacpp.sh`, which builds `ffmpeg` and `ffprobe` from the official [FFmpeg](https://github.com/FFmpeg/FFmpeg) repository with no source changes and installs those two programs, and nothing else, in `/opt/dda/llama.cpp/ffmpeg/bin`. The engine process gets that directory first on its `PATH`. The system's `ffmpeg` is not replaced, so GStreamer and everything else in the image use it as before. The file `ffmpeg.manifest` beside the script pins the build, with one row per image target:
+
+```
+x86_64_nvidia n6.1.1 e38092ef9395d7049f871ef4d5411eb410e283e0
+```
+
+The columns are the image target, the FFmpeg release tag, and the 40-character commit of that release. The build fetches the tag and stops unless it resolves to the manifest commit. It takes `nasm` from the image's package repositories and configures FFmpeg without documentation, `ffplay` and debug symbols. FFmpeg's own libraries are linked into the two programs, so they need no library path. One more gate, `ffmpeg`, stops the image build unless both installed programs run and report the manifest's release, and a build that passes it prints `llama.cpp gate ffmpeg passed`. The script appends two lines, `FFMPEG_TAG` and `FFMPEG_COMMIT`, to the `BUILD_INFO` file described below. FFmpeg is built with neither `--enable-gpl` nor `--enable-nonfree`, so the two programs are under the LGPL, version 2.1 or later. To change the FFmpeg version, change that one manifest row, then run the on-hardware validation on a build of it before you roll it out. A manual image build with `--build-arg LLAMACPP_ENABLE=0` skips this layer together with the engine's.
+
 `/opt/dda/llama.cpp/BUILD_INFO` records the tag, the commit, the architecture list and the `MTMD_VIDEO` value read from the build cache, the CUDA toolkit version, and the compiler version. To read it from a built image:
 
 ```bash

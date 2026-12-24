@@ -129,6 +129,21 @@ RUN find / -name "libpython3.11.so.1.0" -print
 
 RUN apt clean -y
 
+# ── FFmpeg for the llama.cpp engine ────────────────────────────────────────
+# install_ffmpeg_for_llamacpp.sh builds ffmpeg and ffprobe from the official
+# FFmpeg repository and installs them under /opt/dda/llama.cpp/ffmpeg/bin,
+# where only the engine looks for them: the system ffmpeg installed above
+# stays as it is. The release and commit it builds are pinned in
+# ffmpeg.manifest beside it; its gate fails the build on any mismatch. The
+# layer stands after the package installs, so a change of it leaves every
+# layer above in the build cache. LLAMACPP_ENABLE=0 skips it, as it skips the
+# engine layer.
+COPY llamacpp_ffmpeg ./llamacpp_ffmpeg
+RUN if [ "$LLAMACPP_ENABLE" = "1" ]; then \
+        ./llamacpp_ffmpeg/install_ffmpeg_for_llamacpp.sh x86_64_nvidia; \
+    else \
+        echo "llama.cpp FFmpeg layer skipped (LLAMACPP_ENABLE=${LLAMACPP_ENABLE})"; \
+    fi
 COPY app.py ./
 # Docker healthcheck helper (edge-deploy-reliability, Defect B): compose runs
 # `python3 /healthcheck.py` as the backend healthcheck. Lands at /healthcheck.py
