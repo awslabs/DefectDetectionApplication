@@ -307,7 +307,7 @@ RUN if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
         if [ -n "$ORT_WHEEL_LINE" ]; then \
             ORT_MANIFEST_FILE="${PWD%/}/edge_ml1_p_camera_management/onnxruntime-wheels/onnxruntime-wheels-${ORT_WHEEL_LINE}.manifest"; \
             if [ ! -f "$ORT_MANIFEST_FILE" ]; then \
-                echo "ERROR: the manifest of the onnxruntime wheel line '${ORT_WHEEL_LINE}' is not staged: ${ORT_MANIFEST_FILE} is missing (build-custom.sh copies it there)"; \
+                echo "ERROR: the manifest of the onnxruntime wheel line '${ORT_WHEEL_LINE}' is not staged: ${ORT_MANIFEST_FILE} is missing (the build script copies it there)"; \
                 exit 1; \
             fi; \
             export ORT_MANIFEST_FILE; \

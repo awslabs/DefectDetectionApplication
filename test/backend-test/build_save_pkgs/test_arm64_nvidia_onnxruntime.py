@@ -754,7 +754,7 @@ class TestDockerfileOnnxruntimeInstall:
         missing = image / "edge_ml1_p_camera_management" / "onnxruntime-wheels" / TARGET_MANIFEST_NAME
         assert out.splitlines() == [
             f"ERROR: the manifest of the onnxruntime wheel line '{WHEEL_LINE}' is not staged: "
-            f"{missing} is missing (build-custom.sh copies it there)"]
+            f"{missing} is missing (the build script copies it there)"]
 
     @pytest.mark.parametrize("args", [JETPACK_7, ARM64_NVIDIA], ids=["jetpack-7", "arm64-nvidia"])
     def test_the_cpu_branch_is_what_it_was(self, image, args):
