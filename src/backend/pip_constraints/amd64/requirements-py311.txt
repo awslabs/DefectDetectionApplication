@@ -79,7 +79,7 @@ packaging==26.4
 paho-mqtt==2.1.0
 panorama==1.0
 pillow==13.0.0
-pip==24.0
+pip==26.2
 protobuf==5.29.6
 psutil==5.9.5
 pycairo==1.23.0
