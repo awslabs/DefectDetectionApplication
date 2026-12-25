@@ -34,7 +34,9 @@
 #      support, and builds with make;
 #   5. copies ffmpeg and ffprobe into ffmpeg/bin under the prefix, appends the
 #      tag and the commit to BUILD_INFO there, and deletes the source tree;
-#   6. runs one gate, ffmpeg: both installed programs run, report the
+#   6. removes nasm again when step 2 installed it, and the package lists
+#      that step 2 fetched;
+#   7. runs one gate, ffmpeg: both installed programs run, report the
 #      manifest's release and list no network protocol. A failed gate stops
 #      the image build and names itself.
 #
@@ -42,8 +44,10 @@
 # configure options that change FFmpeg's licence, so the two programs are
 # under the LGPL, version 2.1 or later. Nothing but the two programs is
 # installed, and no program of the system is replaced: the ffmpeg that the
-# image's packages put on PATH stays as it is. The layer installs no Python
-# distribution.
+# image's packages put on PATH stays as it is. A nasm that the script
+# installs serves the build alone and is removed before the script ends, so
+# the layer adds no system package to an image that holds git before it, as
+# the amd64Nvidia image does. The layer installs no Python distribution.
 #
 # Optional env (override the defaults):
 #   FFMPEG_SOURCE_REPO_URL  repository to fetch the tag from
@@ -105,15 +109,26 @@ echo "=========================================================="
 # can be older than the repositories. Each check exits non-zero naming the
 # missing prerequisite. make and the compiler come with the image's
 # build-essential.
-APT_LISTS_UPDATED=0
+#
+# The update writes its package lists into a directory of this script's own,
+# and every apt-get call of this script reads them there (Dir::State::lists).
+# The image's own lists, in /var/lib/apt/lists, are neither read nor written.
+# Step 6 removes the directory, so the layer holds no package list that this
+# script fetched.
+APT_LISTS_DIR=""
 apt_install() {
-    if [ "${APT_LISTS_UPDATED}" != "1" ]; then
-        apt-get update -y || return 1
-        APT_LISTS_UPDATED=1
+    if [ -z "${APT_LISTS_DIR}" ]; then
+        APT_LISTS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ffmpeg-apt-lists.XXXXXX") || return 1
+        # apt fetches as a user of its own, which has to enter the directory.
+        chmod 755 "${APT_LISTS_DIR}" || return 1
+        apt-get -o Dir::State::lists="${APT_LISTS_DIR}/" update -y || return 1
     fi
-    apt-get install -y --no-install-recommends "$@"
+    apt-get -o Dir::State::lists="${APT_LISTS_DIR}/" install -y --no-install-recommends "$@"
 }
 
+# NASM_INSTALLED says that the nasm of this build is this script's own: step
+# 6 removes that one, and never a nasm that the image had before.
+NASM_INSTALLED=0
 if ! command -v nasm >/dev/null 2>&1; then
     echo "nasm not found; installing nasm through apt"
     if ! apt_install nasm; then
@@ -124,9 +139,11 @@ if ! command -v nasm >/dev/null 2>&1; then
         echo "ERROR: missing prerequisite: nasm (still not on PATH after the apt install)" >&2
         exit 1
     fi
+    NASM_INSTALLED=1
 fi
 
-# git, installed with ca-certificates, as for the engine.
+# git, installed with ca-certificates, as for the engine. Both stay when this
+# script installs them, as they stay after the engine's script.
 if ! command -v git >/dev/null 2>&1; then
     echo "git not found; installing git and ca-certificates through apt"
     if ! apt_install git ca-certificates; then
@@ -186,7 +203,26 @@ cat "${LLAMACPP_PREFIX}/BUILD_INFO"
 cd /
 rm -rf "${SRC_DIR}"
 
-# ── 6. Gate ────────────────────────────────────────────────────────────────
+# ── 6. Remove what step 2 installed for the build, and what it fetched ─────
+# nasm served the build alone: the two programs do not need it, and no later
+# step of the image does. A nasm that step 2 installed goes in the layer that
+# installed it, purged, so that dpkg's status file names it no more. A nasm
+# that the image had before stays. The package lists that step 2 fetched go
+# with their directory. Both go before the gate, which then runs the two
+# programs in the image as this layer leaves it.
+if [ "${NASM_INSTALLED}" = "1" ]; then
+    echo "Removing nasm, which this script installed for the build"
+    if ! apt-get -o Dir::State::lists="${APT_LISTS_DIR}/" purge -y nasm; then
+        echo "ERROR: could not remove nasm, which this script installed for the build (apt-get purge failed)" >&2
+        exit 1
+    fi
+fi
+if [ -n "${APT_LISTS_DIR}" ]; then
+    rm -rf "${APT_LISTS_DIR}"
+    echo "Removed the package lists that this script fetched"
+fi
+
+# ── 7. Gate ────────────────────────────────────────────────────────────────
 # ffmpeg: both installed programs run with -version and report the manifest's
 # release, and neither lists a network protocol. The gate prints
 # "llama.cpp gate ffmpeg passed" or stops the image build with

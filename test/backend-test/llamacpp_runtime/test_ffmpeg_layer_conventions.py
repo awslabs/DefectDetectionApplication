@@ -37,9 +37,12 @@ stubs call, and nothing else: no real ``git``, ``make``, assembler, compiler
 or package manager can run, and nothing reaches the network. The stub ``git``
 leaves a stub ``configure`` in the tree it checks out, and the stub ``make``
 writes the two programs, which report the version and list the protocols
-that a test gives them.
+that a test gives them. The stub ``apt-get`` puts a program on ``PATH`` when
+the script installs its package, takes it off when the script purges it, and
+writes a package list into the directory that the script names.
 Covered: the manifest reader (nothing runs on a bad row), the prerequisites,
-the commit check, the gate, and a run that installs the two programs.
+the commit check, the removal of what the script installed and fetched for
+the build, the gate, and a run that installs the two programs.
 
 Runs under ``--noconftest`` and needs only pytest and bash.
 
@@ -108,10 +111,13 @@ ENABLE_CONDITION = '"$LLAMACPP_ENABLE" = "1"'
 SOURCE_URL = "https://example.invalid/FFmpeg.git"
 # The file tools that the script and the stubs call. A run's PATH holds the
 # stubs and links to these, and nothing else.
-HOST_TOOLS = ("awk", "cat", "chmod", "cp", "dirname", "mkdir", "mktemp", "rm")
+HOST_TOOLS = ("awk", "cat", "chmod", "cp", "dirname", "ls", "mkdir", "mktemp", "rm")
 BASH = shutil.which("bash")
 # The umask of an image build, which gives the installed files their modes.
 BUILD_UMASK = 0o022
+# How every apt-get call of the script names the script's own directory of
+# package lists, before the subcommand.
+APT_LISTS_OPTION = re.compile(r"-o Dir::State::lists=(\S+?)/? ")
 
 
 def _read(path):
@@ -286,6 +292,12 @@ class TestScriptText:
     def test_stops_at_the_first_failed_command(self):
         assert "set -e" in _noncomment_lines(_read(SCRIPT))
 
+    def test_no_command_names_the_images_own_package_lists(self):
+        """The script fetches its package lists into a directory of its own
+        and removes that one. ``/var/lib/apt/lists`` holds the image's."""
+        offenders = [line for line in _noncomment_lines(_read(SCRIPT)) if "/var/lib/apt" in line]
+        assert not offenders, offenders
+
     def test_the_default_prefix_is_the_engines(self):
         """The runtime looks for the two programs in ``ffmpeg/bin`` under the
         engine's prefix (``constants.LLAMACPP_FFMPEG_BIN_DIR``)."""
@@ -365,13 +377,34 @@ exit 0
 echo "nasm $*" >> "$STUB_LOG"
 exit 0
 ''',
+    # Takes the directory of package lists that a call names with
+    # -o Dir::State::lists=<directory> before its subcommand. update writes a
+    # list there, as apt does, and exits with $STUB_APT_UPDATE_EXIT. It
+    # refuses a directory that other users cannot enter: apt fetches as a
+    # user of its own, and where that user cannot enter it fetches as root.
     # install puts each named program that the test withheld onto PATH, from
-    # $STUB_APT_PACKAGES, as the install of its package does. update exits
-    # with $STUB_APT_UPDATE_EXIT and install with $STUB_APT_INSTALL_EXIT.
+    # $STUB_APT_PACKAGES, as the install of its package does, and exits with
+    # $STUB_APT_INSTALL_EXIT. purge takes each such program off PATH again and
+    # exits with $STUB_APT_PURGE_EXIT; it needs the directory of the lists to
+    # be there still.
     "apt-get": r'''#!/bin/bash
 echo "apt-get $*" >> "$STUB_LOG"
+lists=""
+while [ "$1" = "-o" ]; do
+    case "$2" in
+        Dir::State::lists=*) lists="${2#Dir::State::lists=}" ;;
+    esac
+    shift 2
+done
 case "$1" in
     update)
+        if [ -n "${lists}" ]; then
+            case "$(ls -ld "${lists%/}")" in
+                drwxr-xr-x*) ;;
+                *) exit 96 ;;
+            esac
+            echo "stub" > "${lists%/}/stub_dists_InRelease" || exit 98
+        fi
         exit "${STUB_APT_UPDATE_EXIT:-0}"
         ;;
     install)
@@ -381,6 +414,19 @@ case "$1" in
             fi
         done
         exit "${STUB_APT_INSTALL_EXIT:-0}"
+        ;;
+    purge)
+        if [ -n "${lists}" ] && [ ! -d "${lists}" ]; then
+            exit 97
+        fi
+        if [ "${STUB_APT_PURGE_EXIT:-0}" = "0" ]; then
+            for package in "$@"; do
+                if [ -f "${STUB_APT_PACKAGES}/${package}" ]; then
+                    rm -f "$(dirname "$0")/${package}"
+                fi
+            done
+        fi
+        exit "${STUB_APT_PURGE_EXIT:-0}"
         ;;
 esac
 exit 0
@@ -465,6 +511,22 @@ def run_script(tmp_path, manifest_text=None, withheld=(), build_info=None, **sce
     return ScriptRun(proc.returncode, proc.stdout, proc.stderr, log, prefix)
 
 
+def apt_calls(run):
+    """The apt-get calls of a run, in order and without the option that names
+    the script's own directory of package lists, and that directory. Every
+    call has to name it, and all of them the same one."""
+    calls, directories = [], set()
+    for line in run.log.splitlines():
+        if not line.startswith("apt-get "):
+            continue
+        match = APT_LISTS_OPTION.match(line, len("apt-get "))
+        assert match, f"an apt-get call that does not name the script's own package lists: {line}"
+        directories.add(match.group(1))
+        calls.append("apt-get " + line[match.end():])
+    assert len(directories) <= 1, f"apt-get was given more than one directory of lists: {directories}"
+    return calls, (directories.pop() if directories else None)
+
+
 def _fixture_manifest(row):
     return "# fixture manifest\n# Columns: <target> <release tag> <commit>\n" + row + "\n"
 
@@ -509,10 +571,12 @@ class TestManifestReader:
 
 class TestPrerequisites:
     """nasm, and git with ca-certificates, come through apt when the image
-    lacks them, after one ``apt-get update``. A prerequisite that is still
-    missing stops the run by its name, before anything is fetched."""
+    lacks them, after one ``apt-get update`` into a directory of the script's
+    own. A prerequisite that is still missing stops the run by its name,
+    before anything is fetched."""
 
     INSTALL = "apt-get install -y --no-install-recommends "
+    PURGE = "apt-get purge -y nasm"
 
     @staticmethod
     def _assert_stopped_before_the_fetch(run, message):
@@ -528,12 +592,16 @@ class TestPrerequisites:
         (("nasm", "git"), ["nasm", "git ca-certificates"]),
     ], ids=["nasm", "git", "both"])
     def test_a_missing_prerequisite_is_installed_through_apt(self, tmp_path, withheld, installs):
+        """One update, then the installs, and nothing else of apt but the
+        purge of a nasm that the script installed."""
         run = run_script(tmp_path, withheld=withheld)
         assert run.returncode == 0, run.stderr
         log = run.log.splitlines()
-        calls = [line for line in log if line.startswith("apt-get ")]
-        assert calls == ["apt-get update -y"] + [self.INSTALL + packages for packages in installs], log
-        assert log[:len(calls)] == calls, f"the fetch began before the prerequisites were there:\n{run.log}"
+        calls, _ = apt_calls(run)
+        first = ["apt-get update -y"] + [self.INSTALL + packages for packages in installs]
+        assert calls == first + ([self.PURGE] if "nasm" in withheld else []), log
+        assert all(line.startswith("apt-get ") for line in log[:len(first)]), (
+            f"the fetch began before the prerequisites were there:\n{run.log}")
         assert f"llama.cpp gate {GATE} passed" in run.stdout.splitlines(), run.stdout
 
     @pytest.mark.parametrize("program", ["nasm", "git"])
@@ -549,6 +617,68 @@ class TestPrerequisites:
         run = run_script(tmp_path, withheld=(program,), **{f"STUB_APT_{step}_EXIT": "100"})
         self._assert_stopped_before_the_fetch(
             run, f"ERROR: missing prerequisite: {program} (apt-get could not install {packages})")
+
+
+class TestRemoval:
+    """What the script installed for the build alone, and what it fetched,
+    is gone when the script ends: a nasm of its own, purged after the build
+    and before the gate, and its package lists. A nasm that the image had
+    stays, and so does git."""
+
+    PURGE = TestPrerequisites.PURGE
+
+    @pytest.mark.parametrize("withheld", [("nasm",), ("nasm", "git")], ids=["nasm", "both"])
+    def test_a_nasm_that_the_script_installed_is_purged_between_the_build_and_the_gate(
+            self, tmp_path, withheld):
+        run = run_script(tmp_path, withheld=withheld)
+        assert run.returncode == 0, run.stderr
+        calls, _ = apt_calls(run)
+        assert calls.count(self.PURGE) == 1 and calls[-1] == self.PURGE, run.log
+        log = run.log.splitlines()
+        purge = [index for index, line in enumerate(log) if line.endswith(" purge -y nasm")]
+        build = log.index("make -j 2")
+        gate = log.index(f"{run.prefix / 'ffmpeg' / 'bin' / PROGRAMS[0]} -version")
+        assert len(purge) == 1 and build < purge[0] < gate, run.log
+        assert not (tmp_path / "stubbin" / "nasm").exists(), "nasm is still on PATH after the run"
+        assert f"llama.cpp gate {GATE} passed" in run.stdout.splitlines(), run.stdout
+
+    @pytest.mark.parametrize("withheld", [(), ("git",)], ids=["nothing-installed", "git-installed"])
+    def test_a_nasm_that_the_image_had_stays(self, tmp_path, withheld):
+        run = run_script(tmp_path, withheld=withheld)
+        assert run.returncode == 0, run.stderr
+        calls, _ = apt_calls(run)
+        assert not [call for call in calls if " purge " in call], run.log
+        assert (tmp_path / "stubbin" / "nasm").exists(), "the image's own nasm was removed"
+
+    @pytest.mark.parametrize("withheld", [("git",), ("nasm", "git")], ids=["git", "both"])
+    def test_a_git_that_the_script_installed_stays(self, tmp_path, withheld):
+        """As after the engine's script, which installs it the same way."""
+        run = run_script(tmp_path, withheld=withheld)
+        assert run.returncode == 0, run.stderr
+        assert (tmp_path / "stubbin" / "git").exists(), "git was removed"
+
+    @pytest.mark.parametrize("withheld", [("nasm",), ("git",), ("nasm", "git")],
+                             ids=["nasm", "git", "both"])
+    def test_the_package_lists_that_the_script_fetched_are_gone(self, tmp_path, withheld):
+        """The update wrote them into a directory of the script's own, under
+        ``TMPDIR``, and nothing of that directory is left."""
+        run = run_script(tmp_path, withheld=withheld)
+        assert run.returncode == 0, run.stderr
+        _, lists = apt_calls(run)
+        temporary = tmp_path / "tmp"
+        assert lists and os.path.dirname(lists) == str(temporary), (
+            f"the script's package lists belong in a directory of its own under TMPDIR: {lists}")
+        assert not os.path.exists(lists), "the script's directory of package lists is still there"
+        assert not list(temporary.iterdir()), list(temporary.iterdir())
+
+    def test_a_purge_that_fails_stops_the_run_before_the_gate(self, tmp_path):
+        run = run_script(tmp_path, withheld=("nasm",), STUB_APT_PURGE_EXIT="100")
+        assert run.returncode != 0, run
+        assert ("ERROR: could not remove nasm, which this script installed for the build "
+                "(apt-get purge failed)") in run.stderr, run.stderr
+        log = run.log.splitlines()
+        assert log[-1].endswith(" purge -y nasm"), f"programs ran after the failed removal:\n{run.log}"
+        assert f"llama.cpp gate {GATE} passed" not in run.stdout, run.stdout
 
 
 class TestCommitCheck:
@@ -699,7 +829,8 @@ class TestSuccess:
         # Everything that ran, in order: the fetch of the tag, the commit
         # check, configure with its four options, make, and the gate on the
         # installed programs, each one's release and then its protocols. No
-        # apt-get, because both prerequisites are there.
+        # apt-get, because both prerequisites are there: nothing is installed
+        # and nothing is removed.
         assert run.log.splitlines() == [
             "git init -q",
             f"git remote add origin {SOURCE_URL}",
