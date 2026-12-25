@@ -237,7 +237,7 @@ Feature floors are entered after the validation, in a separate change (task 17).
   - [x] 16.8 Complete `verification-notes.md` and the documentation of task 15
     - _Requirements: 12.6, 12.7_
 
-- [ ] 17. After the validation: feature floors
+- [ ] 17. After the validation: feature floors. Stream cameras and scene analytics: the floor was entered on 2026-12-24 (`b71f447e`), and the feature ran on the Reference_Device on 2026-12-24 and 2026-12-25 with a test portal deployed from that commit (`verification-notes.md`, "Task 17"; the workflow checks passed with the device's time service stopped, see "The limit" there). The feature was not among those of task 16: 16.7 had recorded RTSP and RTMP as not tried. RF-DETR-Seg and Layout Check: open
   - For each feature verified in task 16, enter its `arm64_nvidia` floor and remove it from that coverage test's unverified set; one change, naming the verification record
   - _Requirements: 9.5_
 

@@ -1,6 +1,6 @@
 # Verification Notes: ARM64 NVIDIA Support
 
-Results of the spike (task 1) and the device validation (task 16) on the Reference_Device.
+Results of the spike (task 1), the device validation (task 16) and the stream camera run (task 17) on the Reference_Device.
 
 ## Reference_Device
 
@@ -297,3 +297,151 @@ Not from this change, and not fixed in it:
 - A build that compiles ONNX Runtime and runs to the end on a new server, and an ephemeral build.
 - A multi-account setup, a plugin build for `arm64_nvidia`, a compiled ONNX export (`onnx-arm64-cuda`).
 - Raising `[wsl2] memory` for a larger `gpu_memory_utilization`.
+
+## Task 17: stream cameras and scene analytics on the Reference_Device (2026-12-24 and 2026-12-25)
+
+All times are UTC. The Portal was the test portal of task 16 in us-west-2, deployed from `b71f447e`, the commit of this change that enters the `arm64_nvidia` entry of the stream camera feature floor (`deploy-portal.sh single-account`, 2026-12-24 19:32 to 19:47, 879 s). Portal steps were the API calls of the Portal's pages, made as a PortalAdmin. Device steps ran as root through Systems Manager Run Command and called the LocalServer API on the device. The device run lasted from 2026-12-24 21:44 to 2026-12-25 01:59. Evidence: `.agents/tasks/spark-p14-builtin-camera/`, where `verification-log.md` is the running log and `logs/` holds the outputs it names. No camera frame was copied off the device or printed: the evidence is numbers and metadata.
+
+The floor turns on three node families for the architecture: RTSP sources, RTMP sources and the scene analytics nodes (detection counter, object association, event gate). The checks cover each. The row names below (C1, S1 to S6, W1 to W9, D1 to D6) are those of the run's plan (`plan.md` in the evidence folder, Appendix E).
+
+**The limit of this record.** The source checks ran with the device as it is. The continuous workflow did not: with the device as it is, the LocalServer backend crashed twice under it on 2026-12-24, each time at a step of the device's wall clock, and that check failed. The fault is in the model runtime and is not fixed. The checks of deployed workflows were then run on 2026-12-25 with the device's time service stopped, which removes the steps, and passed. See "The limit" below.
+
+### Outcome
+
+| Check | Requirements | Outcome |
+|---|---|---|
+| The Portal packages and deploys (W1, D1) | 9.5 | Passed: the package call that answered HTTP 409 `STREAM_CAMERAS_UNSUPPORTED_ARCH` before the deploy answers 201; both deployments `COMPLETED`; both workflows `registered` on the device with arch `arm64_nvidia` |
+| Stream capabilities (C1) | 9.5 | Passed: `rtsp` and `rtmp` true, a hardware and a software decoder for H.264 and for H.265, no `probeError` |
+| Sources and decoders (S1 to S6) | 9.5, 12.5 | Passed, device as it is: the connection test over RTSP and RTMP, with H.264 and H.265, from a synthetic stream and from the webcam. Decoders `nvh264dec` and `nvh265dec`, no fallback |
+| Continuous workflow over RTMP (W2) | 9.5 | **Failed with the device as it is** (2026-12-24): `failed` 0 to 15 in the 60 s window, and the backend crashed twice, after 210 and after 693 runs. Passed with the time service stopped (2026-12-25): `completed` +120, `failed` +0 |
+| Scene analytics (W3, W4, W5) | 9.5 | Passed, time service stopped: the device's counter and association metadata equal a recomputation in 6 sampled runs, and the event gate equals a replay over 18 consecutive runs, with `activated` and `cleared` transitions among the notable runs |
+| Pause and resume (W6) | 9.5 | Passed, time service stopped |
+| Outage and recovery of the RTMP stream (W7, W8) | 9.5 | Passed, time service stopped: `waiting_for_stream` 1 s after the bridge's stop, `running` 33 s after its start |
+| Twenty minutes and retention (W9) | 9.5 | Passed, time service stopped: 2,400 runs completed, none failed, no restart, run folders within their bounds |
+| Triggered workflow with the webcam over RTSP (D2, D3) | 9.5 | Passed, time service stopped: three runs completed on webcam frames, each with the model's result and an output image |
+| The webcam's bridge stopped and started (D4, D5) | 9.5 | D4 recorded: the stream reads `reconnecting` and a triggered run fails on the camera node. D5 passed: `streaming` 17 s after the bridge's start |
+| End state (D6) | 9.5 | Three of four parts: no bridge process, port 8554 closed, the model `READY` on the GPU. The backend container's `RestartCount` is 2, not 0: the two crashes of 2026-12-24 |
+
+Component version validated: `aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.0, the build of task 16, as installed on the device (image `sha256:af9e8c2a...`; in it Triton 2.63.0, GStreamer 1.24.2, FFmpeg 8.1.1, PyAV 17.1.0), with the model component `model-resnet18-cam-detector-arm64-cuda` 1.0.0 of 16.4. Nothing was built for this task.
+
+The floor entry `arm64_nvidia: 1.0.0` is kept with the limit recorded. That was the owner's choice at the pause after the failed check: repeat the checks with the time service stopped and, if they pass, keep the entry and record the failure and the clock finding.
+
+### The Portal
+
+- Before the deploy the test portal ran `bbb107ba` and the floor had four entries. On 2026-12-24 at 17:04 `POST /workflows/<id>/package` with `{"architectures": ["arm64_nvidia"]}` for a workflow with an RTSP source answered HTTP 409 `STREAM_CAMERAS_UNSUPPORTED_ARCH`.
+- After the deploy from `b71f447e` the packaging handler and the deployments handler both carry `WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS` with `"arm64_nvidia":"1.0.0"` beside the four older entries. The same package call answered **HTTP 201** at 19:48:22: component version 1.0.0, `architectures ["arm64_nvidia"]`.
+- The deploy updated the compute stack with its nested API stacks, the MCP stack and the assistant stack. All 20 stacks were in a COMPLETE state before and after.
+
+### The limit: a step of the wall clock during a model call restarts the backend
+
+- **What happened with the device as it is** (2026-12-24). The continuous workflow of "The deployed workflows" ran 2 runs a second.
+  - First time: 210 runs completed in 1 minute 58 seconds, none failed. At 21:57:10.03 the backend logged `Error in triton server: (TRITONSERVER_ERROR_NOT_FOUND) in ensemble 'model-resnet18-cam-detector-arm64-cuda', Stub process 'base_model-resnet18-cam-detector-arm64-cuda_0' is not healthy.` Every run from then on failed on node `source` (the pipeline's Triton element failed), 18 in all. At 21:57:18 two processes of the backend container crashed in the same second: the model's Triton Python backend stub with signal 6 (`terminate called after throwing an instance of 'std::length_error'`) and the backend's main process, which hosts Triton, with signal 11. The container exited with code 139, Docker started it again at 21:57:54, and it was `healthy` at 21:57:59. The workflow resumed by itself: `waiting_for_model` first, `running` at 22:00:06.
+  - Second time, with only reads in between: 693 more runs completed in 6 minutes, none failed. The same sequence began at 22:06:04: `is not healthy` at 22:06:05.89, six failed runs, both processes crashed at 22:06:08, the container started again at 22:06:27.
+  - `RestartCount` went from 0 to 2. The bridge was then stopped so that no further continuous run started.
+- **The stream was not the part that failed.** Both times the stream health read `streaming` with `reconnects 0` up to the crash, and the bridge's log has no warning and no error. The kernel log has no out-of-memory line; during the second failure the container used 2.037 GiB of 25.14 GiB.
+- **Where the processes died.** WSL wrote a crash dump of each process. They were read on the device with the `gdb` 15.1 of the backend image, call stacks only. Both crashes have the same two stacks. The stub: `std::length_error` in `triton::backend::python::CorrelationId::LoadFromSharedMemory`, under `InferRequest::LoadFromSharedMemory` and `Stub::ProcessRequests`. The backend process, in a Triton backend thread: `boost::interprocess::rbtree_best_fit` allocation under `triton::backend::python::PbTensor::SaveToSharedMemory` (`libtriton_python.so`). So the stub read a request out of the shared memory pool that held garbage, and the backend died allocating room for the next request in the same pool. This is the shared memory channel between Triton and a model's stub process, not the stream ingest and not the scene analytics.
+- **The device's wall clock is stepped forward about every 33 s.** A probe over 200 s, with a reading every 5 ms, saw six steps of 1261 to 1506 ms, 32.2 s apart; the wall clock gained 8.475 s on the monotonic clock, all of it in the steps. Two things set the clock. `systemd-timesyncd`, the distribution's only time service, steps it to NTP time at each poll (interval 32 s). Something else, which is not a process of the distribution and which changes the kernel's tick and frequency several times a minute, steers it to a time that is 0.76 s behind NTP time and equals the Windows clock within the measurement (the Windows time service is stopped). Between two steps the clock runs 3 to 6 % slow. The journal has a `systemd-resolved` line "Clock change detected" for each step: about 106 an hour in every hour the distribution ran, in all three boots since 2026-12-21. Docker was installed on 2026-12-22, so the steps do not come from DDA, and they were there during task 16.
+- **Both crashes began at a step.**
+
+  | Event | Its time (backend log) | The nearest step (journal) |
+  |---|---|---|
+  | First crash: `Stub process ... is not healthy` | 21:57:10.030 | 21:57:10.028 |
+  | Second crash: the same error | 22:06:05.893 | 22:06:05.893 |
+
+  In the two runs that were in flight, the log's time stamps (wall clock) put 1415 and 1232 ms between the request to Triton and the error. The node durations of the same runs (monotonic clock) are 181 and 37 ms. While the workflow ran, the clock was stepped 4 times before the first crash and 11 times before the second; the fourth and the eleventh step hit.
+- **Triggered runs without a stream.** 600 triggered runs of task 16's static image workflow, one every 0.5 s, with the bridge stopped: 600 completed, none failed, no restart. Ten steps fell into the test, two of them inside a run but outside the model call, eight between runs. So the test did not show the crash and could not rule it out. A triggered run makes the same model call. Its exposure is the time Triton waits for the stub, about 40 ms per run with the test picture, against one step every 32 s: roughly one run in 800. That figure is an estimate from these numbers, not a measurement.
+- **With the time service stopped the clock is steady and the workflow runs.** `systemctl stop systemd-timesyncd` at 2026-12-25 01:12:25, with the owner's permission; the unit stayed enabled, and it was started again at 01:48:40 (36 minutes 15 seconds). A monitor on the device recorded the clock throughout: no step while the service was stopped; the kernel's tick at 10000 from 01:13:14 on; the monotonic clock within 26 ppm of the raw clock from 01:13:24 on; the offset from NTP time +0.760 to +0.761 s in all 36 readings. In that time the same workflow completed 2,784 runs between 01:15:46 and 01:41:56, with the planned outage in between, with no failed run and no restart. After the service's start the steps came back within about two minutes: 780 to 984 ms, 33 s apart, in the six minutes recorded.
+- **What is interpretation.** That Triton's Python backend waits for a stub's answer against a wall clock deadline, and that the two sides then fall out of step in the shared memory pool, is the reading that fits the logs, the stacks and the timing. It was not read in Triton's source. `libtriton_python.so` holds the message `is not healthy` and no message about restarting an unhealthy stub. How large a step has to be was not measured; the two crashes happened with steps of about 1.4 s.
+- **Scope.** The fault is not specific to stream cameras or scene analytics: every workflow with a model makes the same call. A continuous workflow makes it most often. On a device whose clock is not stepped during a run the fault stays hidden.
+- **Not fixed.** A fix is a change of the LocalServer image (Triton's Python backend), which needs a build, or a lasting change of the device's time keeping, which is the owner's. Neither is in this change. The time service runs again on the device, and the steps are back.
+
+### The bridge and the synthetic source
+
+- **Why a bridge.** The device's cameras belong to Windows; the WSL distribution has no `/dev/video*`. A folder in the owner's Windows profile holds MediaMTX v1.23.0 (x64, runs emulated) and FFmpeg n9.1 (Windows arm64), with one configuration file and one start script. MediaMTX serves `rtsp://127.0.0.1:8554/webcam` and starts ffmpeg, and with it the webcam ("ASUS FHD webcam" through DirectShow, 1920x1080, 15 frames a second, H.264 with a key frame every second), only while a reader is connected. With `networkingMode=mirrored` the distribution reaches it at `127.0.0.1`. README 7.7 has the two files.
+- **For the checks** the same MediaMTX ran with a second, temporary configuration: the installed one plus an RTMP listener on `127.0.0.1:1935` and three more on-demand paths, `live/webcam` (the webcam, to read it over RTMP), `live/cat` and `live/cat265` (the synthetic stream in H.264 and H.265). Read at two of its starts, the process had the sockets `127.0.0.1:8554` and `127.0.0.1:1935`, TCP, and no other. The configuration and the clips were deleted after the checks; the folder holds its installed files again.
+- **The synthetic stream.** The device's only model is the test detector of 16.4, whose 16 classes are animals, so a room gives it nothing to count. The stream is a 60 s clip at 1280x720 and 15 frames a second, looped: the test image of 16.4 (`chelsea.png`) for 40 s, then gray for 20 s, a key frame every second, no B-frames. It was made in the bridge folder with its ffmpeg, once with `libx264` (H.264 High) and once with `libx265` (HEVC Main, tag `hvc1`).
+- Every bridge start had a time limit and was stopped when its step ended. The webcam was on for 149 s in all.
+
+### Sources and decoders
+
+Device as it is, 2026-12-24 21:52 to 21:53. `GET /streams/capabilities` (C1): `rtsp true`, `rtmp true`; H.264 hardware `nvh264dec`, software `avdec_h264`; H.265 hardware `nvh265dec`, software `avdec_h265`; no `probeError`.
+
+Each source was created through the LocalServer API with `streamSettings {"decoder": "auto"}`, tested with `POST /image-sources/<id>/test-connection`, and deleted. S5 is the exception: it is the existing source of the webcam, the registry camera that the demo workflow uses.
+
+| Row | Source | Connection test | Stream health |
+|---|---|---|---|
+| S1 | synthetic H.264, `rtsp://127.0.0.1:8554/live/cat` | `ok: true`, "Connected: the camera is streaming", 1.9 s | `streaming`, `h264`, 1280x720, `decoder hardware`, `nvh264dec`, `decoderFallback false`, `reconnects 0` |
+| S2 | synthetic H.264, `rtmp://127.0.0.1:1935/live/cat` | `ok: true`, 6.6 s | `streaming`, `h264`, 1280x720, `nvh264dec`, no fallback |
+| S3 | synthetic H.265, `rtsp://127.0.0.1:8554/live/cat265` | `ok: true`, 1.0 s | `streaming`, `h265`, 1280x720, `nvh265dec`, no fallback |
+| S4 | synthetic H.265, `rtmp://127.0.0.1:1935/live/cat265` (Enhanced RTMP) | `ok: true`, 6.2 s | `streaming`, `h265`, 1280x720, `nvh265dec`, no fallback |
+| S5 | the webcam, `rtsp://127.0.0.1:8554/webcam` | `ok: true`, 2.2 s | `streaming`, `h264`, 1920x1080, `nvh264dec`, no fallback |
+| S6 | the webcam, `rtmp://127.0.0.1:1935/live/webcam` | `ok: true`, 7.9 s | `streaming`, `h264`, 1920x1080, `nvh264dec`, no fallback |
+
+The previews of the four synthetic sources answered HTTP 200 with a 1280x720 image. The checks did not call the preview route on a webcam source. The preview frames the LocalServer cached for these sources, two of them webcam frames, were removed again through its API.
+
+### The deployed workflows
+
+- **Continuous, over RTMP.** `arm64nv-stream-verify`, version 1: `rtmp_stream_source` (`rtmp://127.0.0.1:1935/live/cat`, `processing_mode continuous`, `frames_per_second` 2.0, `max_frame_age_ms` 2000, `keep_recent_runs` 20, `keep_notable_runs` 200), `model_inference` (the detector of 16.4), `detection_counter`, `object_association`, `event_gate`, `capture`. Validated without a finding and packaged for `arm64_nvidia` (201). Deployed with a manual URL for the source node: `camera_bindings_delivered true`, requested at 21:54:36, `COMPLETED` at 21:55:37. On the device the registration is `registered` with arch `arm64_nvidia` (W1).
+  - **Device as it is (W2, failed).** 60 s window from 21:56:17: `running` at every sample, `effectiveFps` 1.88 to 2.0, `completed` 117 to 210, stream `streaming` with `nvh264dec` and `reconnects 0`; `failed` 0 until the last sample, where it is 15. The check's pause request was never answered: the backend had crashed. See "The limit".
+  - **Time service stopped (W2, passed).** 60 s window from 2026-12-25 01:15:46, right after the workflow had started again: `running` at all seven samples, `effectiveFps` 0.3 rising to 2.0, `completed` 824 to 944 (+120), `failed` unchanged; stream `streaming`, `h264`, 1280x720, `decoder hardware`, `nvh264dec`, no fallback, `leases 1`.
+  - **Pause and resume (W6).** Paused: state `paused`, `started` 1017 and `completed` 1004 unchanged over 10 s. A manual trigger while paused completed in 1.1 s. Resumed: `running` at once, `completed` 1024 ten seconds later.
+- **Triggered, with the webcam over RTSP.** `builtin-webcam-detect`, version 1, the workflow the Portal refused before the deploy: `rtsp_camera_source` (`processing_mode on_trigger`), `model_inference` (the same detector), `capture`. Deployed with the source node bound to the device's registry camera for `rtsp://127.0.0.1:8554/webcam` (type RTSP, transport `tcp`, `synced`): `camera_bindings_delivered true`, requested at 01:45:13, `COMPLETED` at 01:46:06; registration `registered`, arch `arm64_nvidia` (D1). Time service stopped.
+  - **The stream under the workflow (D2).** `streaming`, `h264`, 1920x1080, `decoder hardware`, `nvh264dec`, no fallback, `leases 1`, `reconnects 0`, `sourceFps 15.0`. The bridge started the webcam's ffmpeg in the second the workflow was registered (01:45:40).
+  - **Three triggered runs (D3).** All `completed`, in 0.6, 0.6 and 0.5 s. Each run's metadata has `stream.source` with `seq` (355, 371, 386), `acquiredAtMs` and the camera's id at 1920x1080, and the model's result: an empty detection list, `is_anomalous 0`, `confidence 0`. The detector's classes are animals and it found none in the room. Run log: `Stream frame 355 from cfg-fy5mgsar fed to node source (1920x1080, selected by binding)`, `Resolved workflow model 'resnet18-cam-detector' to deployed Triton model 'model-resnet18-cam-detector-arm64-cuda'`, `Triton inference result received: is_anomalous=0`. Nodes `source`, `model` and `capture`: `success`. `hasImageResults true`, one output image with an overlay.
+- **Retiring the continuous workflow.** Removing a workflow component does not unregister the workflow (finding 3), so the verification workflow got a version 2 without a stream (`folder_source`, the detector, `capture`), packaged (201) and deployed (`COMPLETED` at 01:43:32). On the device version 2 is `registered` and version 1 `removed`; the device's RTMP connection closed at 01:43:55 and the bridge stopped the clip's ffmpeg at 01:44:05.
+
+### Scene analytics
+
+Time service stopped; the continuous workflow above, on the synthetic stream. Node parameters: `detection_counter` with `classes` `Egyptian cat, tabby, zebra`, `min_confidence` 0.25, a zone that is the upper half of the frame, `zone_rule` `center`; `object_association` with `subject_class` `Egyptian cat`, `required_classes` `tabby`, `min_overlap` 0.5; `event_gate` with `condition` `counter.count.counts.egyptian_cat > 0`, `activate_after` 3, `clear_after` 3, `emit` `on_change`.
+
+The workflow was paused 3 s after a gate transition and the metadata of its newest runs was read from the device. On the build box, `verify_analytics.py` ran the shared implementation (`workflow_core/analytics/scene.py` at `b71f447e`) over each run's own detection list and frame size and compared: exit 0.
+
+- **Detection counter (W3).** Six sampled runs; the device's `counter.count` equals the recomputed value in each. Three runs count inside the zone: totals 20, 20 and 21 (Egyptian cat 13 or 14, tabby 4 or 5, zebra 0) out of 36 to 39 detections in the frame. Three runs, in the gray phase, have no detection and count none.
+- **Object association (W4).** The device's `association.assoc` equals the recomputed value in each of the six runs. The three runs with the test picture have 23 or 24 subjects, 4 or 5 compliant, 18 or 19 violations.
+- **Event gate (W5).** A replay of 18 consecutive runs (frames 903 to 989, 17 steps from the oldest run's state) equals the device's `event.gate` in every step: `active` with `consecutive_true` 73 to 80, then three runs without an Egyptian cat, `cleared` on the third (frame 953), then `inactive` with `consecutive_false` up to 10. The four newest notable runs are `cleared` (frame 953), `activated` (553), `cleared` (353), `activated` (13).
+- The event gate was verified through its metadata and the notable runs. `capture` is an element of the pipeline and is not gated by it, and the workflow has no MQTT, S3 or digital output node.
+
+### Outage, recovery and twenty minutes
+
+Time service stopped.
+
+- **RTMP stream, bridge stopped (W7).** One second after the stop: state `waiting_for_stream`, stream `reconnecting`, error category `network_error`; from 11 s on the category is `timeout`. Over 95 s `started`, `completed` and `failed` did not move.
+- **RTMP stream, bridge started (W8).** `running` with the stream `streaming` 33 s after the start; `completed` +53 in the next 26 s; `failed` unchanged. At the bridge start of 01:15:05 the device's RTMP connection read the stream 26 s after the start.
+- **Twenty minutes (W9).** 21 samples from 01:21:56 to 01:41:56, one a minute. `running` at every sample, `effectiveFps` 2.0 (1.75 at the first). `completed` 1208 to 3608: 2,400 runs, 119 to 121 in every minute. `failed` unchanged. `notable` 34 to 74, two gate transitions a minute. Stream `streaming` throughout, `reconnects` unchanged. Backend container: `RestartCount` unchanged, `healthy` at every sample, memory 2.03 GiB at the first sample and 2.064 GiB at the last, of 25.14 GiB; the stream worker's resident memory 220104 to 220180 KiB; the model's Triton stub 1818040 KiB at every sample.
+- **Retention.** After the run the folder of the recent runs holds 20 entries (`keep_recent_runs` 20) and the folder of the notable runs 89 (`keep_notable_runs` 200).
+- **The webcam, bridge stopped (D4, recorded).** One second after the stop the stream is `reconnecting` with category `network_error`; `leases 1` stays. A run triggered 25 s after the stop `failed` after 2.1 s on node `source`: "stream camera cfg-fy5mgsar delivered no frame newer than 2000 ms (state reconnecting: no frame within 20 s of connecting)", no image results. After it the category is `timeout`.
+- **The webcam, bridge started (D5).** `streaming` with `nvh264dec` 17 s after the start. One triggered run `completed` in 0.6 s with an output image.
+
+### State at the end
+
+- No bridge process, ports 8554 and 1935 closed, the webcam off. `aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.0 RUNNING, the backend container `healthy` with `RestartCount 2`, the model `READY` with `gpuActive True`. `systemd-timesyncd` active and enabled, as before the run.
+- Registered on the device: the two workflows of task 16, the retired verification workflow (version 2) and `builtin-webcam-detect`, which stays deployed as the demo workflow. Its camera's stream health reads `reconnecting` with `leases 1` while the bridge is stopped.
+- The demo workflow's four completed runs keep their frame and its overlay in their run folders on the device, as every run's results are kept: eight images of the webcam. The verification workflow left 101 run folders of the synthetic stream and the narrowing test 601 of the test picture.
+- On Windows: the four crash dumps of the two crashes, 9.3 GB, in the Windows user's `AppData\Local\Temp\wsl-crashes`. They are copies of process memory. One is of the backend process that had handled the two webcam connection tests, so it may hold remnants of those frames.
+- In the test portal: the two workflows, their component versions, and three deployments to the device, the last of which is the demo workflow's.
+
+### Findings
+
+Not from this change, and not fixed in it:
+
+1. **A step of the wall clock during a model call restarts the backend**, see "The limit". It concerns any workflow with a model on LocalServer 1.0.0. It was found here because the Reference_Device's clock is stepped about 106 times an hour.
+2. **A registered stream workflow holds its camera open**, triggered or continuous: the stream health shows `leases 1` from the registration on. With a source that publishes on demand, as the bridge does, the camera is on for as long as the source runs while such a workflow is deployed. While the source is down the session keeps trying to connect, the stream reads `reconnecting`, a continuous workflow waits in `waiting_for_stream`, and a triggered run fails on the camera node after about 2 s. README 7.7 and the bridge's own notes say so.
+3. **Removing a workflow component does not unregister the workflow.** At the start of the run the two workflows of task 16 were still `registered` on the device. Only a newer version of the same workflow replaced a registration here (version 1 of the verification workflow became `removed` when version 2 arrived). A workflow with a stream source is therefore retired with a version that has none.
+4. **Each backend crash under WSL writes two crash dumps** into the Windows user's `AppData\Local\Temp\wsl-crashes`: 9.3 GB for the two crashes. Writing them took 32 s the first time and 18 s the second, and the API did not answer during it.
+5. **A device-local workflow cannot take a stream camera.** The LocalServer answers HTTP 400: "Stream cameras (RTSP and RTMP) are supported in deployed workflows, live preview, and image capture. They cannot be used by a classic workflow or a digital-input capture." (2026-12-24, before this run's deploy.)
+6. **The device was offline for 3 hours 46 minutes before the run** (last ping 17:57:59, back at 21:44). The organization's patch association (`AWS-RunPatchBaseline`, Install) started on it at 17:58:59; its apt run at 18:01:17 upgraded `libexpat1` and `libexpat1-dev` and nothing of Docker, containerd or the NVIDIA Container Toolkit. The distribution's journal ends at 18:05:01 and the next boot begins at 21:44:24, when the owner woke the laptop. The cause of the stop is not shown by the evidence.
+7. **The backend container was the installed image.** Another run had copied a changed `triton_edge_client.py` into the running container earlier on 2026-12-24. The distribution's restart recreated the container: created 21:44:32, `RestartCount 0`, the file with the image's checksum, no changed `.py` file in `docker diff`. So the checks ran on 1.0.0 as built, and no restart by this run was needed.
+8. **The Windows Firewall rules for `mediamtx.exe` are Allow rules.** Windows added two inbound rules (TCP and UDP, Public profile) as Block rules on 2026-12-24, when a first test ran MediaMTX with its MoQ server still on. The firewall's event log shows them changed to Allow at 21:44:13 from the Windows desktop, when the owner woke the laptop; this run has no elevation and did not change them. They have no effect while MediaMTX listens on `127.0.0.1` only, which is what the listener reads and the bridge's logs of this run show.
+
+### Not tested
+
+- A continuous workflow, the scene analytics nodes, an outage and a 20-minute run with the device as it normally runs, that is, with its time service active: the one attempt failed (W2), and the rows W2 to W9 and D2 to D5 passed with the service stopped. Stopping the service as a lasting setting, and any other change of the device's time keeping.
+- A fix of the model runtime, and how large a clock step has to be to cause the crash.
+- Sources with credentials through the Portal, TLS (`rtsps`, `rtmps`), the error categories for a wrong path or an unsupported codec, a run of hours, and OBS or a network camera as the source. Every source was on the device's loopback address and came from MediaMTX.
+- The software decoders and the fallback to them: every source ran with `decoder auto`, which chose the hardware decoder.
+- H.265 and RTMP from the webcam in a deployed workflow, continuous processing of the webcam, and the scene analytics nodes on the webcam: the webcam ran in connection tests and in triggered runs over RTSP; the continuous workflow and the analytics ran on the synthetic H.264 stream over RTMP.
+- More than one stream session at a time. Image capture from a stream source.
+- Outputs behind the event gate (MQTT, S3, digital output).
+- The repository's on-hardware harness (`test/on-hardware/harness`, stage `test_35_stream_cameras.py`): it does not accept `arm64_nvidia` and needs pytest, which the device does not have. Its checks were made with scripts over Run Command.
+- USB passthrough of the webcam into WSL (usbipd-win), WSL's default NAT networking, another camera, a bare-metal host.
+- RF-DETR-Seg and Layout Check on this device. Their floors have no `arm64_nvidia` entry.

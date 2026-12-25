@@ -993,7 +993,7 @@ For details of the setup flow, see [station_install/quick_setup/README.md](stati
 
 An arm64 machine with a supported NVIDIA GPU that runs Ubuntu 24.04 without Jetson Linux (L4T) is recorded as `arm64_nvidia` and needs `aws.edgeml.dda.LocalServer.arm64Nvidia`, the ARM64_NVIDIA build target ([4.2](#42-start-a-build)). The reference device is an NVIDIA Spark-class Windows on Arm machine that runs Ubuntu 24.04 under WSL2. This section describes WSL2 as the setup that was tried, not as general support. A bare-metal machine with the same GPU is the same target and has not been tried.
 
-> **Validated on the reference device.** Version 1.0.0 of this LocalServer was built from a test portal and run on the reference device on 2026-12-24: the setup command, the component, an ONNX object detector on the GPU, two workflows and a vLLM model. The detector's and the LLM's results equal those of CPU references ([verification notes](.kiro/specs/arm64-nvidia-support/verification-notes.md), "Task 16"). Below, **not tested** marks what is still open.
+> **Validated on the reference device.** Version 1.0.0 of this LocalServer was built from a test portal and run on the reference device on 2026-12-24: the setup command, the component, an ONNX object detector on the GPU, two workflows and a vLLM model. The detector's and the LLM's results equal those of CPU references ([verification notes](.kiro/specs/arm64-nvidia-support/verification-notes.md), "Task 16"). Stream cameras (RTSP and RTMP) and the scene analytics nodes ran on it on 2026-12-24 and 2026-12-25 ("Task 17" there): RTSP and RTMP sources with H.264 and H.265 on the GPU's decoders, a triggered workflow on the laptop's webcam, and a continuous workflow with the three analytics nodes. The workflow checks passed with the device's time service stopped. With it running, the backend restarted twice under the continuous workflow ("A step of the wall clock" below). Below, **not tested** marks what is still open.
 
 Which hosts are recorded as `arm64_nvidia`:
 
@@ -1015,7 +1015,8 @@ Models, workflows, and LLMs:
 - A model's components for this target are named `model-<name>-arm64-cuda` and, for a compiled ONNX export, `model-<name>-onnx-arm64-cuda`. They depend on `aws.edgeml.dda.LocalServer.arm64Nvidia`. A model published before the portal knew this target has no such component: package and publish it again, then package the workflows that use it for `arm64_nvidia`.
 - DLR-only (Neo-compiled) models are not supported, as on JP7. Use ONNX models instead ([Using ONNX Models](#using-onnx-models)).
 - **The first model on a new device needs one restart.** On a device that has never had a model, the first model does not load: the model component's log ends with `the load request was not accepted (last state unknown, last start answer HTTP 500)`. Restart the application once, with **Restart application** in the device web UI or with `curl -X POST http://localhost:5000/restart-dda` on the device. The model then loads, and later models need no restart. This holds for every LocalServer variant, not only this one, and a fix is in a separate change.
-- A workflow with a stream camera (RTSP or RTMP) or scene analytics node, or with an RF-DETR-Seg model, cannot be packaged for `arm64_nvidia` yet (`STREAM_CAMERAS_UNSUPPORTED_ARCH`, `RFDETR_SEG_UNSUPPORTED_ARCH`). Each feature is turned on for this target once a build has run it on a device.
+- A workflow with a stream camera (RTSP or RTMP) or scene analytics node can be packaged for `arm64_nvidia`. The device needs LocalServer 1.0.0 or later. A workflow with an RF-DETR-Seg model cannot be packaged for it yet (`RFDETR_SEG_UNSUPPORTED_ARCH`): that feature is turned on for this target once a build has run it on a device.
+- **A step of the wall clock during a model call restarts the backend.** This is a fault of LocalServer 1.0.0 that is not fixed. When the device's wall clock is set forward by about a second while a model call is in flight, Triton reports `Stub process ... is not healthy`, the runs that follow fail, and seconds later the backend container crashes. Docker starts it again; on the reference device a continuous workflow was running again by itself within 3 minutes of the crash. This holds for every workflow with a model, not only for stream cameras. On the reference device the clock is stepped forward about every 33 seconds: `systemd-timesyncd` sets it to NTP time, while something outside the distribution steers it to the Windows clock, which was 0.76 seconds behind. The distribution's journal has a `systemd-resolved` line `Clock change detected` for each step. There, a continuous workflow at 2 runs a second crashed the backend after 2 minutes and again after 6 more, and 600 triggered runs in a row did not. With `systemctl stop systemd-timesyncd` the steps stopped, and the same workflow completed 2,784 runs in 26 minutes without a failed run. Stopping the service for good is **not tested**. Under WSL2 each crash also writes two crash dumps, about 4.6 GB together, into `AppData\Local\Temp\wsl-crashes` of the Windows user.
 - The LocalServer includes vLLM, built for compute capability 12.1 ([Using LLMs (vLLM)](#using-llms-vllm)). Its model components are named `model-vllm-<name>-arm64-cuda`. The portal's memory fit check has no profile for this target, so it neither warns about nor blocks a model for it.
 - **vLLM's memory check under WSL2.** At start, vLLM treats a 12.1 GPU as one that shares the system's memory, and compares `gpu_memory_utilization` times the GPU's memory with the free memory of the WSL distribution. With WSL's default memory (50% of the Windows memory, about 25 GiB on the reference device against 110 GiB that CUDA reports), `gpu_memory_utilization` has to stay below about 0.2 there. The value 0.3 of the smoke test in [Using LLMs (vLLM)](#using-llms-vllm) stops with `Free memory on device ... is less than desired GPU memory utilization`, and 0.15 starts. Raising `[wsl2] memory` in `.wslconfig` should raise that bound: **not tested**. The two values were measured with a vLLM installed by hand into the JetPack 7 image. A deployed vLLM model component with 0.15 loaded on the reference device, beside a loaded ONNX model.
 
@@ -1065,8 +1066,113 @@ wsl -l -v
 Cameras and the device web UI on the reference device:
 
 - **Verified:** the static image camera and the folder source. A workflow with each ran to a result. The static image was pinned from the device's page in the portal, and the workflow's camera node was bound to it at deployment; the portal refuses the deployment without that binding.
-- **Not tried:** USB (V4L2), GigE Vision, RTSP, RTMP, and the static video camera. Camera discovery lists Aravis' fake camera.
+- **Verified: RTSP and RTMP stream cameras.** The connection test passed over RTSP and over RTMP, with H.264 and with H.265, from a synthetic stream and from the laptop's webcam; the device decoded on the GPU (`nvh264dec`, `nvh265dec`). A deployed workflow ran triggered runs on webcam frames over RTSP. A deployed continuous workflow processed a synthetic RTMP stream at 2 frames a second for 20 minutes, 2,400 runs, with a detection counter, an object association and an event gate node whose results equal a recomputation. The workflow runs were made with the device's time service stopped ("A step of the wall clock" above). Every source was on the device's loopback address.
+- **Not tried:** USB (V4L2), GigE Vision, and the static video camera. Camera discovery lists Aravis' fake camera.
 - **The device web UI from Windows.** The reference device's `.wslconfig` has `networkingMode=mirrored`. With it, Windows reaches the web UI at `http://localhost:3000` (and at `https://localhost:3443`, with a self-signed certificate) and the API at `http://localhost:5000`. This was checked with Windows' `curl.exe`, not in a browser. The machine's own network address does not answer from Windows itself. Access from another machine on the network, and WSL's default NAT networking, are **not tested**.
+
+A Windows camera through an RTSP bridge. Under WSL2 a camera of the Windows machine, such as a laptop's built-in webcam, belongs to Windows, and the distribution has no `/dev/video*`. On the reference device an RTSP server on the Windows side publishes the webcam, and DDA reads it as an RTSP camera. This is the setup that ran there ("Task 17" of the verification notes). It is not a part of DDA, and DDA installs nothing on Windows.
+
+- **What runs on Windows.** One folder with two programs and two text files. There is no installer, no service, no startup entry and no `PATH` change; deleting the folder removes the bridge.
+  - `mediamtx.exe`: [MediaMTX v1.23.0](https://github.com/bluenviron/mediamtx/releases/tag/v1.23.0), the RTSP server, from `mediamtx_v1.23.0_windows_amd64.zip`. The x64 program runs emulated on Windows on Arm.
+  - `ffmpeg.exe`: FFmpeg n9.1 for Windows arm64, which captures and encodes, from `ffmpeg-n9.1-58-gdc3fa0e87b-winarm64-gpl-9.1.zip` of [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-24-14-01).
+  - `mediamtx.yml` and `start-webcam-bridge.cmd`, below.
+- **`mediamtx.yml`.** The camera name in `-i "video=ASUS FHD webcam"` is the one value to change for another machine. In a terminal in the folder, `ffmpeg.exe -f dshow -list_devices true -i dummy` lists the camera names, and `ffmpeg.exe -f dshow -list_options true -i "video=ASUS FHD webcam"` lists a camera's sizes and frame rates.
+
+```yaml
+# MediaMTX configuration of the DDA webcam RTSP bridge (MediaMTX v1.23.0).
+#
+# Publishes this laptop's built-in webcam as  rtsp://127.0.0.1:8554/webcam
+# so that DDA, which runs in WSL2 and cannot open a Windows camera, can read
+# it as an RTSP camera.
+#
+# - Loopback only: the server listens on 127.0.0.1 and accepts 127.0.0.1 and
+#   ::1 as clients. Nothing is reachable from the network.
+# - On demand: ffmpeg opens the camera when the first reader connects and
+#   releases it 10 s after the last reader leaves.
+# - RTSP over TCP only. Every other server MediaMTX has is off: RTMP, HLS,
+#   WebRTC, SRT, MoQ (on by default in v1.23.0, on all interfaces), and
+#   the UI, API, metrics, pprof and playback servers.
+
+logLevel: info
+logDestinations: [stdout]
+# Packets queued per reader before MediaMTX drops them (default 512).
+writeQueueSize: 2048
+
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: publish
+        path: webcam
+      - action: read
+        path: webcam
+
+rtsp: true
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: 127.0.0.1:8554
+
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+ui: false
+api: false
+metrics: false
+pprof: false
+playback: false
+
+paths:
+  webcam:
+    # MediaMTX starts this command without a shell. "./ffmpeg.exe" is the
+    # ffmpeg.exe beside mediamtx.exe; start MediaMTX from this folder.
+    # 15 frames a second with a key frame every second: DDA analyzes at most
+    # 10 frames a second, and a higher capture rate only costs CPU.
+    runOnDemand: >-
+      ./ffmpeg.exe -hide_banner -loglevel warning
+      -f dshow -rtbufsize 256M -video_size 1920x1080 -framerate 15 -pixel_format nv12
+      -i "video=ASUS FHD webcam"
+      -an -c:v libx264 -preset veryfast -tune zerolatency -crf 23 -maxrate 8M -bufsize 8M -g 15 -pix_fmt yuv420p
+      -f rtsp -rtsp_transport tcp -pkt_size 1400 rtsp://127.0.0.1:8554/webcam
+    runOnDemandRestart: true
+    runOnDemandStartTimeout: 20s
+    runOnDemandCloseAfter: 10s
+```
+
+- **`start-webcam-bridge.cmd`** starts the bridge. Closing its window, or Ctrl+C in it, stops the bridge and releases the camera.
+
+```bat
+@echo off
+rem Starts the DDA webcam RTSP bridge (MediaMTX, which starts ffmpeg on demand).
+rem The stream is served on this machine only: rtsp://127.0.0.1:8554/webcam
+rem The camera is opened only while a reader such as DDA is connected.
+rem To stop the bridge and release the camera: close this window or press Ctrl+C.
+title DDA webcam RTSP bridge
+cd /d "%~dp0"
+echo DDA webcam RTSP bridge: rtsp://127.0.0.1:8554/webcam
+echo Close this window or press Ctrl+C to stop it and release the camera.
+echo.
+mediamtx.exe mediamtx.yml
+echo.
+echo The bridge has stopped.
+pause
+```
+
+- **Networking.** The distribution needs `networkingMode=mirrored` in `.wslconfig`, as for the device web UI above. With it, Windows' `127.0.0.1` is the distribution's, so DDA reads `rtsp://127.0.0.1:8554/webcam` and the stream does not leave the machine.
+- **Loopback only.** MediaMTX listens on `127.0.0.1:8554` and accepts `127.0.0.1` and `::1` as clients. MediaMTX 1.23.0 turns its MoQ server on by default, on all interfaces; the configuration switches it off, with every other server MediaMTX has. With this configuration the process's only socket on the reference device was `127.0.0.1:8554`. Windows Firewall there holds two inbound Allow rules for `mediamtx.exe`, left from a first test that ran with MoQ still on. They have no effect while MediaMTX listens on `127.0.0.1` only. If `rtspAddress` is changed to another address, the network can reach the stream.
+- **The camera in the portal.** On the device's page, **Cameras** → **Create camera source** ([user guide 15.6](docs/user-guide/15-devices.md#156-cameras-tab)): type **RTSP**, stream URL `rtsp://127.0.0.1:8554/webcam`, transport `tcp`. The reference device's camera kept the other defaults (latency 200 ms, decoder `auto`, maximum frame dimension 1920, stall timeout 10 s). In the workflow, use an **RTSP Camera** node, package the workflow for `arm64_nvidia`, and bind the node to that camera when you create the deployment. A workflow created on the device itself (a classic workflow) cannot use a stream camera: the device refuses it and answers that stream cameras are supported in deployed workflows, live preview and image capture.
+- **How it behaves**, as measured on the reference device:
+  - The camera opens when the first reader connects, with a first frame after about 2 seconds, and is released 10 seconds after the last reader has left. DDA connects for a connection test, a live preview, or a deployed workflow that uses the camera.
+  - A deployed workflow that uses the camera stays connected all the time, not only during a run, whether its runs are triggered or continuous. So while such a workflow is deployed, the webcam is on for as long as the bridge runs. To switch the webcam off, stop the bridge.
+  - While the bridge is stopped, DDA keeps trying to connect: the camera's stream reads `reconnecting`, and a triggered run fails on the camera node after about 2 seconds (`stream camera ... delivered no frame newer than 2000 ms`). A continuous workflow waits (`waiting_for_stream`) and starts no run.
+  - After a start of the bridge the webcam's stream was `streaming` again after 17 seconds. A continuous workflow on an RTMP stream of the same MediaMTX was `running` again after 33 seconds.
+  - A triggered run on a 1920x1080 webcam frame, with the test detector, completed in 0.5 to 0.6 seconds.
+- **Cost.** At 1920x1080 and 15 frames a second, `ffmpeg.exe` used 1.1 of the laptop's 20 logical processors while a reader was connected, and MediaMTX 5 % of one. At 30 frames a second ffmpeg used 2. ffmpeg does not run while no reader is connected. DDA decoded the stream on the GPU (`nvh264dec`).
+- **The clock.** The reference device's workflow runs with this camera were made with the distribution's time service stopped. See "A step of the wall clock during a model call restarts the backend" above.
+- **Not tested:** USB passthrough of the camera into WSL (usbipd-win), WSL's default NAT networking, another camera or machine, and starting the bridge with Windows.
 
 ## Deploy DDA Application to Edge Device
 
