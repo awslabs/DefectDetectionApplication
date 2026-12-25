@@ -27,6 +27,12 @@ The bridge is two programs that are not part of DDA and not in this repository. 
 - Each program comes under its own license, which is in its archive (`LICENSE`, `LICENSE.txt`).
 - Other versions of the two programs have not been tried. `mediamtx.yml` is written for MediaMTX v1.23.0.
 
+**The FFmpeg archive in the table is a daily build.** FFmpeg-Builds keeps a daily build only until 14 newer ones exist, so the release the table links to, and with it the archive with that checksum, is removed about two weeks after 2026-12-24. From then on:
+
+- Take the archive whose name ends in `winarm64-gpl-9.1.zip` from the project's [`latest` release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest), where it is `ffmpeg-n9.1-latest-winarm64-gpl-9.1.zip` and is replaced with every build, or from the last release of a month, November 2026 or later, which the project keeps for two years ([all releases](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases)).
+- That archive is another build of the same FFmpeg release line, 9.1. It is not the tested build and has not been tried with the bridge, and its checksum is not the one in the table: each release lists the checksums of its archives in its `checksums.sha256` file.
+- The bridge needs two things from an FFmpeg build: the DirectShow input (`dshow`), which reads the webcam, and the `libx264` encoder. The `gpl` builds have both.
+
 ## Set up
 
 1. Create a folder in your Windows profile, for example `C:\Users\<you>\dda-webcam-bridge`, and copy `start-webcam-bridge.cmd` and `mediamtx.yml` into it.
@@ -50,6 +56,8 @@ Nothing is installed. There is no service, no startup entry and no `PATH` change
 
 - **Start:** run `start-webcam-bridge.cmd`, for example with a double-click, and leave its window open.
 - **Stop:** close that window, or press Ctrl+C in it. The webcam is released.
+
+On the test laptop the bridge was started with `cmd.exe` from the WSL distribution and stopped by ending its programs from there. A double-click, closing the window and Ctrl+C were not tried.
 
 The bridge switches the webcam on only while a reader is connected. MediaMTX starts `ffmpeg.exe` when the first reader connects and stops it 10 seconds after the last reader has left. DDA connects for a connection test or a live preview and stays connected for about 30 seconds afterwards, so the webcam is then on for about 45 seconds. A deployed workflow that uses the camera stays connected all the time, so while such a workflow is deployed the webcam is on for as long as the bridge runs. To switch the webcam off, stop the bridge.
 

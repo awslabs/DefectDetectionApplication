@@ -489,5 +489,5 @@ Not from this change, and not fixed in it:
 - More than one stream session at a time. Image capture from a stream source.
 - Outputs behind the event gate (MQTT, S3, digital output).
 - The repository's on-hardware harness (`test/on-hardware/harness`, stage `test_35_stream_cameras.py`): it does not accept `arm64_nvidia` and needs pytest, which the device does not have. Its checks were made with scripts over Run Command.
-- USB passthrough of the webcam into WSL (usbipd-win), WSL's default NAT networking, another camera, a bare-metal host. The start script by a double-click on the Windows desktop: it was run with `cmd.exe` through WSL interop.
+- USB passthrough of the webcam into WSL (usbipd-win), WSL's default NAT networking, another camera, a bare-metal host. The start script by a double-click on the Windows desktop: it was run with `cmd.exe` through WSL interop. A stop of the bridge by closing its window or with Ctrl+C: every stop ended the bridge's processes with a script.
 - RF-DETR-Seg and Layout Check on this device. Their floors have no `arm64_nvidia` entry.
