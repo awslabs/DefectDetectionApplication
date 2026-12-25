@@ -31,7 +31,9 @@
       "Resource": [
         "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/cdk-bootstrap/hnb659fds/version",
         "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/dda-portal/trusted-usecase-account-ids",
-        "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/dda-portal/detector-export-image"
+        "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/dda-portal/detector-export-image",
+        "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/dda-portal/layout-check-min-local-server-versions",
+        "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/dda-portal/rfdetr-seg-min-local-server-versions"
       ]
     },
     {

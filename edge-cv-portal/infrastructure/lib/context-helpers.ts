@@ -383,6 +383,25 @@ export const RFDETR_SEG_FLOOR_SSM_PARAMETER = '/dda-portal/rfdetr-seg-min-local-
 export const NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER = '/dda-portal/nibbler-inference-min-local-server-versions';
 
 /**
+ * Why a read of an SSM parameter through the AWS CLI failed, on one line, or
+ * undefined when the parameter does not exist (the CLI's `ParameterNotFound`):
+ * that is the state of every deployment that stores no value there, and
+ * nothing to report. `error` is what bin/app.ts's `readSsmParameter` throws,
+ * the `execFileSync` error whose `stderr` holds what the CLI printed. A denied
+ * read (`AccessDeniedException`), missing credentials and a missing CLI all
+ * give a reason.
+ */
+export function ssmReadFailure(error: unknown): string | undefined {
+  const stderr = (error as { stderr?: unknown } | null | undefined)?.stderr;
+  const printed = typeof stderr === 'string' ? stderr : '';
+  const message = error instanceof Error ? error.message : String(error);
+  if (printed.includes('ParameterNotFound') || message.includes('ParameterNotFound')) return undefined;
+  let reason = (printed.trim() || message).split(/\s+/).join(' ').trim();
+  while (reason.endsWith('.')) reason = reason.slice(0, -1);
+  return reason.length > 600 ? `${reason.slice(0, 600)}...` : reason;
+}
+
+/**
  * The default context value of a per-deployment floor key: the shell variable
  * `envVar` first, else the SSM parameter `ssmParameter`, else undefined (the
  * {@link detectorExportImageDefault} shape: trimmed; a blank value, a failed
@@ -392,22 +411,53 @@ export const NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER = '/dda-portal/nibbler-infere
  * the fallback is the deploying account's parameter in the region the deploy
  * resolves. The value is not validated here: {@link parseMinVersionsFloor}
  * validates whichever source wins.
+ *
+ * A read that fails for another reason than the parameter not existing
+ * ({@link ssmReadFailure}) still counts as no value, and `reportFailedRead`
+ * gets the reason: the floor then differs from the stored one, and nothing
+ * else would say so.
  */
 export function minVersionsFloorDefault(
   envVar: string,
   ssmParameter: string,
   env: Record<string, string | undefined>,
   readSsmParameter: (name: string) => string | undefined,
+  reportFailedRead?: (reason: string) => void,
 ): string | undefined {
   const fromEnv = (env[envVar] ?? '').trim();
   if (fromEnv) return fromEnv;
   let fromSsm = '';
   try {
     fromSsm = (readSsmParameter(ssmParameter) ?? '').trim();
-  } catch {
+  } catch (error) {
+    const reason = ssmReadFailure(error);
+    if (reason !== undefined && reportFailedRead) reportFailedRead(reason);
     return undefined;
   }
   return fromSsm && fromSsm !== 'None' ? fromSsm : undefined;
+}
+
+/**
+ * The warning of a deploy that could not read a floor's SSM parameter. The
+ * deploy goes on, because an installer policy created before the parameter
+ * joined iam/portal-installer-policy.json denies the read until an
+ * administrator runs iam/setup-account.sh again. `withoutIt` says what the
+ * Portal gets instead of the stored floor.
+ */
+export function floorReadWarning(
+  contextKey: string,
+  envVar: string,
+  ssmParameter: string,
+  withoutIt: string,
+  reason: string,
+): string {
+  return (
+    `⚠  Could not read the SSM parameter ${ssmParameter}: ${reason}. The deploy goes on without the ` +
+    `value stored there: unless the CDK context sets ${contextKey} (-c or cdk.json), ${withoutIt}. ` +
+    `The shell variable ${envVar} sets the floor without the parameter. If the read was denied, the ` +
+    'deploying role needs ssm:GetParameter on the parameter: iam/portal-installer-policy.json grants it, ' +
+    'and iam/setup-account.sh portal updates an installer policy created from an earlier version of that file.'
+  );
 }
 
 /**
@@ -458,12 +508,30 @@ export function parseMinVersionsFloor(
 /** The default `layoutCheckMinLocalServerVersions` context: env
  *  `LAYOUT_CHECK_FLOOR` (distinct from the Lambda variable, so a developer's
  *  shell cannot leak into the infra tests), then
- *  {@link LAYOUT_CHECK_FLOOR_SSM_PARAMETER}. */
+ *  {@link LAYOUT_CHECK_FLOOR_SSM_PARAMETER}. `warn` gets the
+ *  {@link floorReadWarning} of a read that failed. */
 export function layoutCheckFloorDefault(
   env: Record<string, string | undefined>,
   readSsmParameter: (name: string) => string | undefined,
+  warn?: (message: string) => void,
 ): string | undefined {
-  return minVersionsFloorDefault('LAYOUT_CHECK_FLOOR', LAYOUT_CHECK_FLOOR_SSM_PARAMETER, env, readSsmParameter);
+  return minVersionsFloorDefault(
+    'LAYOUT_CHECK_FLOOR',
+    LAYOUT_CHECK_FLOOR_SSM_PARAMETER,
+    env,
+    readSsmParameter,
+    warn &&
+      ((reason) =>
+        warn(
+          floorReadWarning(
+            'layoutCheckMinLocalServerVersions',
+            'LAYOUT_CHECK_FLOOR',
+            LAYOUT_CHECK_FLOOR_SSM_PARAMETER,
+            'the Portal gets no Layout Check floor and refuses every workflow with a layout_check node',
+            reason,
+          ),
+        )),
+  );
 }
 
 /** The Layout_Check floor map; absent (or blank) is `{}`: no floor, so the
@@ -502,12 +570,30 @@ export function parseNibblerInferenceFloor(value: unknown): Record<string, strin
 }
 
 /** The default `rfdetrSegMinLocalServerVersions` context: env
- *  `RFDETR_SEG_FLOOR`, then {@link RFDETR_SEG_FLOOR_SSM_PARAMETER}. */
+ *  `RFDETR_SEG_FLOOR`, then {@link RFDETR_SEG_FLOOR_SSM_PARAMETER}. `warn`
+ *  gets the {@link floorReadWarning} of a read that failed. */
 export function rfDetrSegFloorDefault(
   env: Record<string, string | undefined>,
   readSsmParameter: (name: string) => string | undefined,
+  warn?: (message: string) => void,
 ): string | undefined {
-  return minVersionsFloorDefault('RFDETR_SEG_FLOOR', RFDETR_SEG_FLOOR_SSM_PARAMETER, env, readSsmParameter);
+  return minVersionsFloorDefault(
+    'RFDETR_SEG_FLOOR',
+    RFDETR_SEG_FLOOR_SSM_PARAMETER,
+    env,
+    readSsmParameter,
+    warn &&
+      ((reason) =>
+        warn(
+          floorReadWarning(
+            'rfdetrSegMinLocalServerVersions',
+            'RFDETR_SEG_FLOOR',
+            RFDETR_SEG_FLOOR_SSM_PARAMETER,
+            'the Portal gets the RF-DETR-Seg floor committed in lib/compute-stack.ts, whatever the parameter holds',
+            reason,
+          ),
+        )),
+  );
 }
 
 // ---------------------------------------------------------------------------

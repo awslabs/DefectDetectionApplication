@@ -14,8 +14,9 @@ parsed out of ``edge-cv-portal/infrastructure/lib/compute-stack.ts``:
 1. the literal's key set == ``workflow_packaging.ARCH_TO_LOCAL_SERVER_COMPONENT``'s
    key set (the packager arch vocabulary),
 2. ``deployments.LOCAL_SERVER_ARCH_IDS`` ⊆ the literal's keys (the gate-side
-   completion vocabulary - a strict subset is expected: both x86 flavors
-   collapse to the single ``x86_64`` gate arch),
+   completion vocabulary; the gate classifies each LocalServer component
+   as the arch id whose workflows depend on it, the x86 GPU build as
+   ``x86_64_nvidia``, so the two sets are equal today),
 3. ``LOCAL_SERVER_ARCH_IDS`` == ``local_server_component_arch``'s observable
    codomain (driven with every real component name plus the legacy bare
    ``.aarch64`` alias of the generic arm64 CPU build).

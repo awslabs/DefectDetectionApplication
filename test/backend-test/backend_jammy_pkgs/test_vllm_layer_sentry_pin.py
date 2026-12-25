@@ -142,6 +142,19 @@ def test_jp7_vllm_wheel_install_caps_sentry_sdk_below_3():
         )
 
 
+# The list of pinned packages that a pip command names stands in front of the
+# command as PIP_CONSTRAINT=<path>. The path is not something the command
+# installs, and two of the JP7 lists carry the layer's name in their file
+# name (py311-before-vllm.constraints, py311-vllm-layer.constraints).
+_PIP_LIST_ASSIGNMENT = re.compile(r"(?<!\S)PIP_CONSTRAINT=\S+")
+
+
+def _names_vllm(pip_install_line):
+    """Whether a ``pip install`` line names vllm anywhere but in the path of
+    the list that the command is given."""
+    return bool(re.search(r"\bvllm\b", _PIP_LIST_ASSIGNMENT.sub("", pip_install_line)))
+
+
 def test_jp7_vllm_layer_runs_the_capped_installer():
     """Dockerfile.jp7's vLLM layer installs vLLM only through
     install_vllm_gpu.sh (no other pip install of vllm), so the cap in the
@@ -150,10 +163,28 @@ def test_jp7_vllm_layer_runs_the_capped_installer():
     assert "install_vllm_gpu.sh" in _single_run(DOCKERFILE_JP7_REL, "install_vllm_gpu.sh")
     for line in _noncomment_lines(text):
         if "pip install" in line:
-            assert not re.search(r"\bvllm\b", line), (
+            assert not _names_vllm(line), (
                 f"{DOCKERFILE_JP7_REL}: vllm must be installed only by "
                 f"install_vllm_gpu.sh (which caps sentry-sdk), found: {line!r}"
             )
+
+
+def test_a_pip_install_of_vllm_is_found_on_a_command_that_names_its_list():
+    """Only the path of the list is left out of a line: an install of vllm
+    is found on a command that names a list, whatever the list is called."""
+    for prefix in (
+        "RUN pip install --no-cache-dir ",
+        "RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir ",
+        "    PIP_CONSTRAINT=/pip_constraints/jp7/requirements-py311.txt pip install --no-cache-dir ",
+    ):
+        assert not _names_vllm(prefix + "'setuptools<81'"), prefix
+        for spec in (
+            "vllm",
+            "vllm==0.11.2",
+            '"vllm>=0.11" "sentry-sdk<3"',
+            "/opt/vllm-wheels/vllm-0.11.2-cp311-cp311-linux_aarch64.whl",
+        ):
+            assert _names_vllm(prefix + spec), prefix + spec
 
 
 def test_cap_is_the_only_sentry_sdk_mention_outside_the_vllm_layers():
