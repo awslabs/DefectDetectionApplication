@@ -20,17 +20,19 @@ Requirements 5.1, 5.3, 5.7).
 Derives, once per run, which of a compiled document's ``executorBindings``
 belong to a *Bedrock branch*: the set of bindings whose transitive
 ``upstreamNodeIds`` closure reaches exactly ONE ``bedrock_inference`` node
-and NO ``llm_inference`` node. Those bindings (the branch's
-``mqtt_publish``/other outputs plus the ``inference_filter`` /
-``conditional`` gates between them and the Bedrock node) are evaluated
-per-branch in the Bedrock processor's completion path, so each
-inspection's result publishes as it lands (Requirement 5.3).
+and NO ``llm_inference`` or ``nibbler_inference`` node. Those bindings
+(the branch's ``mqtt_publish``/other outputs plus the
+``inference_filter`` / ``conditional`` gates between them and the Bedrock
+node) are evaluated per-branch in the Bedrock processor's completion
+path, so each inspection's result publishes as it lands (Requirement
+5.3).
 
 Everything else is *non-branch* and keeps today's post-run ordering
 byte-identical (Requirement 5.7): bindings reaching zero Bedrock nodes,
 bindings reaching multiple Bedrock nodes (their gating spans branches, so
 they must see the fully-merged metadata), and bindings reaching any LLM
-node (the LLM processor runs after the Bedrock join).
+or Nibbler node (the LLM and Nibbler processors run after the Bedrock
+join).
 
 ``metadata`` bindings resolve trigger-payload mappings, not inference
 results, so their own upstream closure never reaches a Bedrock node; a
@@ -41,10 +43,11 @@ binding list). A metadata binding attaching to outputs in several
 branches appears in each — resolution is idempotent and trigger-only, so
 repeated evaluation is safe.
 
-Binding kinds with their own processors (``bedrock_inference`` itself and
-``llm_inference``) are never branch members: the Bedrock binding is
-carried on the plan explicitly, and LLM bindings always run in the
-post-join ``LlmInferenceProcessor``.
+Binding kinds with their own processors (``bedrock_inference`` itself,
+``llm_inference`` and ``nibbler_inference``) are never branch members: the
+Bedrock binding is carried on the plan explicitly, LLM bindings always
+run in the post-join ``LlmInferenceProcessor`` and Nibbler bindings in
+the ``NibblerInferenceProcessor`` after it.
 
 This module deliberately avoids importing ``output_bindings`` (which will
 grow an import of this planner), so the binding-kind discriminators are
@@ -62,6 +65,7 @@ logger = logging.getLogger(__name__)
 #: (mirrors output_bindings; kept local to avoid a circular import).
 BINDING_BEDROCK_INFERENCE = "bedrock_inference"
 BINDING_LLM_INFERENCE = "llm_inference"
+BINDING_NIBBLER_INFERENCE = "nibbler_inference"
 BINDING_METADATA = "metadata"
 
 # ---------------------------------------------------------------------------
@@ -187,11 +191,12 @@ def bedrock_branches(document: dict) -> Dict[Any, BranchPlan]:
     Returns one :class:`BranchPlan` per ``bedrock_inference`` binding,
     keyed by its node id (a Bedrock node with no downstream bindings gets
     an empty plan — its verdict still merges, it just publishes nothing
-    itself). A non-Bedrock/non-LLM binding is a member of a branch iff
-    its transitive upstream closure reaches exactly that one Bedrock node
-    and no LLM node; ``metadata`` bindings additionally join every branch
-    containing one of their ``attachTo`` targets. All other bindings are
-    non-branch and keep the post-run ordering (Requirement 5.7).
+    itself). A non-Bedrock/non-LLM/non-Nibbler binding is a member of a
+    branch iff its transitive upstream closure reaches exactly that one
+    Bedrock node and no LLM or Nibbler node; ``metadata`` bindings
+    additionally join every branch containing one of their ``attachTo``
+    targets. All other bindings are non-branch and keep the post-run
+    ordering (Requirement 5.7).
 
     An empty or binding-less document yields ``{}``.
     """
@@ -210,10 +215,12 @@ def bedrock_branches(document: dict) -> Dict[Any, BranchPlan]:
     }
     if not bedrock_ids:
         return {}
-    llm_ids = {
+    # The nodes whose processors run after the Bedrock join.
+    post_join_ids = {
         binding.get("nodeId")
         for binding in bindings
-        if binding.get("binding") == BINDING_LLM_INFERENCE
+        if binding.get("binding") in (
+            BINDING_LLM_INFERENCE, BINDING_NIBBLER_INFERENCE)
     }
 
     plans: Dict[Any, BranchPlan] = {}
@@ -225,15 +232,16 @@ def bedrock_branches(document: dict) -> Dict[Any, BranchPlan]:
 
     closures = _upstream_closures(bindings)
 
-    # Membership by upstream closure: exactly one Bedrock node, no LLM
-    # node. Bedrock/LLM bindings themselves never join (own processors);
-    # metadata bindings join by attachTo below (their closure is
-    # trigger-side by construction, but the closure rule still applies
-    # if a graph ever wires one downstream of a Bedrock node).
+    # Membership by upstream closure: exactly one Bedrock node, no LLM or
+    # Nibbler node. Bedrock/LLM/Nibbler bindings themselves never join
+    # (own processors); metadata bindings join by attachTo below (their
+    # closure is trigger-side by construction, but the closure rule still
+    # applies if a graph ever wires one downstream of a Bedrock node).
     members: Dict[Any, set] = {node_id: set() for node_id in plans}
     for binding in bindings:
         kind = binding.get("binding")
-        if kind in (BINDING_BEDROCK_INFERENCE, BINDING_LLM_INFERENCE):
+        if kind in (BINDING_BEDROCK_INFERENCE, BINDING_LLM_INFERENCE,
+                    BINDING_NIBBLER_INFERENCE):
             continue
         # A capture-phase output already ran right after the frame grab
         # (capture-phase-outputs); it never joins a branch, so a branch
@@ -243,7 +251,7 @@ def bedrock_branches(document: dict) -> Dict[Any, BranchPlan]:
         node_id = binding.get("nodeId")
         reached = closures.get(node_id) or frozenset()
         reached_bedrock = reached & bedrock_ids
-        if len(reached_bedrock) != 1 or (reached & llm_ids):
+        if len(reached_bedrock) != 1 or (reached & post_join_ids):
             continue
         members[next(iter(reached_bedrock))].add(node_id)
 

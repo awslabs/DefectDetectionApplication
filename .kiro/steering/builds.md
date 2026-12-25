@@ -37,9 +37,9 @@ The published version defaults to the latest registered version + 1
 version on the ECR + S3 path (the only path that honours it, and the one every
 LocalServer takes, its artifacts exceeding 2 GB) to lift an account's lineage
 above a floor that is a fixed literal, while a per-deployment floor (Layout
-Check, RF-DETR-Seg) is set to the published version instead; the script does
-not validate the value (`N.N.N`, above the latest registered version, not yet
-published).
+Check, RF-DETR-Seg, Nibbler Inference) is set to the published version
+instead; the script does not validate the value (`N.N.N`, above the latest
+registered version, not yet published).
 
 - Build only (no AWS creds needed): `gdk component build`.
 - `gdk-config.json` is a build artifact excluded from commits; swapping it per

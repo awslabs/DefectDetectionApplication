@@ -23,9 +23,11 @@ artifacts on disk: the timing fields, the ``trigger`` mapped from the shape
 of the Trigger_Context, ``nodes`` and ``bindings`` from the node-status map,
 the error, the traceback and the failing node, ``outputs`` (detections with
 invalid confidences dropped and counted, the ``llm`` and ``bedrock`` verdicts
-under their engine keys, the top-level verdict), ``model`` from the buffered
-readiness events and the last wait document, ``frameSource``, ``artifacts``
-and ``logs`` (the parsed ``run.log`` merged by time with the tap's lines).
+under their engine keys, the ``nibbler`` verdicts under theirs when the run
+has a Nibbler Inference outcome, the top-level verdict), ``model`` from the
+buffered readiness events and the last wait document, ``frameSource``,
+``artifacts`` and ``logs`` (the parsed ``run.log`` merged by time with the
+tap's lines).
 Every read is best-effort: a missing file leaves its field ``null`` and is
 listed in ``artifacts.missing``. Every string of the record is redacted
 before it is returned. Pure given its inputs; it never raises.
@@ -325,7 +327,8 @@ def _bindings(node_status: Dict[str, Any], tag_values: Dict[str, Any]) -> List[d
         bindings.append({"nodeId": _text(node_id), "kind": kind, "result": result,
                          "detail": _text(detail)})
 
-    for key, kind in (("llm", "llm_inference"), ("bedrock", "bedrock_inference")):
+    for key, kind in (("llm", "llm_inference"), ("bedrock", "bedrock_inference"),
+                      ("nibbler", "nibbler_inference")):
         outcomes = tag_values.get(key)
         if not isinstance(outcomes, dict):
             continue
@@ -422,13 +425,28 @@ def _outputs(tag_values: Dict[str, Any], detections: Optional[list]) -> dict:
             _copy_optional(outcome, entry, ("error", "error"), ("is_anomalous", "isAnomalous"),
                            ("confidence", "confidence"), ("detection_id", "detectionId"))
             bedrock[_text(node_id)] = entry
-    return {
+    nibbler: Dict[str, dict] = {}
+    raw_nibbler = tag_values.get("nibbler")
+    if isinstance(raw_nibbler, dict):
+        for node_id, outcome in raw_nibbler.items():
+            if not isinstance(outcome, dict):
+                continue
+            entry = {"text": _text(outcome.get("generated_text"))}
+            _copy_optional(outcome, entry, ("error", "error"), ("is_anomalous", "isAnomalous"),
+                           ("confidence", "confidence"))
+            nibbler[_text(node_id)] = entry
+    outputs = {
         "detections": detections,
         "llm": llm,
         "bedrock": bedrock,
         "isAnomalous": tag_values.get("is_anomalous"),
         "confidence": tag_values.get("confidence"),
     }
+    # Only a run with a Nibbler Inference outcome carries the key, so the
+    # record of every other run is what it was before the node existed.
+    if nibbler:
+        outputs["nibbler"] = nibbler
+    return outputs
 
 
 def _copy_optional(source: dict, target: dict, *pairs: Tuple[str, str]) -> None:

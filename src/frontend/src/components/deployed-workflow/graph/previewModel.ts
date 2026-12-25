@@ -45,6 +45,7 @@ import type { RunDetection } from "../detections";
 export const OUTPUT_NODE_TYPES = new Set([
   "capture",
   "llm_inference",
+  "nibbler_inference",
   "bedrock_inference",
   "mqtt_publish",
   "opcua_write",
@@ -82,7 +83,8 @@ export type PreviewViewModel =
   | { kind: "failure"; detail?: string } // failure status (R3.2)
   | { kind: "loading" } // metadata query in flight (R3.4)
   | { kind: "image"; src: string } // capture (R2.1)
-  | { kind: "text"; text: string } // llm_inference (R2.2, snippet applied)
+  // llm_inference and nibbler_inference (R2.2, snippet applied)
+  | { kind: "text"; text: string }
   | { kind: "fields"; fields: [string, string][] } // bedrock_inference (R2.3)
   | { kind: "status"; status: string; detail?: string } // publish types (R2.4)
   // model_inference: the run's Detection_List, plus the overlay thumbnail
@@ -103,18 +105,20 @@ function isTerminalStatus(status: string | undefined): boolean {
 }
 
 /**
- * Defensive read of `metadata.llm?.[nodeId]`, returning the entry object or
- * undefined. Arbitrary tag values can appear anywhere in the metadata, so
- * every path access type-checks before descending.
+ * Defensive read of `metadata[section]?.[nodeId]` (section `llm` or
+ * `nibbler`), returning the entry object or undefined. Arbitrary tag values
+ * can appear anywhere in the metadata, so every path access type-checks
+ * before descending.
  */
 function llmEntry(
   metadata: WorkflowExecutionMetadata | undefined,
+  section: string,
   nodeId: string,
 ): Record<string, unknown> | undefined {
   if (metadata === undefined) {
     return undefined;
   }
-  const llm = metadata.llm;
+  const llm = metadata[section];
   if (llm === null || typeof llm !== "object" || Array.isArray(llm)) {
     return undefined;
   }
@@ -175,6 +179,8 @@ function verdictFields(
  *    - `llm_inference`: loading → `loading`; `llm[nodeId].generated_text`
  *      (non-empty string) → `text` with `snippet(...)`; else `unavailable`
  *      (R2.2, R3.3, R3.4).
+ *    - `nibbler_inference`: the same rule, reading
+ *      `nibbler[nodeId].generated_text`.
  *    - `bedrock_inference`: loading → `loading`; `is_anomalous`/`confidence`
  *      present → `fields`; else `unavailable` (R2.3, R3.3, R3.4).
  *    - `model_inference`: loading → `loading`; the run's Detection_List →
@@ -240,8 +246,8 @@ export function previewViewModel(args: {
       : { kind: "status", status: status as string };
   }
 
-  // Metadata-backed types (llm_inference / bedrock_inference /
-  // model_inference).
+  // Metadata-backed types (llm_inference / nibbler_inference /
+  // bedrock_inference / model_inference).
   if (metadataLoading) {
     return { kind: "loading" };
   }
@@ -249,14 +255,17 @@ export function previewViewModel(args: {
     return { kind: "unavailable" };
   }
 
-  if (nodeType === "llm_inference") {
-    const entry = llmEntry(metadata, nodeId);
+  if (nodeType === "llm_inference" || nodeType === "nibbler_inference") {
+    // The local VLM/LLM node records under `llm`, the Nibbler node under
+    // `nibbler`; both key their entries by node id.
+    const section = nodeType === "llm_inference" ? "llm" : "nibbler";
+    const entry = llmEntry(metadata, section, nodeId);
     const generated = entry?.generated_text;
     if (typeof generated === "string" && generated.length > 0) {
       return { kind: "text", text: snippet(generated) };
     }
-    // An llm `error` entry (or a missing entry) yields the fallback; the
-    // error itself also surfaces via node status (R3.3).
+    // An llm or nibbler `error` entry (or a missing entry) yields the
+    // fallback; the error itself also surfaces via node status (R3.3).
     return { kind: "unavailable" };
   }
 

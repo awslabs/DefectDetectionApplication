@@ -115,6 +115,10 @@ from workflow_engine.output_bindings import (
     _capture_record_source_dimensions,
     merge_binding_outputs,
 )
+from workflow_engine.nibbler_inference import (
+    BINDING_NIBBLER_INFERENCE,
+    NibblerInferenceProcessor,
+)
 from workflow_engine import scene_analytics
 from workflow_engine.discovery import (
     COMPILED_PIPELINE_FILE,
@@ -791,6 +795,7 @@ class WorkflowExecutor:
         capture_root_for: Optional[Callable] = None,
         frame_handoff=None,
         overrides_config=None,
+        nibbler_processor: Optional[NibblerInferenceProcessor] = None,
     ) -> None:
         if session_factory is None:
             # Imported lazily so the module is importable without the
@@ -855,6 +860,15 @@ class WorkflowExecutor:
         # raised (vllm-triton-inference Requirements 7.3-7.7).
         # Injectable for tests without HTTP.
         self._llm_processor = llm_processor or LlmInferenceProcessor()
+        # Runs nibbler_inference bindings after the LLM processor and
+        # before the output bindings: renders each binding's
+        # Prompt_Template from the run metadata, calls the Nibbler
+        # server the binding names, and merges the outcome under
+        # metadata['nibbler'][nodeId]. Binding failures are recorded,
+        # never raised. Injectable for tests without HTTP.
+        self._nibbler_processor = (
+            nibbler_processor or NibblerInferenceProcessor()
+        )
         # Camera_Binding resolution lookup: registration id ->
         # Optional[ResolutionResult] (the watcher's binding_resolution()
         # accessor in production). When it returns a resolution the run
@@ -2530,6 +2544,34 @@ class WorkflowExecutor:
                     session, execution, collector
                 )
 
+            # Nibbler inference: runs after the LLM processor (prompts
+            # can reference the Bedrock fields and the llm outcomes) and
+            # before the run is finalized and the gating/output bindings
+            # evaluate. Each binding's outcome (generated text, with the
+            # verdict in anomaly mode, or the reason of a failure) merges
+            # under metadata['nibbler'][nodeId]; a binding failure is
+            # recorded, not raised, so remaining bindings and the run's
+            # independent nodes continue.
+            if self._nibbler_processor.bindings(document):
+                tag_values = self._nibbler_processor.process(
+                    document, tag_values, work_dir,
+                    **self._duration_sink_kwargs(
+                        self._nibbler_processor, collector
+                    ),
+                )
+                # Truthful per-node outcomes for the nibbler bindings: a
+                # recorded {'error': ...} marks THAT node failed in the
+                # status map. The run-level COMPLETED decision is
+                # unchanged; successful nibbler nodes are covered by
+                # mark_success_all on the success path.
+                self._mark_nibbler_outcomes(collector, document, tag_values)
+                # Mid-run node-status snapshot after the nibbler outcomes
+                # are marked (node-execution-timing R2.5). Contained
+                # best-effort write.
+                self._persist_node_status_snapshot(
+                    session, execution, collector
+                )
+
             # Output bindings run BEFORE the terminal status is
             # finalized so a binding failure surfaces into the run's
             # status, mirroring the Bedrock inference block above. Every
@@ -3301,7 +3343,8 @@ class WorkflowExecutor:
 
         Written only from the executor thread at run checkpoints (after the
         pipeline returns, after the Bedrock block, after the LLM outcomes,
-        after the post-run handler) so nodes that already reached a terminal
+        after the Nibbler outcomes, after the post-run handler) so nodes
+        that already reached a terminal
         status expose their ``durationMs`` to the polling node-status
         endpoint while the run is still active. No status is changed and
         nothing is finalized — the terminal :meth:`_persist_node_status`
@@ -3399,6 +3442,37 @@ class WorkflowExecutor:
                 "map; the run's terminal status is unaffected"
             )
 
+    def _mark_nibbler_outcomes(
+        self,
+        collector: Optional[NodeStatusCollector],
+        document: dict,
+        tag_values: dict,
+    ) -> None:
+        """Mark each failed nibbler_inference binding's node ``failure``
+        in the run's status map, contained.
+
+        The NibblerInferenceProcessor records a binding failure as
+        ``metadata['nibbler'][nodeId] == {'error': reason}`` without
+        raising, exactly as the LlmInferenceProcessor does under ``llm``
+        (:meth:`_mark_llm_outcomes`), so the failure is marked here.
+        Successful nibbler nodes are covered by ``mark_success_all`` on
+        the success path. Entirely best-effort: any error is logged and
+        swallowed so status marking never fails a run (R8.5)."""
+        if collector is None:
+            return
+        try:
+            nibbler_outcomes = (tag_values or {}).get("nibbler") or {}
+            for binding in self._nibbler_processor.bindings(document):
+                node_id = binding.get("nodeId")
+                outcome = nibbler_outcomes.get(node_id)
+                if isinstance(outcome, dict) and outcome.get("error"):
+                    collector.mark_failure(node_id, str(outcome["error"]))
+        except Exception:  # noqa: BLE001 - contained per 13.7 / R8.5
+            logger.exception(
+                "Could not mark nibbler binding outcomes in the "
+                "node-status map; the run's terminal status is unaffected"
+            )
+
     #: Filename-unsafe characters in a node id — the same discipline the
     #: portal compiler applies to its capture filenames
     #: (``_UNSAFE_PATH_CHARS`` in workflow_core.compiler.compiler).
@@ -3415,8 +3489,9 @@ class WorkflowExecutor:
         work dir into the run's artifact directory, contained
         (vlm-parity-run-results Requirements 2.2, 2.4, 4.4).
 
-        For every ``bedrock_inference``/``llm_inference``/``s3_upload``
-        executor binding carrying ``capturePaths``, each existing resolved
+        For every ``bedrock_inference``/``llm_inference``/
+        ``nibbler_inference``/``s3_upload`` executor binding carrying
+        ``capturePaths``, each existing resolved
         frame file is copied to ``{output_dir}/{capture_id}.node.
         {sanitized_nodeId}.{port}.jpg`` BEFORE the ``finally`` block
         removes the work dir — so the results view can show what the
@@ -3439,6 +3514,7 @@ class WorkflowExecutor:
                 if binding.get("binding") not in (
                     BINDING_BEDROCK_INFERENCE,
                     BINDING_LLM_INFERENCE,
+                    BINDING_NIBBLER_INFERENCE,
                     BINDING_S3_UPLOAD,
                 ):
                     continue

@@ -362,6 +362,44 @@ class TestTruncationOrder:
         assert len(cut["error"]) == 1024
         assert all(m["originalBytes"] > 0 for m in markers)
 
+    def test_a_long_nibbler_text_is_cut_and_marked(self):
+        record = {"type": "run", "ts": 1, "executionId": "exec-nib", "status": "completed",
+                  "outputs": {"detections": [], "llm": {}, "bedrock": {},
+                              "isAnomalous": None, "confidence": None,
+                              "nibbler": {"n1": {"text": "N" * 3000},
+                                          "n2": {"text": "short"},
+                                          "n3": {"text": None, "error": "refused"}}},
+                  "truncated": []}
+        markers = []
+        batcher_module._cut_texts(record, markers)
+        assert markers == [{"field": "outputs.nibbler.n1.text", "originalBytes": 3000}]
+        assert record["outputs"]["nibbler"]["n1"]["text"] == "N" * batcher_module.TEXT_CAP
+        assert record["outputs"]["nibbler"]["n2"] == {"text": "short"}
+        assert record["outputs"]["nibbler"]["n3"] == {"text": None, "error": "refused"}
+
+    def test_a_long_nibbler_text_is_cut_after_the_llm_and_bedrock_texts(self):
+        full = _big_record()
+        full["outputs"]["nibbler"] = {"n1": {"text": "N" * 3000}}
+        fully_cut = json.loads(serialize(full).decode("utf-8"))
+        scratch = []
+        fully_cut["logs"] = []
+        batcher_module._cut_detections(fully_cut, scratch)
+        batcher_module._cut_texts(fully_cut, scratch)
+        batcher_module._cut_payload(fully_cut, scratch)
+        batcher_module._cut_traceback(fully_cut, scratch)
+        batcher_module._cut_details(fully_cut, "nodes", scratch)
+        batcher_module._cut_details(fully_cut, "bindings", scratch)
+        batcher_module._cut_error(fully_cut, scratch)
+        budget = len(serialize(fully_cut)) + 2048  # room for the markers
+        cut, markers = truncate_record(full, budget)
+        assert [m["field"] for m in markers] == [
+            "logs.tap", "logs.runlog", "outputs.detections", "outputs.llm.l1.text",
+            "outputs.bedrock.b1.text", "outputs.nibbler.n1.text", "trigger.payload", "traceback",
+            "nodes[].detail", "bindings[].detail", "error"]
+        assert len(serialize(cut)) <= budget
+        assert len(cut["outputs"]["nibbler"]["n1"]["text"]) == 1024
+        assert full["outputs"]["nibbler"]["n1"]["text"] == "N" * 3000  # the input is untouched
+
     def test_markers_land_in_the_record_truncated_list(self):
         cut, markers = truncate_record(_big_record(), 20_000)
         assert cut["truncated"][0] == {"field": "logs.runlog", "originalBytes": 999}

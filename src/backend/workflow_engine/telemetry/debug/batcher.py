@@ -341,7 +341,7 @@ def _cut_texts(record: dict, markers: List[dict]) -> None:
     outputs = record.get("outputs")
     if not isinstance(outputs, dict):
         return
-    for key in ("llm", "bedrock"):
+    for key in ("llm", "bedrock", "nibbler"):
         group = outputs.get(key)
         if not isinstance(group, dict):
             continue
