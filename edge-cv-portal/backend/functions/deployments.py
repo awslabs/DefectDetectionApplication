@@ -209,7 +209,7 @@ def _parse_min_versions_map(env_name='WORKFLOW_MIN_LOCAL_SERVER_VERSIONS'):
 # bundling constraint documented above).
 LOCAL_SERVER_ARCH_IDS = (
     'arm64_cpu', 'arm64_jp5', 'arm64_jp6', 'arm64_jp7', 'arm64_nvidia',
-    'x86_64')
+    'x86_64', 'x86_64_nvidia')
 
 # Safe per-lineage floor: satisfiable in EVERY LocalServer variant lineage
 # (all variants version from 1.0.x and workflow support ships in current
@@ -3468,11 +3468,12 @@ def local_server_component_arch(component_name):
     ``arm64Nvidia`` -> ``arm64_nvidia`` (the arm64 NVIDIA GPU build for
     hosts without Jetson Linux), the bare
     ``arm64``/``aarch64`` -> ``arm64_cpu`` (the generic arm64 CPU build),
+    ``amd64Nvidia`` -> ``x86_64_nvidia`` (the x86 NVIDIA GPU build),
     ``amd64``/``x86_64`` -> ``x86_64``. The retired JetPack 4 ``arm64JP4``
     resolves to None (an arch-undetermined device). Used to pick the per-arch
-    minimum so a device is gated against its own variant lineage. The x86
-    GPU build ``amd64Nvidia`` is the exception: it resolves to ``x86_64``
-    too (see the comment at that branch).
+    minimum so a device is gated against its own variant lineage: each id
+    is the key the packager resolves for the same component
+    (workflow_packaging.ARCH_TO_LOCAL_SERVER_COMPONENT).
     """
     if not component_name or not component_name.startswith(
             LOCAL_SERVER_COMPONENT_PREFIX):
@@ -3493,26 +3494,22 @@ def local_server_component_arch(component_name):
     # "arm64nvidia" starts with "arm64" too, so the arm64 GPU build
     # (aws.edgeml.dda.LocalServer.arm64Nvidia) is matched before the bare
     # ``arm64`` prefix, and after the JetPack tokens, as
-    # scripts/build-target-derivation.sh orders them. Unlike the x86 GPU
-    # build below, it is its own arch id: for a device that runs it the
-    # gate reads the arm64_nvidia key of every floor map, the key the
-    # packager resolves for .arm64Nvidia
+    # scripts/build-target-derivation.sh orders them. It is its own arch
+    # id: for a device that runs it the gate reads the arm64_nvidia key of
+    # every floor map, the key the packager resolves for .arm64Nvidia
     # (workflow_packaging.ARCH_TO_LOCAL_SERVER_COMPONENT), and no other
     # architecture's key (arm64-nvidia-support Requirement 9.3).
     if 'arm64nvidia' in suffix:
         return 'arm64_nvidia'
     # "amd64nvidia" contains "amd64", so the x86 GPU build
-    # (aws.edgeml.dda.LocalServer.amd64Nvidia, its own version lineage)
-    # resolves to x86_64 as well. The pre-submit gate therefore reads the
-    # x86_64 key of every floor map for a GPU device and never an
-    # x86_64_nvidia key, while the packager reads x86_64_nvidia as a
-    # .amd64Nvidia version (workflow_packaging.ARCH_TO_LOCAL_SERVER_COMPONENT).
-    # The two agree only while x86_64 and x86_64_nvidia carry the same base
-    # floor and x86_64_nvidia has no stream, Seg or Layout floor entry,
-    # committed or per-deployment. Whoever makes the base floors differ or
-    # enters an x86_64_nvidia feature floor must resolve the GPU build to
-    # x86_64_nvidia here in the same change, and add that id to
-    # LOCAL_SERVER_ARCH_IDS.
+    # (aws.edgeml.dda.LocalServer.amd64Nvidia, its own version lineage) is
+    # matched before the CPU build's token. It is its own arch id too,
+    # x86_64_nvidia, the key the packager resolves for .amd64Nvidia: the
+    # gate reads that key of the lineage floor map, and of a feature floor
+    # map that carries it. A feature floor map without it is read through
+    # _feature_floor_entry below.
+    if 'amd64nvidia' in suffix:
+        return 'x86_64_nvidia'
     if 'amd64' in suffix or 'x86' in suffix:
         return 'x86_64'
     # The bare name is the generic arm64 CPU (non-Jetson) build.
@@ -3546,6 +3543,33 @@ def get_device_local_server_version(greengrass_client, thing_name):
     return get_device_local_server(greengrass_client, thing_name)[1]
 
 
+def _feature_floor_entry(floor_map, arch):
+    """The entry of a FEATURE floor map that gates a device of ``arch``, or
+    None when the map has none.
+
+    Every architecture reads its own key, the one the packager resolves
+    for the same LocalServer component. The x86 GPU build
+    (``x86_64_nvidia``, aws.edgeml.dda.LocalServer.amd64Nvidia) has one
+    more rule: where a feature floor map has no ``x86_64_nvidia`` entry,
+    its ``x86_64`` entry gates the device. The gate read that entry for
+    every x86 device while it classified .amd64Nvidia as ``x86_64``, and
+    the rule keeps a Portal whose feature floors name ``x86_64`` alone
+    accepting and refusing the same deployments as before. The packager
+    has no such rule: it refuses to package the feature for
+    ``x86_64_nvidia`` without an entry of that name. The ``x86_64`` value
+    is a version of the .amd64 lineage; comparing a .amd64Nvidia version
+    with it is kept for that compatibility alone. The device makes the
+    same comparison: its workflow engine names every x86 host ``x86_64``
+    and checks a package against the ``x86_64`` entry of the package's
+    floor map (src/backend/workflow_engine/environment.py device_arch,
+    discovery.py validate_artifact_set).
+    """
+    floor = floor_map.get(arch)
+    if floor is None and arch == 'x86_64_nvidia':
+        floor = floor_map.get('x86_64')
+    return floor
+
+
 def stream_feature_floor_for(arch):
     """The stream/scene-analytics FEATURE floor for ``arch``, or None when
     that architecture has no LocalServer build known to support the new node
@@ -3555,9 +3579,11 @@ def stream_feature_floor_for(arch):
     floor there is no safe substitute value, because "no entry" means "no
     supporting build exists for this lineage". Mirrors the packager's
     min_local_server_version_for(arch, stream_features=True), which raises
-    PackagingError in the same situation.
+    PackagingError in the same situation, except for the x86 GPU build's
+    ``x86_64`` rule (_feature_floor_entry).
     """
-    return WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS.get(arch)
+    return _feature_floor_entry(
+        WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS, arch)
 
 
 def rfdetr_seg_feature_floor_for(arch):
@@ -3568,9 +3594,11 @@ def rfdetr_seg_feature_floor_for(arch):
     None is a rejection, never a pass, for the reason stream_feature_floor_
     for gives: "no entry" means "no supporting build exists for this
     lineage". Mirrors the packager's min_local_server_version_for(arch,
-    rfdetr_seg=True), which raises PackagingError in the same situation.
+    rfdetr_seg=True), which raises PackagingError in the same situation,
+    with the same exception for the x86 GPU build (_feature_floor_entry).
     """
-    return WORKFLOW_RFDETR_SEG_MIN_LOCAL_SERVER_VERSIONS.get(arch)
+    return _feature_floor_entry(
+        WORKFLOW_RFDETR_SEG_MIN_LOCAL_SERVER_VERSIONS, arch)
 
 
 def layout_check_feature_floor_for(arch):
@@ -3580,9 +3608,11 @@ def layout_check_feature_floor_for(arch):
 
     None is a rejection, never a pass, for the reason stream_feature_floor_
     for gives. Mirrors the packager's min_local_server_version_for(arch,
-    layout_check=True), which raises PackagingError in the same situation.
+    layout_check=True), which raises PackagingError in the same situation,
+    with the same exception for the x86 GPU build (_feature_floor_entry).
     """
-    return WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS.get(arch)
+    return _feature_floor_entry(
+        WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS, arch)
 
 
 def check_local_server_compatibility(greengrass_client, thing_names,
@@ -3643,6 +3673,11 @@ def check_local_server_compatibility(greengrass_client, thing_names,
     rejected outright, also under a per-version override, and a device
     below the floor rejected with the installed and required versions.
     ``layout_check=False`` (the default) changes nothing.
+
+    A device that runs the x86 GPU LocalServer (.amd64Nvidia) is its own
+    arch, ``x86_64_nvidia``: it reads that key of ``min_versions_by_arch``
+    and of each feature floor, and the ``x86_64`` key of a feature floor
+    that has no ``x86_64_nvidia`` entry (_feature_floor_entry).
     """
     incompatible = []
     by_arch = min_versions_by_arch or {}

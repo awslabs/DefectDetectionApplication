@@ -32,8 +32,10 @@ import {
 } from '../lib/context-helpers';
 
 // One SSM String parameter, read synchronously via the AWS CLI (the same
-// mechanism as the trusted-account fallback below). Throws on any failure;
-// callers treat that as "no value".
+// mechanism as the trusted-account fallback below). Throws on any failure,
+// with what the CLI printed in the error's `stderr`; callers treat that as
+// "no value", and the floor defaults report a failure other than a missing
+// parameter.
 function readSsmParameter(name: string): string {
   const region =
     process.env.CDK_DEFAULT_REGION ||
@@ -44,7 +46,7 @@ function readSsmParameter(name: string): string {
     'aws',
     ['ssm', 'get-parameter', '--name', name, '--query', 'Parameter.Value', '--output', 'text',
       '--region', region],
-    { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }
+    { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }
   ).trim();
 }
 
@@ -57,15 +59,19 @@ function readSsmParameter(name: string): string {
 // §7, DD9) take the same kind of default: env LAYOUT_CHECK_FLOOR / RFDETR_SEG_FLOOR,
 // then SSM /dda-portal/layout-check-min-local-server-versions /
 // /dda-portal/rfdetr-seg-min-local-server-versions. Only defined values enter
-// the default context.
+// the default context. A floor parameter that cannot be read, for another
+// reason than not existing, is reported with a warning that names it, and the
+// deploy goes on with the floor's default (iam/portal-installer-policy.json
+// allows both reads).
 const defaultContext: Record<string, string> = {};
 const detectorExportImageFallback = detectorExportImageDefault(process.env, readSsmParameter);
 if (detectorExportImageFallback) defaultContext.detectorExportImage = detectorExportImageFallback;
-const layoutCheckFloorFallback = layoutCheckFloorDefault(process.env, readSsmParameter);
+const warnFloorRead = (message: string) => console.warn(message);
+const layoutCheckFloorFallback = layoutCheckFloorDefault(process.env, readSsmParameter, warnFloorRead);
 if (layoutCheckFloorFallback !== undefined) {
   defaultContext.layoutCheckMinLocalServerVersions = layoutCheckFloorFallback;
 }
-const rfDetrSegFloorFallback = rfDetrSegFloorDefault(process.env, readSsmParameter);
+const rfDetrSegFloorFallback = rfDetrSegFloorDefault(process.env, readSsmParameter, warnFloorRead);
 if (rfDetrSegFloorFallback !== undefined) {
   defaultContext.rfdetrSegMinLocalServerVersions = rfDetrSegFloorFallback;
 }

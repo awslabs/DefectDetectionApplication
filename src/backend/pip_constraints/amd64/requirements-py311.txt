@@ -1,0 +1,114 @@
+# Pinned Python packages of the amd64 LocalServer backend image (Dockerfile),
+# for its one interpreter, Python 3.11.
+#
+# One `name==version` line for every package that pip installs into
+# /usr/local/lib/python3.11/site-packages, and nothing else. Dockerfile gives
+# this file to pip (PIP_CONSTRAINT) on every pip step. After the last pip step,
+# check_pip_constraints.py stops the image build when the image holds a package
+# at another version, holds a package that this file does not list, or lacks a
+# listed one. The file describes the image for amd64 on Ubuntu 22.04.
+# Dockerfile builds a second image, the generic arm64 component, which this
+# file does not describe: in a build for another architecture or another Ubuntu
+# release the Dockerfile empties its copy of this file before the first pip
+# step, so that pip installs there without a held version, as it always did,
+# and the check is skipped.
+#
+# Not listed, because pip does not install them into that directory: the
+# Edge_MCP_Server venv (mcp_edge/requirements.lock.txt), the Python packages
+# that Ubuntu provides in /usr/lib/python3/dist-packages, and the build tools
+# that pip fetches to build a package from source. Listed although no pip step
+# installs them: pip and setuptools, which come with the Python that the
+# Dockerfile builds from source and stay as they came. The pip that this image
+# keeps, the one that Python brings, hands PIP_CONSTRAINT on to the pip that
+# installs those build tools: a build tool that this file names is fetched at
+# the version named here, and one that it does not name is not held.
+#
+# The versions are those of the image published as version 1.0.58, built on
+# 2026-12-13.
+#
+# The file's name is one that GitHub's dependency graph, and with it
+# Dependabot, reads. A version changes here only together with a build of the
+# image. How to change one, and how to take newer versions of everything:
+# README.md, section 4.8.
+aiosqlite==0.22.1
+alembic==1.12.1
+annotated-types==0.8.0
+anyio==4.16.0
+asgi-correlation-id==4.2.0
+asyncua==2.0.1
+attrs==26.1.0
+av==17.1.0
+awscrt==0.36.1
+awsiotsdk==1.31.0
+boto3==1.44.23
+botocore==1.44.23
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+cloudpickle==3.1.3
+coloredlogs==15.0.1
+cryptography==51.0.1
+deprecated==1.2.14
+dill==0.4.1
+distro==1.9.0
+dlr==1.10.0
+fastapi==0.109.2
+flatbuffers==26.12.11
+greenlet==3.5.6
+grpcio==1.71.2
+grpcio-tools==1.71.2
+h11==0.14.0
+httpcore==0.17.3
+httpx==0.24.1
+humanfriendly==10.1
+idna==3.22
+jetson-gpio==2.0.21
+jmespath==1.1.0
+joblib==1.6.0
+jsonschema==4.17.3
+mako==1.4.3
+markupsafe==3.0.4
+marshmallow==3.26.2
+meson==1.12.1
+mpmath==1.3.0
+numpy==1.24.3
+onnxruntime==1.16.3
+opencv-python==4.11.0.86
+packaging==26.4
+paho-mqtt==2.1.0
+panorama==1.0
+pillow==13.0.0
+pip==24.0
+protobuf==5.29.6
+psutil==5.9.5
+pycairo==1.23.0
+pycparser==3.12
+pydantic==2.6.4
+pydantic-core==2.16.3
+pygobject==3.42.2
+pyopenssl==26.5.1
+pyrsistent==0.20.0
+python-dateutil==2.8.2
+python-periphery==2.4.1
+pytz==2026.6
+pyyaml==6.0.1
+requests==2.34.2
+s3transfer==0.19.3
+scikit-learn==1.1.3
+scipy==1.15.3
+setuptools==65.5.0
+six==1.17.0
+sniffio==1.3.1
+sortedcontainers==2.4.0
+sqlalchemy==2.0.21
+starlette==0.36.3
+structlog==22.1.0
+sympy==1.14.0
+threadpoolctl==3.8.0
+typing-extensions==4.16.0
+urllib3==2.8.0
+uvicorn==0.23.2
+wait-for2==0.4.1
+wheel==0.48.0
+wrapt==1.17.3
