@@ -26,9 +26,10 @@
   file ``self-heal.disabled``). It restarts the backend process only when a
   model is stalled, at most 3 times in 24 h and 30 min apart, never while a
   run that the wedge does not block is in flight, a continuous workflow is
-  running, a vLLM model is loading or the GPU shows load. Every attempt is
-  persisted before the signal and logged as one ERROR line. See
-  :func:`decide_self_heal` and :meth:`LoadWatchdog._act`.
+  running, a vLLM model is loading, the GPU shows load or the GPU's ``load``
+  file gives no answer. Every attempt is persisted before the signal and
+  logged as one ERROR line. See :func:`decide_self_heal` and
+  :meth:`LoadWatchdog._act`.
 * **Surfaces (D8).** :func:`model_annotations` (``/feature-configurations``),
   :func:`build_model_status_snapshot` (the ``dda-model-status`` shadow) and
   :func:`stall_for` (the per-run gate's stall error) read only the published,
@@ -42,7 +43,16 @@
   watchdog goes on as it does after a read that failed: the read is
   skipped, and once the activity window holds no reading the GPU signal is
   unavailable, as on a device without the file. The stall verdict never
-  uses the GPU, and an unavailable signal defers no self-heal.
+  uses the GPU, and an unavailable signal defers no self-heal for GPU load.
+* **No self-heal restart while the file gives no answer (D7 rule 7a).** The
+  file gives no answer while the watchdog's latest read of it was given up:
+  the read did not come back within the time limit, or the GPU's power
+  status named a transition (:meth:`GpuLoadReader.unanswered_for_s`). A
+  stalled load is reported as stalled all the same, with self-heal
+  ``deferred`` by ``gpu_unanswered``. A backend restart cannot end a power
+  transition, and a process with a task that waits for the GPU cannot end
+  while one lasts. Once a read of the file comes back, self-heal decides by
+  its other rules again.
 
 Importing this module has no side effects and imports no ``panorama``.
 """
@@ -280,6 +290,11 @@ class GpuWindow:
 
     available: bool
     max_permille: Optional[int] = None
+    #: For how long the ``load`` file has given no answer, when the latest
+    #: read of this observation got none
+    #: (:meth:`GpuLoadReader.unanswered_for_s`), else None: the file
+    #: answers, a read of it failed, or there is no GPU node.
+    unanswered_for_s: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -329,6 +344,9 @@ class SelfHealDecision:
     vllm_state: Optional[str] = None
     vllm_error: Optional[str] = None
     gpu_max_permille: Optional[int] = None
+    #: ``deferred``/``gpu_unanswered``: for how long the GPU's ``load`` file
+    #: has given no answer (the deferral's log line).
+    gpu_unanswered_for_s: Optional[float] = None
     record_error: Optional[str] = None
     #: ``deferred``/``recheck``: what could not be read (D8 recovery text).
     recheck_reason: Optional[str] = None
@@ -547,8 +565,9 @@ class GpuLoadReader:
     So a call returns within about twice ``timeout_s``. A file that gives no
     answer raises :class:`GpuLoadUnanswered`. The first time, a WARNING says
     so, and an INFO when the file answers again. In between, a call looks at
-    the file once and does not wait for a transition. A reader serves one
-    caller at a time.
+    the file once and does not wait for a transition, and
+    :meth:`unanswered_for_s` says for how long the file has given no answer.
+    A reader serves one caller at a time.
     """
 
     def __init__(self, timeout_s: float = GPU_READ_TIMEOUT_S,
@@ -588,6 +607,19 @@ class GpuLoadReader:
             raise look.error
         return look.data
 
+    def unanswered_for_s(self) -> Optional[float]:
+        """For how long the file has given no answer, or None.
+
+        The file gives no answer while the latest :meth:`read` raised
+        :class:`GpuLoadUnanswered`: the read did not come back within the
+        time limit, or the GPU's power status named a transition. The time
+        runs from the first such call after one that came back. It is None
+        before the first call, and once a call came back, with the file's
+        content or with the error of the read."""
+        if self._unanswered_since is None:
+            return None
+        return max(0.0, self._clock() - self._unanswered_since)
+
     def _no_answer(self, path: str, why: str) -> GpuLoadUnanswered:
         """The error to raise. The first time, the WARNING goes with it."""
         if self._unanswered_since is None:
@@ -595,8 +627,8 @@ class GpuLoadReader:
             logger.warning(
                 "The GPU load file %s gave no answer within %gs (%s); the watchdog goes on "
                 "without a GPU reading and tries the file again at every sample. The stall "
-                "verdict does not use the GPU, and self-heal is not deferred for GPU load while "
-                "the last 5m hold no reading", path, self._timeout_s, why)
+                "verdict does not use the GPU, and self-heal does not restart the backend while "
+                "the file gives no answer", path, self._timeout_s, why)
         return GpuLoadUnanswered(path)
 
 
@@ -778,11 +810,14 @@ def rearms_at(history: History, now_wall: float) -> Optional[float]:
 def decide_self_heal(verdict: WedgeVerdict, switch: SwitchState, history: History,
                      activity: Optional[Any], gpu: GpuWindow, vllm: Optional[VllmView],
                      local: LocalHoldoffs, now_wall: float, now_mono: float) -> SelfHealDecision:
-    """One self-heal decision (D7 rules 1-9, the first that matches). Pure.
+    """One self-heal decision (D7 rules 1-9 and 7a, the first that matches).
+    Pure.
 
     ``activity`` is a ``run_activity.ActivitySnapshot`` (None: treated as
     idle, as at the re-check before the commit); ``vllm`` the mapped vLLM
-    states; ``local`` this process's hold-offs.
+    states; ``local`` this process's hold-offs. ``gpu`` is the GPU window:
+    its load defers (rule 7), and so does a ``load`` file that gives no
+    answer (rule 7a), which takes the place of rules 8 and 9 alone.
     """
     if not verdict.stalled:
         return IDLE_DECISION
@@ -822,6 +857,10 @@ def decide_self_heal(verdict: WedgeVerdict, switch: SwitchState, history: Histor
     if gpu.available and gpu.max_permille is not None and gpu.max_permille >= GPU_ACTIVITY_PERMILLE:
         return SelfHealDecision(kind=DECISION_DEFERRED, deferred_by="gpu",
                                 gpu_max_permille=gpu.max_permille, attempts_in_24h=len(recent))
+    if gpu.unanswered_for_s is not None:
+        return SelfHealDecision(kind=DECISION_DEFERRED, deferred_by="gpu_unanswered",
+                                gpu_unanswered_for_s=gpu.unanswered_for_s,
+                                attempts_in_24h=len(recent))
     runs: List[str] = []
     continuous: List[str] = []
     if activity is not None:
@@ -887,6 +926,11 @@ def recovery_action(decision: SelfHealDecision, culprit: Optional[str], switch: 
                     "5 min (it reached {0:.1f}% in the last 5 min, which can be a long model load "
                     "such as a TensorRT engine build). Restart the LocalServer backend manually to "
                     "clear the wedge now.".format((decision.gpu_max_permille or 0) / 10.0))
+        if by == "gpu_unanswered":
+            return ("Self-heal will restart the LocalServer backend once the GPU load file "
+                    "answers again. A file that gives no answer can mean a power transition of "
+                    "the GPU that does not end, which a backend restart does not end: reboot the "
+                    "device if the file stays without an answer.")
         if by == "recheck":
             return ("Self-heal will check the wedge again after {0}: immediately before restarting "
                     "it could not confirm the stall ({1}). Restart the LocalServer backend "
@@ -1510,6 +1554,7 @@ class LoadWatchdog:
         # Step 6: activity.
         sampling = any(now - mono >= ACTIVITY_SAMPLE_AFTER_S for mono, _w in since.values())
         stubs_of: Dict[str, int] = collections.Counter()
+        gpu_unanswered_for_s = None
         if sampling:
             try:
                 sample = sample_stubs(self._proc_root, self.repo_dir)
@@ -1533,6 +1578,8 @@ class LoadWatchdog:
                 # No reading (the reads failed or got no answer): no sample.
                 if value is not None:
                     self._gpu_samples.append((now, value))
+                # The latest read got no answer: rule 7a (D7).
+                gpu_unanswered_for_s = self._gpu_reader.unanswered_for_s()
         else:
             self._cpu_samples.clear()
         while self._gpu_samples and self._gpu_samples[0][0] < now - ACTIVITY_WINDOW_S:
@@ -1540,7 +1587,8 @@ class LoadWatchdog:
         covered = bool(self._cpu_samples) and now - self._cpu_samples[0][0] >= ACTIVITY_WINDOW_S
         cpu = window_cpu(list(self._cpu_samples), loading_names) if covered else 0.0
         gpu = GpuWindow(available=bool(self.gpu_node and self._gpu_samples),
-                        max_permille=max((v for _t, v in self._gpu_samples), default=None))
+                        max_permille=max((v for _t, v in self._gpu_samples), default=None),
+                        unanswered_for_s=gpu_unanswered_for_s)
         loading = {name: LoadingModel(since[name][0], since[name][1], stubs_of.get(name, 0))
                    for name in loading_names}
         # Step 8 (detection part): the verdict.
@@ -1774,6 +1822,14 @@ class LoadWatchdog:
                     "long model load such as a TensorRT engine build. Restart the LocalServer "
                     "backend manually to clear the wedge now. Re-checking every 30s", loading,
                     (decision.gpu_max_permille or 0) / 10.0)
+            elif key == "gpu_unanswered":
+                logger.warning(
+                    "SELF-HEAL deferred: the Triton model load is wedged (models LOADING: %s); "
+                    "waiting because the GPU load file %s has given no answer for %s, which can "
+                    "mean a power transition of the GPU that does not end. A backend restart does "
+                    "not end one: reboot the device if the file stays without an answer. "
+                    "Re-checking every 30s", loading, self.gpu_node,
+                    fmt_dur(decision.gpu_unanswered_for_s))
             elif key == "runs":
                 logger.warning(
                     "SELF-HEAL deferred: the Triton model load is wedged (models LOADING: %s); "
@@ -1954,6 +2010,8 @@ class LoadWatchdog:
             return "the vLLM model {0} is {1}".format(decision.vllm_model, decision.vllm_state)
         if kind == DECISION_DEFERRED and decision.deferred_by == "gpu":
             return "the GPU was busy (up to {0:.1f}%)".format((decision.gpu_max_permille or 0) / 10.0)
+        if kind == DECISION_DEFERRED and decision.deferred_by == "gpu_unanswered":
+            return "the GPU load file {0} gives no answer".format(self.gpu_node)
         if kind == DECISION_IDLE:
             before = previous.verdict.stalled if previous else ()
             for name in before:
@@ -1979,8 +2037,8 @@ class LoadWatchdog:
         self._set_decision(replace(decision, recovery=recovery))
 
     def _defer_at_commit(self, decision: SelfHealDecision, reason: str) -> None:
-        holdoff = decision.kind == DECISION_DEFERRED and decision.deferred_by in ("vllm", "gpu",
-                                                                                 "recheck")
+        holdoff = decision.kind == DECISION_DEFERRED and decision.deferred_by in (
+            "vllm", "gpu", "gpu_unanswered", "recheck")
         logger.warning(
             "SELF-HEAL deferred at commit: %s; the quiesce ends and continuous workflows resume%s",
             reason, ". Not quiescing again for 5m" if holdoff else "")

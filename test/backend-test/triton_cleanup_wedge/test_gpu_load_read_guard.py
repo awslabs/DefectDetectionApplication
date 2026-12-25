@@ -23,7 +23,9 @@ reading.
   The read is skipped. Once the 5-minute window holds no reading the GPU
   signal is unavailable, as on a device without the file: the stall verdict
   is the same and self-heal is not deferred for GPU load. A reading that is
-  still in the window counts as before.
+  still in the window counts as before. While the file gives no answer,
+  self-heal does not restart the backend: that rule has its tests in
+  ``test_self_heal_gpu_unanswered.py``.
 * **Unchanged.** A file that answers is read as before, and a device
   without the file reads nothing.
 
@@ -57,8 +59,8 @@ AT_ONCE_S = 0.25
 
 NO_ANSWER = ("The GPU load file {path} gave no answer within {limit}s ({why}); the watchdog goes "
              "on without a GPU reading and tries the file again at every sample. The stall verdict "
-             "does not use the GPU, and self-heal is not deferred for GPU load while the last 5m "
-             "hold no reading")
+             "does not use the GPU, and self-heal does not restart the backend while the file gives "
+             "no answer")
 
 
 def waiting_reads():
@@ -303,7 +305,8 @@ def test_the_samplers_give_a_file_up_without_a_reader_of_the_caller(tmp_path, si
 
 # ---------------------------------------------- the watchdog without a reading
 
-def test_without_a_reading_the_watchdog_decides_as_on_a_device_without_the_file(scenario, silence):
+def test_without_a_reading_the_watchdog_finds_the_stall_as_a_device_without_the_file_does(
+        scenario, silence):
     without_file = scenario(root="without-file")
     silent_file = scenario(root="silent-file")
     load = write_gpu_node(silent_file.sys)
@@ -314,16 +317,23 @@ def test_without_a_reading_the_watchdog_decides_as_on_a_device_without_the_file(
         view = s.watchdog.view
         return view.stalled, view.decision.kind, view.decision.deferred_by
 
-    for number in range(1, 33):
-        assert tick(silent_file) == tick(without_file), "tick {0}".format(number)
+    for number in range(1, 31):
+        assert tick(silent_file) == tick(without_file) == ((), "idle", None), (
+            "tick {0}".format(number))
+    for s in (silent_file, without_file):
+        s.ticks(1)
 
     assert silent_file.watchdog.gpu_node == load
     assert without_file.watchdog.gpu_node is None
     for s in (silent_file, without_file):
-        # Stalled after 15 minutes, and healed: no GPU reading defers it.
+        # Stalled after 15 minutes: the verdict does not use the GPU.
         assert s.watchdog.view.stalled == (MODEL,)
         assert s.watchdog.view.health[MODEL].gpu_max_permille is None
-        assert s.killer.calls == [(os.getpid(), signal.SIGTERM)]
+    # Without the file no GPU reading defers the restart. While the file gives
+    # no answer, self-heal does not restart the backend (D7 rule 7a).
+    assert without_file.killer.calls == [(os.getpid(), signal.SIGTERM)]
+    assert silent_file.killer.calls == []
+    assert silent_file.watchdog.view.decision.deferred_by == "gpu_unanswered"
     assert len(waiting_reads()) == 1
 
 
@@ -341,10 +351,13 @@ def test_a_reading_in_the_window_counts_until_it_leaves_the_window(scenario, sil
     assert s.watchdog.view.health[MODEL].gpu_max_permille == 900
     assert s.killer.calls == []
 
-    # Then no reading is left: the GPU signal is unavailable and defers nothing.
+    # Then no reading is left: the GPU signal is unavailable and defers nothing
+    # for GPU load. What holds the restart back now is that the file gives no
+    # answer (D7 rule 7a).
     s.ticks(3)
     assert s.watchdog.view.health[MODEL].gpu_max_permille is None
-    assert s.killer.calls == [(os.getpid(), signal.SIGTERM)]
+    assert s.watchdog.view.decision.deferred_by == "gpu_unanswered"
+    assert s.killer.calls == []
 
 
 def test_the_watchdog_reads_the_gpu_again_once_the_file_answers(scenario, silence, caplog):

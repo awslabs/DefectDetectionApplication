@@ -36,9 +36,6 @@ so the call under test is still waiting for the file after
 file answers again when the test ends, so a failing run reports the hang
 instead of hanging with it.
 """
-import os
-import signal
-
 import pytest
 
 from dda_triton import load_watchdog as lw
@@ -168,6 +165,9 @@ def test_the_recheck_before_a_self_heal_does_not_wait_for_the_gpu_load_file(devi
         "the tick that re-checks before a self-heal has not returned after {0:.0f}s: it waits "
         "for the GPU's load file".format(HANG_AFTER_S))
     assert to_stall.error is None
-    # The GPU showed no load while it answered, so nothing defers the restart.
-    assert s.watchdog.signalled
-    assert s.killer.calls == [(os.getpid(), signal.SIGTERM)]
+    # The GPU showed no load while it answered, so the watchdog went as far as
+    # the re-check. There the file gives no answer, which holds the restart
+    # back (D7 rule 7a, test_self_heal_gpu_unanswered.py).
+    assert not s.watchdog.signalled
+    assert s.killer.calls == []
+    assert s.watchdog.view.decision.deferred_by == "gpu_unanswered"
