@@ -326,7 +326,7 @@ The floor turns on three node families for the architecture: RTSP sources, RTMP 
 
 Component version validated: `aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.0, the build of task 16, as installed on the device (image `sha256:af9e8c2a...`; in it Triton 2.63.0, GStreamer 1.24.2, FFmpeg 8.1.1, PyAV 17.1.0), with the model component `model-resnet18-cam-detector-arm64-cuda` 1.0.0 of 16.4. Nothing was built for this task.
 
-The floor entry `arm64_nvidia: 1.0.0` is kept with the limit recorded. That was the owner's choice at the pause after the failed check: repeat the checks with the time service stopped and, if they pass, keep the entry and record the failure and the clock finding.
+The floor entry `arm64_nvidia: 1.0.0` is kept in this change with the limit recorded. Whether it stays with this limit is the owner's decision, and as of 2026-12-25 it is open. At the pause of 2026-12-25 00:50, after the failed check, the owner was asked to choose: keep the entry and record the limit, take the entry out, or have the checks repeated with the time service stopped. The owner chose the repeat, which says nothing about the entry, and the run ended with the entry kept because the repeated checks passed. After the run the question was put to the owner again, on 2026-12-25, and it is not answered. Evidence: `pause-3-message.txt`, `verification-log.md` ("Paused again") and `owner-actions-2026-12-25.md` in the evidence folder.
 
 ### The Portal
 
