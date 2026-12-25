@@ -14,4 +14,4 @@
 # README.md "llama.cpp engine in the amd64Nvidia image".
 #
 # Columns: <target> <release tag> <commit>
-x86_64_nvidia n6.1.1 e38092ef9395d7049f871ef4d5411eb410e283e0
+x86_64_nvidia n6.1.7 64f08760e20e4b48b5278f1cc1f8829f3c198f5c
