@@ -818,7 +818,13 @@ export class ComputeStack extends cdk.Stack {
     // that ran the feature on the Reference_Device of the
     // arm64-nvidia-support spec (Requirements 9.2 and 9.5 there, task 17).
     // The verification record is
-    // .kiro/specs/arm64-nvidia-support/verification-notes.md, "Task 17".
+    // .kiro/specs/arm64-nvidia-support/verification-notes.md, "Task 17". It
+    // carries a limit: with the device as it is, the backend crashed twice
+    // under a continuous workflow, each time at a step of the device's wall
+    // clock during a model call, and the checks of deployed workflows passed
+    // with the device's time service stopped. The fault is in the model
+    // runtime of 1.0.0, holds for every workflow with a model, and is not
+    // fixed. The owner chose to keep the entry with the limit recorded.
     // Every build of that lineage is newer than the feature and its task 28
     // fixes, so the entry equals the lineage floor.
     // arm64_cpu is left out on purpose (owner decision 2026-09-30: skip plain
