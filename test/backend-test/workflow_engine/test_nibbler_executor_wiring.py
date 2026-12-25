@@ -24,8 +24,9 @@
   ``failure`` with the reason, and the other binding's node is
   ``success``.
 - In anomaly mode the verdict reaches the post-run handler flat, and an
-  output binding behind the node can use the node's text. The output loop
-  skips the node's own binding.
+  output binding behind the node can use the node's text, also beside
+  other text in a text template. The output loop skips the node's own
+  binding.
 
 Uses the executor harness of test_llm_executor_wiring.py and the
 capturing pipeline manager of test_node_frame_persistence.py.
@@ -548,3 +549,36 @@ class TestRunAgainstTheStandIn:
         assert not [
             record.getMessage() for record in caplog.records
             if "unknown executor binding" in record.getMessage()]
+
+    def test_a_text_template_renders_a_verdict_answer_beside_other_text(
+        self, tmp_path, session_factory, server
+    ):
+        """``{nibbler.<nodeId>.generated_text}`` beside other text, in the
+        text ``payload_template`` of a publish behind the node, with an
+        answer that holds a JSON object, as every answer does in which
+        anomaly mode finds a verdict. The answer is published as it is,
+        braces included. While ``render_template`` formatted the braces
+        of a value as part of the template, this publish failed with
+        ``Invalid format specifier`` and the run ended as failed."""
+        server.script_completion(VERDICT_ANSWER)
+        publisher = RecordingPublisher()
+        nibbler = nibbler_binding("nib1", server.base_url, anomaly_mode=True)
+        nibbler["downstreamNodeIds"] = ["mqtt1"]
+        document = make_document([
+            nibbler,
+            mqtt_binding(
+                "mqtt1", "nib1", "Verdict: {nibbler.nib1.generated_text}"),
+        ])
+
+        run_executor(
+            session_factory, tmp_path, document,
+            post_run_handler=OutputBindingProcessor(
+                mqtt_publisher=publisher))
+
+        assert get_execution(session_factory).status == \
+            EXECUTION_STATUS_COMPLETED
+        assert publisher.published == [
+            ("plant/line1/result", "Verdict: " + VERDICT_ANSWER)]
+        status = node_status(session_factory)
+        assert status["nib1"]["status"] == "success"
+        assert status["mqtt1"]["status"] == "success"
