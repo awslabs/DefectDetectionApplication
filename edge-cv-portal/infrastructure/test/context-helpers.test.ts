@@ -69,6 +69,8 @@ const DEFAULTS = [
     fn: nibblerInferenceFloorDefault,
     envVar: 'NIBBLER_INFERENCE_FLOOR',
     parameter: NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
+    contextKey: 'nibblerInferenceMinLocalServerVersions',
+    withoutIt: 'the Portal gets no Nibbler Inference floor and refuses every workflow with a nibbler_inference node',
   },
 ];
 

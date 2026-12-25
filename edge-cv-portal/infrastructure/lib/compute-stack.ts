@@ -778,9 +778,9 @@ export class ComputeStack extends cdk.Stack {
       // packager and for the pre-submit deployment gate:
       // deployments.local_server_component_arch classifies an installed
       // .amd64Nvidia as x86_64_nvidia, so for a GPU device the gate reads the
-      // x86_64_nvidia key of this map, and of the stream, Seg and Layout
-      // floor maps below where they carry one. A feature floor map without
-      // an x86_64_nvidia entry holds a GPU device to its x86_64 entry
+      // x86_64_nvidia key of this map, and of the stream, Seg, Layout and
+      // Nibbler floor maps below where they carry one. A feature floor map
+      // without an x86_64_nvidia entry holds a GPU device to its x86_64 entry
       // (deployments._feature_floor_entry), as the gate did for every x86
       // device before it told the two builds apart; the packager refuses
       // the feature for x86_64_nvidia until the map has an entry of that
@@ -949,8 +949,9 @@ export class ComputeStack extends cdk.Stack {
     // with a nibbler_inference node is refused for every arch with
     // NIBBLER_INFERENCE_UNSUPPORTED_ARCH. Carried by the same two Lambdas as
     // the Layout_Check floor. An x86_64_nvidia key in the configured map is
-    // read by the packager alone until the gate's classification changes (the
-    // x86_64 / x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above).
+    // read by the packager and by the gate. Without one the gate holds a
+    // device that runs .amd64Nvidia to the x86_64 value (the x86_64 /
+    // x86_64_nvidia note at WORKFLOW_MIN_LOCAL_SERVER_VERSIONS above).
     const nibblerInferenceFeatureFloorEnvironment = {
       WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS: JSON.stringify(
         parseNibblerInferenceFloor(this.node.tryGetContext('nibblerInferenceMinLocalServerVersions')),

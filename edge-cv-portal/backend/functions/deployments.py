@@ -3633,9 +3633,11 @@ def nibbler_inference_feature_floor_for(arch):
     None is a rejection, never a pass, for the reason stream_feature_floor_
     for gives. Mirrors the packager's min_local_server_version_for(arch,
     nibbler_inference=True), which raises PackagingError in the same
-    situation.
+    situation, with the same exception for the x86 GPU build
+    (_feature_floor_entry).
     """
-    return WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS.get(arch)
+    return _feature_floor_entry(
+        WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS, arch)
 
 
 def check_local_server_compatibility(greengrass_client, thing_names,

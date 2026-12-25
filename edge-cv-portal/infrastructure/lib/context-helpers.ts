@@ -543,16 +543,29 @@ export function parseLayoutCheckFloor(value: unknown): Record<string, string> {
 /** The default `nibblerInferenceMinLocalServerVersions` context: env
  *  `NIBBLER_INFERENCE_FLOOR` (distinct from the Lambda variable, so a
  *  developer's shell cannot leak into the infra tests), then
- *  {@link NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER}. */
+ *  {@link NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER}. `warn` gets the
+ *  {@link floorReadWarning} of a read that failed. */
 export function nibblerInferenceFloorDefault(
   env: Record<string, string | undefined>,
   readSsmParameter: (name: string) => string | undefined,
+  warn?: (message: string) => void,
 ): string | undefined {
   return minVersionsFloorDefault(
     'NIBBLER_INFERENCE_FLOOR',
     NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
     env,
     readSsmParameter,
+    warn &&
+      ((reason) =>
+        warn(
+          floorReadWarning(
+            'nibblerInferenceMinLocalServerVersions',
+            'NIBBLER_INFERENCE_FLOOR',
+            NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
+            'the Portal gets no Nibbler Inference floor and refuses every workflow with a nibbler_inference node',
+            reason,
+          ),
+        )),
   );
 }
 

@@ -9,8 +9,8 @@ with an ``x86_64_nvidia`` entry alone it refused every such device, and
 with both entries it compared the GPU build's version with the CPU build's
 number.
 
-Covered here, for the lineage floor and the three feature floors (stream
-camera and scene analytics, RF-DETR-Seg, Layout Check):
+Covered here, for the lineage floor and the four feature floors (stream
+camera and scene analytics, RF-DETR-Seg, Layout Check, Nibbler Inference):
 
 1. the classification: each LocalServer component the packager names maps
    back to the packager's arch id, so gate and packager read one key;
@@ -82,6 +82,9 @@ FEATURE_FLOORS = (
     Floor("layout_check", "LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS",
           "WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS",
           "layout_check", "has_layout_check"),
+    Floor("nibbler_inference", "NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS",
+          "WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS",
+          "nibbler_inference", "has_nibbler_inference"),
 )
 ALL_FLOORS = (LINEAGE,) + FEATURE_FLOORS
 
@@ -342,7 +345,8 @@ def just_below(version):
 
 
 #: The feature floors compute-stack.ts carries a literal for. The Layout
-#: Check floor is per-deployment configuration and has none.
+#: Check floor and the Nibbler Inference floor are per-deployment
+#: configuration and have none.
 FLOORS_WITH_A_COMMITTED_LITERAL = tuple(
     floor for floor in FEATURE_FLOORS if floor.name in ("stream", "rfdetr_seg"))
 

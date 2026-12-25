@@ -65,7 +65,7 @@ function readSsmParameter(name: string): string {
 // enter the default context. A floor parameter that cannot be read, for another
 // reason than not existing, is reported with a warning that names it, and the
 // deploy goes on with the floor's default (iam/portal-installer-policy.json
-// allows both reads).
+// allows the three reads).
 const defaultContext: Record<string, string> = {};
 const detectorExportImageFallback = detectorExportImageDefault(process.env, readSsmParameter);
 if (detectorExportImageFallback) defaultContext.detectorExportImage = detectorExportImageFallback;
@@ -78,7 +78,7 @@ const rfDetrSegFloorFallback = rfDetrSegFloorDefault(process.env, readSsmParamet
 if (rfDetrSegFloorFallback !== undefined) {
   defaultContext.rfdetrSegMinLocalServerVersions = rfDetrSegFloorFallback;
 }
-const nibblerInferenceFloorFallback = nibblerInferenceFloorDefault(process.env, readSsmParameter);
+const nibblerInferenceFloorFallback = nibblerInferenceFloorDefault(process.env, readSsmParameter, warnFloorRead);
 if (nibblerInferenceFloorFallback !== undefined) {
   defaultContext.nibblerInferenceMinLocalServerVersions = nibblerInferenceFloorFallback;
 }
