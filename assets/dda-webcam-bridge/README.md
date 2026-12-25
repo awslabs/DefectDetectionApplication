@@ -21,16 +21,16 @@ The bridge is two programs that are not part of DDA and not in this repository. 
 | Program | Tested version | Archive | SHA-256 of the archive |
 |---------|----------------|---------|------------------------|
 | `mediamtx.exe`, the RTSP server | [MediaMTX v1.23.0](https://github.com/bluenviron/mediamtx/releases/tag/v1.23.0) | `mediamtx_v1.23.0_windows_amd64.zip` | `4bd2a2d5347c9644faa1479aacfb6bd7d376870f4b27a60de829ac8d3c5a1534` |
-| `ffmpeg.exe`, which captures the webcam and encodes it | FFmpeg n9.1 for Windows on Arm, from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-24-14-01) | `ffmpeg-n9.1-58-gdc3fa0e87b-winarm64-gpl-9.1.zip` | `27337db6a18fbf7dcada89ae31ee513b1729ad04c4f3aaf6728183e14db5625d` |
+| `ffmpeg.exe`, which captures the webcam and encodes it | FFmpeg n9.1 for Windows on Arm, from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45) | `ffmpeg-n9.1-7-gb19b76de55-winarm64-gpl-9.1.zip` | `aacf1a4bb73a3da118361d0a7e02dc9a3ebbd805b9218994b1a1cfad2579b73f` |
 
 - The MediaMTX program is an x64 program and runs emulated on Windows on Arm.
 - Each program comes under its own license, which is in its archive (`LICENSE`, `LICENSE.txt`).
 - Other versions of the two programs have not been tried. `mediamtx.yml` is written for MediaMTX v1.23.0.
 
-**The FFmpeg archive in the table is a daily build.** FFmpeg-Builds keeps a daily build only until 14 newer ones exist, so the release the table links to, and with it the archive with that checksum, is removed about two weeks after 2026-12-24. From then on:
+**The FFmpeg archive in the table is the last build of November 2026.** FFmpeg-Builds keeps the last build of each month for two years ([its retention policy](https://github.com/FFmpeg-Builds/FFmpeg-Builds#release-retention-policy)), so the release the table links to, and with it the archive with that checksum, stays until about November 2028. On the test laptop the bridge ran with this build once, on 2026-12-25: started with this folder's `start-webcam-bridge.cmd` and `mediamtx.yml`, it gave DDA the webcam's stream at 1920x1080, and a triggered run of a deployed workflow completed on a webcam frame.
 
-- Take the archive whose name ends in `winarm64-gpl-9.1.zip` from the project's [`latest` release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest), where it is `ffmpeg-n9.1-latest-winarm64-gpl-9.1.zip` and is replaced with every build, or from the last release of a month, November 2026 or later, which the project keeps for two years ([all releases](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases)).
-- That archive is another build of the same FFmpeg release line, 9.1. It is not the tested build and has not been tried with the bridge, and its checksum is not the one in the table: each release lists the checksums of its archives in its `checksums.sha256` file.
+- **Every other check and every measurement was made with a newer build of the same release line, 9.1:** `ffmpeg-n9.1-58-gdc3fa0e87b-winarm64-gpl-9.1.zip` (SHA-256 `27337db6a18fbf7dcada89ae31ee513b1729ad04c4f3aaf6728183e14db5625d`) of the release [`autobuild-2026-12-24-14-01`](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-24-14-01). That one is a daily build. FFmpeg-Builds keeps a daily build only until 14 newer ones exist, so its release is removed about 2027-01-07.
+- **No other build has been tried with the bridge.** The project's [`latest` release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest) has the newest build of the release line as `ffmpeg-n9.1-latest-winarm64-gpl-9.1.zip` and replaces it with every build, and the last release of a later month has another ([all releases](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases)). Each release lists the checksums of its archives in its `checksums.sha256` file.
 - The bridge needs two things from an FFmpeg build: the DirectShow input (`dshow`), which reads the webcam, and the `libx264` encoder. The `gpl` builds have both.
 
 ## Set up
