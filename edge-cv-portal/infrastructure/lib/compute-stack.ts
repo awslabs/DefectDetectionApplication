@@ -825,7 +825,10 @@ export class ComputeStack extends cdk.Stack {
     // workflows passed with the device's time service stopped. The fault is
     // in the model runtime of 1.0.0 and is not fixed. Every workflow with a
     // model makes the same call, so it is not specific to this feature. The
-    // entry is kept with the limit recorded.
+    // owner decided on 2026-12-25 that the entry stays with the limit
+    // recorded (owner-decision-floor-2026-12-25.md in the record's evidence
+    // folder). The fault is tracked in
+    // .kiro/specs/triton-python-stub-clock-step-crash/bugfix.md.
     // Every build of that lineage is newer than the feature and its task 28
     // fixes, so the entry equals the lineage floor.
     // arm64_cpu is left out on purpose (owner decision 2026-09-30: skip plain
