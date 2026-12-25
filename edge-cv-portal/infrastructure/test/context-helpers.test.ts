@@ -2,9 +2,11 @@
  * Example-level tests for the per-deployment LocalServer floor helpers of
  * `lib/context-helpers.ts` (car-assembly-check tasks 12.2 and 12.5; design §7,
  * DD9): the env-then-SSM context defaults and the floor-map parser, for the
- * Layout_Check key and the RF-DETR-Seg key. Zero CDK imports, zero synth cost;
- * the template consequences are pinned by layout-check-infra.test.ts and
- * rfdetr-seg-infra.test.ts.
+ * Layout_Check key and the RF-DETR-Seg key, and the warning of a parameter
+ * read that failed. Zero CDK imports, zero synth cost; the template
+ * consequences are pinned by layout-check-infra.test.ts and
+ * rfdetr-seg-infra.test.ts, the real app's reads by
+ * floor-ssm-parameters.test.ts.
  */
 import {
   LAYOUT_CHECK_FLOOR_SSM_PARAMETER,
@@ -15,6 +17,7 @@ import {
   parseLayoutCheckFloor,
   parseMinVersionsFloor,
   rfDetrSegFloorDefault,
+  ssmReadFailure,
 } from '../lib/context-helpers';
 
 const ssmReturning = (value: string) => {
@@ -28,6 +31,18 @@ const ssmReturning = (value: string) => {
 const ssmFailing = () => {
   throw new Error('ParameterNotFound');
 };
+/** What `execFileSync('aws', ...)` throws when the CLI exits with an error: its stderr on the error. */
+const cliError = (stderr: string) =>
+  Object.assign(new Error(`Command failed: aws ssm get-parameter\n${stderr}`), { status: 254, stderr });
+const cliFailing = (stderr: string) => () => {
+  throw cliError(stderr);
+};
+const ACCESS_DENIED =
+  '\nAn error occurred (AccessDeniedException) when calling the GetParameter operation: User: ' +
+  'arn:aws:sts::111111111111:assumed-role/DDAInstaller/deploy is not authorized to perform: ssm:GetParameter ' +
+  'on resource: arn:aws:ssm:us-east-1:111111111111:parameter/dda-portal/a-floor because no identity-based ' +
+  'policy allows the ssm:GetParameter action\n';
+const PARAMETER_NOT_FOUND = '\nAn error occurred (ParameterNotFound) when calling the GetParameter operation: \n';
 
 const DEFAULTS = [
   {
@@ -35,12 +50,16 @@ const DEFAULTS = [
     fn: layoutCheckFloorDefault,
     envVar: 'LAYOUT_CHECK_FLOOR',
     parameter: LAYOUT_CHECK_FLOOR_SSM_PARAMETER,
+    contextKey: 'layoutCheckMinLocalServerVersions',
+    withoutIt: 'the Portal gets no Layout Check floor and refuses every workflow with a layout_check node',
   },
   {
     name: 'rfDetrSegFloorDefault',
     fn: rfDetrSegFloorDefault,
     envVar: 'RFDETR_SEG_FLOOR',
     parameter: RFDETR_SEG_FLOOR_SSM_PARAMETER,
+    contextKey: 'rfdetrSegMinLocalServerVersions',
+    withoutIt: 'the Portal gets the RF-DETR-Seg floor committed in lib/compute-stack.ts, whatever the parameter holds',
   },
 ];
 
@@ -63,7 +82,7 @@ describe('the floor SSM parameters', () => {
   });
 });
 
-describe.each(DEFAULTS)('$name (env, then SSM)', ({ fn, envVar, parameter }) => {
+describe.each(DEFAULTS)('$name (env, then SSM)', ({ fn, envVar, parameter, contextKey, withoutIt }) => {
   const VALUE = '{"arm64_jp5":"1.0.4"}';
   const OTHER = '{"arm64_jp5":"1.0.9"}';
 
@@ -101,6 +120,93 @@ describe.each(DEFAULTS)('$name (env, then SSM)', ({ fn, envVar, parameter }) => 
   test('is the generic helper with its own variable and parameter', () => {
     const ssm = ssmReturning(OTHER);
     expect(fn({}, ssm.read)).toBe(minVersionsFloorDefault(envVar, parameter, {}, ssm.read));
+  });
+
+  test('a denied read gives no default and one warning: the parameter, the reason, what happens instead', () => {
+    const warnings: string[] = [];
+    expect(fn({}, cliFailing(ACCESS_DENIED), (message) => warnings.push(message))).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    const [warning] = warnings;
+    expect(warning).toContain(`Could not read the SSM parameter ${parameter}: An error occurred (AccessDeniedException)`);
+    expect(warning).toContain('is not authorized to perform: ssm:GetParameter');
+    expect(warning).toContain(`unless the CDK context sets ${contextKey} (-c or cdk.json), ${withoutIt}.`);
+    expect(warning).toContain(`The shell variable ${envVar} sets the floor without the parameter.`);
+    expect(warning).toContain('iam/portal-installer-policy.json');
+    expect(warning).toContain('iam/setup-account.sh portal');
+    expect(warning).not.toContain('\n');
+  });
+
+  test('a parameter that does not exist is not reported', () => {
+    const warnings: string[] = [];
+    expect(fn({}, cliFailing(PARAMETER_NOT_FOUND), (message) => warnings.push(message))).toBeUndefined();
+    expect(fn({}, ssmFailing, (message) => warnings.push(message))).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+
+  test('a value, "None" and blank are not reported, and SSM is not read behind the shell variable', () => {
+    const warnings: string[] = [];
+    const warn = (message: string) => warnings.push(message);
+    expect(fn({}, ssmReturning(OTHER).read, warn)).toBe(OTHER);
+    expect(fn({}, ssmReturning('None').read, warn)).toBeUndefined();
+    expect(fn({}, ssmReturning('  ').read, warn)).toBeUndefined();
+    expect(fn({ [envVar]: VALUE }, cliFailing(ACCESS_DENIED), warn)).toBe(VALUE);
+    expect(warnings).toEqual([]);
+  });
+
+  test('a failed read without a warn function is still no default', () => {
+    expect(fn({}, cliFailing(ACCESS_DENIED))).toBeUndefined();
+  });
+});
+
+describe('ssmReadFailure', () => {
+  test('a parameter that does not exist is no failure', () => {
+    expect(ssmReadFailure(cliError(PARAMETER_NOT_FOUND))).toBeUndefined();
+    expect(ssmReadFailure(new Error('ParameterNotFound'))).toBeUndefined();
+  });
+
+  test('a denied read is the error of the CLI on one line', () => {
+    const reason = ssmReadFailure(cliError(ACCESS_DENIED));
+    expect(reason).toBe(ACCESS_DENIED.trim());
+    expect(reason).not.toContain('\n');
+  });
+
+  test('several lines become one, and a closing period goes', () => {
+    const stderr = 'Unable to locate credentials.\n  You can configure credentials by running "aws configure".\n';
+    expect(ssmReadFailure(cliError(stderr))).toBe(
+      'Unable to locate credentials. You can configure credentials by running "aws configure"',
+    );
+  });
+
+  test('without output of the CLI the reason is the message of the error', () => {
+    const missingCli = Object.assign(new Error('spawnSync aws ENOENT'), { code: 'ENOENT' });
+    expect(ssmReadFailure(missingCli)).toBe('spawnSync aws ENOENT');
+    expect(ssmReadFailure(Object.assign(new Error('Command failed: aws'), { stderr: '  \n' }))).toBe(
+      'Command failed: aws',
+    );
+    expect(ssmReadFailure('the read failed')).toBe('the read failed');
+  });
+
+  test('an error that starts with "aws: [ERROR]:", as newer versions of the CLI print it', () => {
+    const noCredentials =
+      'aws: [ERROR]: An error occurred (NoCredentials): Unable to locate credentials. ' +
+      'You can configure credentials by running "aws login".\n';
+    expect(ssmReadFailure(cliError(noCredentials))).toBe(noCredentials.trim().slice(0, -1));
+    expect(ssmReadFailure(cliError(`aws: [ERROR]: ${PARAMETER_NOT_FOUND.trim()}\n`))).toBeUndefined();
+  });
+
+  test('a long output is cut', () => {
+    const reason = ssmReadFailure(cliError('x'.repeat(5000)));
+    expect(reason).toBe(`${'x'.repeat(600)}...`);
+  });
+
+  test('minVersionsFloorDefault hands the reason to its reporter', () => {
+    const reasons: string[] = [];
+    expect(
+      minVersionsFloorDefault('A_FLOOR', '/dda-portal/a-floor', {}, cliFailing(ACCESS_DENIED), (reason) =>
+        reasons.push(reason),
+      ),
+    ).toBeUndefined();
+    expect(reasons).toEqual([ACCESS_DENIED.trim()]);
   });
 });
 
