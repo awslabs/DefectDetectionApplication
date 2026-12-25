@@ -75,6 +75,7 @@ from workflow_core.serializer import (
     WorkflowGraph,
     graph_to_document,
 )
+from workflow_core.text_template import text_template_problem
 from workflow_core.validator import (
     CODE_V1_NO_INPUT_NODE,
     CODE_V1_NO_OUTPUT_NODE,
@@ -88,6 +89,7 @@ from workflow_core.validator import (
     check_parameter_value,
     is_parameter_value_valid,
 )
+from workflow_core.validator.checks import TEXT_TEMPLATE_PARAMETERS
 
 __all__ = [
     "graph_strategy",
@@ -428,7 +430,17 @@ def node_parameters_strategy(draw, descriptor, forced: Optional[Dict[str, Any]] 
         omission_valid = check_parameter_value(parameter, parameter.default) is None
         if omission_valid and draw(st.booleans()):
             continue
-        value = draw(valid_parameter_value_strategy(parameter))
+        strategy = valid_parameter_value_strategy(parameter)
+        # A text template of an output node that the device can render
+        # for no run values is an error (TEXT_TEMPLATE_UNRENDERABLE), and
+        # a freely drawn text with a brace in it usually is one. Valid
+        # graphs get a template that renders;
+        # test_validator_text_templates.py exercises the others directly.
+        if TEXT_TEMPLATE_PARAMETERS.get(
+                getattr(descriptor, "type_id", None)) == parameter.name:
+            strategy = strategy.filter(
+                lambda value: text_template_problem(value) is None)
+        value = draw(strategy)
         assert is_parameter_value_valid(parameter, value)
         parameters[parameter.name] = value
 

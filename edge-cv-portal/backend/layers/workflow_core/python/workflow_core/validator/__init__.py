@@ -18,6 +18,7 @@ from .checks import (
     CODE_MODEL_REF_UNRESOLVED,
     CODE_MQTT_PAYLOAD_TEMPLATE_JSON,
     CODE_S3_UPLOAD_SOURCE_NO_BEDROCK,
+    CODE_TEXT_TEMPLATE_UNRENDERABLE,
     CODE_UNKNOWN_NODE_TYPE,
     CODE_V1_NO_INPUT_NODE,
     CODE_V1_NO_OUTPUT_NODE,
@@ -121,6 +122,8 @@ __all__ = [
     "CODE_BEDROCK_REFERENCE_LIST_INVALID",
     "CODE_BEDROCK_REFERENCE_UPLOAD_MISSING",
     "CODE_BEDROCK_REFERENCE_MODEL_UNVERIFIED",
+    # text templates of output nodes
+    "CODE_TEXT_TEMPLATE_UNRENDERABLE",
     # parameter predicate
     "ParameterViolation",
     "check_parameter_value",
