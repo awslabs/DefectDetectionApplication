@@ -823,8 +823,9 @@ export class ComputeStack extends cdk.Stack {
     // under a continuous workflow, each time at a step of the device's wall
     // clock during a model call, and the checks of deployed workflows passed
     // with the device's time service stopped. The fault is in the model
-    // runtime of 1.0.0, holds for every workflow with a model, and is not
-    // fixed. The owner chose to keep the entry with the limit recorded.
+    // runtime of 1.0.0 and is not fixed. Every workflow with a model makes
+    // the same call, so it is not specific to this feature. The owner chose
+    // to keep the entry with the limit recorded (2026-12-25).
     // Every build of that lineage is newer than the feature and its task 28
     // fixes, so the entry equals the lineage floor.
     // arm64_cpu is left out on purpose (owner decision 2026-09-30: skip plain

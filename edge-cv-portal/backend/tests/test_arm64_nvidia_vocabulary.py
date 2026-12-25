@@ -29,7 +29,8 @@ value is spelled here and not read back from the module under test.
    carries ``arm64_nvidia: 1.0.0`` since task 17 (Requirement 9.5): a
    stream camera workflow passes the packager's gate for ``arm64_nvidia``,
    and the pre-submit gate holds a device that runs ``arm64Nvidia`` to
-   that version.
+   that version, which it reads from the ``arm64_nvidia`` key of that
+   floor.
 5. Publish targets (Requirements 7.1, 8.1, 8.2): the platform, LocalServer
    and publish-target maps of the workflow packager and of the model
    publisher.
@@ -446,6 +447,35 @@ class TestStreamCameraFloorIsEntered:
             assert entry["device"] == "thor-wsl2"
             assert entry["local_server_version"] == installed
             assert entry["min_local_server_version"] == "1.0.0"
+
+    @pytest.mark.parametrize("installed,accepted", [
+        ("1.0.4", False), ("1.0.5", True), ("1.0.6", True),
+    ])
+    def test_gate_reads_the_arm64_nvidia_key_of_the_stream_floor(
+            self, deployments, monkeypatch, installed, accepted):
+        """The deployed entry equals the lineage floor, so the refusal above
+        would come out the same from the lineage floor alone. Here every
+        lineage floor and the scalar are 1.0.0, which each device meets, and
+        every other key of the stream floor is out of reach (9.9.9), so the
+        verdict can only come from the arm64_nvidia key of the stream
+        floor."""
+        # Validates: Requirements 9.3, 9.5
+        floors = {arch: "1.0.0" for arch in TARGET_ARCHITECTURES}
+        stream = {arch: "9.9.9" for arch in OTHER_ARCHITECTURES}
+        stream[ARCH] = "1.0.5"
+        monkeypatch.setattr(
+            deployments, "WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS",
+            stream)
+        incompatible = deployments.check_local_server_compatibility(
+            arm64_nvidia_device(installed), ["thor-wsl2"], "1.0.0", floors,
+            stream_features=True)
+        if accepted:
+            assert incompatible == []
+        else:
+            (entry,) = incompatible
+            assert entry["device"] == "thor-wsl2"
+            assert entry["local_server_version"] == installed
+            assert entry["min_local_server_version"] == "1.0.5"
 
 
 # --------------------------------------------------------------------------

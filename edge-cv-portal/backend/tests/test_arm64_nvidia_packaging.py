@@ -26,7 +26,8 @@ variant and on no other. The twin of this file for the x86 GPU build is
    deploys. The same workflow without the feature packages.
 5. The stream camera floor (Requirement 9.5): a stream camera workflow
    packages for ``arm64_nvidia`` under the floors compute-stack.ts deploys,
-   alone and together with ``arm64_jp7``, since task 17 entered the
+   alone and together with ``arm64_jp7``, and so does a workflow whose only
+   feature node is a scene analytics node, since task 17 entered the
    architecture in that floor.
 
 The map-level and gate-level cases are in ``test_arm64_nvidia_vocabulary.py``.
@@ -490,15 +491,19 @@ def published_model_record(name, detection_arch, model_type):
     }
 
 
-def model_definition(model_name, with_layout=False):
+def model_definition(model_name, with_layout=False, with_counter=False):
     """folder -> model_inference -> capture, plus a layout_check node on the
-    model's output when ``with_layout``."""
+    model's output when ``with_layout``, and with a detection_counter node
+    between the model and the capture when ``with_counter``."""
     nodes = [
         ("src", "folder_source", {"location": "/aws_dda/batch-input/"}),
         ("inf", "model_inference", {"modelName": model_name}),
         ("cap", "capture", {"output_path": "/aws_dda/captures"}),
     ]
     connections = [("src", "inf"), ("inf", "cap")]
+    if with_counter:
+        nodes.insert(2, ("count", "detection_counter", {}))
+        connections[1:] = [("inf", "count"), ("count", "cap")]
     if with_layout:
         nodes.append(("layout", "layout_check", {"expected_regions": _REGIONS}))
         connections.append(("inf", "layout"))
@@ -664,3 +669,25 @@ class TestStreamCameraWorkflowPackages:
                 bucket=harness.usecase_bucket)
             assert manifest["targetArch"] == arch
             assert manifest["minLocalServerVersion"] == floor
+
+    def test_scene_analytics_workflow_packages_for_arm64_nvidia(
+            self, env, stack, usecase, monkeypatch):
+        """The floor covers the scene analytics nodes as well. A workflow
+        whose only feature node is a detection counter, behind a detector
+        and with no stream source, packages for arm64_nvidia as a stream
+        feature workflow."""
+        # Validates: Requirements 8.1, 9.5
+        harness = feature_harness(
+            env, stack, monkeypatch,
+            model_definition("car-count", with_counter=True),
+            published_model_record("car-count", "rf_detr",
+                                   "object_detection"))
+        status, payload = harness.package([ARCH])
+        assert status == 201, payload
+        item = harness.version_item()
+        assert item["has_stream_features"] is True
+        assert list(item["packaged_architectures"]) == [ARCH]
+        recipe = registered_recipe(harness)
+        assert recipe["ComponentDependencies"][LOCAL_SERVER][
+            "VersionRequirement"] == ">=1.0.0"
+        assert list(local_server_dependencies(recipe)) == [LOCAL_SERVER]
