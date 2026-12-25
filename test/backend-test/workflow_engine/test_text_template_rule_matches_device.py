@@ -112,7 +112,8 @@ def values_from_the_text(template):
     the rule: every name that follows a brace gets, in turn, a text,
     numbers, a boolean, null, lists and objects whose keys are the keys
     that the template writes in brackets. A key that holds a brace is
-    left out: no run value has one (see the last test of this file)."""
+    left out: the rule takes it for the key of no run value (see the
+    last test of this file)."""
     names = sorted(set(n for n in _NAME_AFTER_A_BRACE.findall(template) if n))
     keys = sorted(set(k for k in _KEY_IN_BRACKETS.findall(template)
                       if k and "{" not in k and "}" not in k))
@@ -351,10 +352,10 @@ def test_validate_reports_no_node_for_a_template_that_renders(template):
 
 def test_a_key_that_holds_a_brace_is_taken_for_no_key_of_a_run_value():
     # str.format reads the text in brackets as a key, braces and all, so
-    # a run value with such a key renders these templates. The rule
-    # reports them all the same: no node of a workflow gives a run value
-    # a key with a brace in it, and what their author meant, the value
-    # of one placeholder as the index of another, never renders.
+    # a run value with such a key renders these templates, and a
+    # trigger's JSON payload can carry any key. The rule reports them
+    # all the same: what their author meant, the value of one
+    # placeholder as the index of another, never renders.
     assert render_template(
         "{items[{width}]}", {"items": {"{width}": "odd"}, "width": 1}) == "odd"
     assert render_template(

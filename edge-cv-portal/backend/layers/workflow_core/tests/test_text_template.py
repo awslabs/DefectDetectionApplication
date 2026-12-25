@@ -111,7 +111,8 @@ class TestKinds:
          "Too many decimal digits in format string"),
         ("{llm.n1.generated_text!r}", "{llm.n1.generated_text!r}",
          "'str' object has no attribute 'n1'"),
-        ("{a[}]}", "{a[}]}", "no run value has a key that holds a brace"),
+        ("{a[}]}", "{a[}]}",
+         "a key that holds a brace is taken for the key of no run value"),
     ])
     def test_a_placeholder_that_no_value_fills(
             self, template, placeholder, detail):

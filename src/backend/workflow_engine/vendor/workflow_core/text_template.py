@@ -38,9 +38,10 @@ Two things to know about the answer:
 - A key that holds a brace is taken for the key of no run value.
   ``str.format`` reads the text in brackets as a key, braces and all,
   so ``{items[{width}]}`` renders when the run value ``items`` is an
-  object with the key ``{width}``. It is reported all the same: no node
-  gives a run value such a key, and what the template's author meant,
-  the value of one placeholder as the index of another, never renders.
+  object with the key ``{width}``. A run value can have such a key: a
+  trigger's JSON payload can carry any key. The template is reported
+  all the same, because what its author meant, the value of one
+  placeholder as the index of another, never renders.
 - A format specification is judged by the Python that runs this module.
   The device's Python may be another version: 3.10, on JetPack 6, does
   not know the ``z`` option of 3.11. Such a template is not reported.
@@ -340,8 +341,11 @@ def _read_name(field: _Field, name: str) -> None:
     for is_attribute, key in field.steps:
         if not is_attribute and isinstance(key, str) and \
                 ("{" in key or "}" in key):
-            # A key with a brace in it is the key of no run value.
-            field.error = "no run value has a key that holds a brace"
+            # A key with a brace in it is taken for the key of no run
+            # value, though a run value can have one (module docstring).
+            field.error = (
+                "a key that holds a brace is taken for the key of no run "
+                "value")
             inside = _PLACEHOLDER_IN_A_KEY.search(key)
             if field.nested is None and inside:
                 field.nested = inside.group(0)
