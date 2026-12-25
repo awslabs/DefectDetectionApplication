@@ -33,6 +33,16 @@
   :func:`build_model_status_snapshot` (the ``dda-model-status`` shadow) and
   :func:`stall_for` (the per-run gate's stall error) read only the published,
   immutable :class:`WatchdogView`.
+* **GPU reads that get no answer.** The kernel answers a read of the Jetson
+  GPU's ``load`` file only once no power transition of the GPU is running,
+  and a driver defect can keep a transition from ending for hours. Every
+  read therefore goes through a :class:`GpuLoadReader`, which gives the file
+  up after :data:`GPU_READ_TIMEOUT_S`, so no read can hold up the thread
+  that starts the watchdog or the watchdog's thread. Without a reading the
+  watchdog goes on as it does after a read that failed: the read is
+  skipped, and once the activity window holds no reading the GPU signal is
+  unavailable, as on a device without the file. The stall verdict never
+  uses the GPU, and an unavailable signal defers no self-heal.
 
 Importing this module has no side effects and imports no ``panorama``.
 """
@@ -72,6 +82,12 @@ GPU_SAMPLE_READS = 5
 GPU_SAMPLE_GAP_S = 0.1
 GPU_ACTIVITY_PERMILLE = 1
 GPU_NODE_NAMES = ("gv11b", "ga10b", "gb10b", "gp10b", "gpu")
+#: How long a caller waits for the GPU's ``load`` file (:class:`GpuLoadReader`).
+GPU_READ_TIMEOUT_S = 2.0
+#: ``power/runtime_status`` of the GPU while one of its power transitions runs.
+GPU_POWER_TRANSITIONS = ("suspending", "resuming")
+GPU_POWER_POLL_S = 0.05
+GPU_READ_THREAD_NAME = "triton-load-watchdog-gpu-read"
 STUB_PROCESS_NAME = "triton_python_backend_stub"
 
 SWITCH_KEY = "ModelLoadSelfHealEnabled"
@@ -258,6 +274,10 @@ class SwitchState:
 
 @dataclass(frozen=True)
 class GpuWindow:
+    """The GPU load of the activity window. It is not ``available`` when no
+    read in the window gave a value: there is no GPU node, the reads failed,
+    or the ``load`` file gave no answer (:class:`GpuLoadReader`)."""
+
     available: bool
     max_permille: Optional[int] = None
 
@@ -462,8 +482,129 @@ def evaluate_wedge(now_mono: float, now_wall: float, loading: Mapping[str, Loadi
 
 # ------------------------------------------------------------------ samplers
 
-def find_gpu_load_node(sys_root: str = "/") -> Optional[str]:
-    """The integrated Jetson GPU's devfreq ``load`` file, or None."""
+class GpuLoadUnanswered(Exception):
+    """The GPU's ``load`` file gave no answer within the time limit."""
+
+
+def _gpu_power_transition(load_path: str) -> Optional[str]:
+    """The power transition that the device of ``load_path`` is in, as its
+    ``power/runtime_status`` names it, else None: also when the status
+    cannot be read."""
+    status_path = os.path.join(os.path.dirname(load_path), "power", "runtime_status")
+    try:
+        with open(status_path, "rb") as handle:
+            status = handle.read(32).decode("ascii", "replace").strip()
+    except OSError:
+        return None
+    return status if status in GPU_POWER_TRANSITIONS else None
+
+
+class _GpuRead:
+    """One look at the ``load`` file, made on a thread of its own: its
+    content, the error of the read, or the power transition during which
+    the file is not read."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.done = threading.Event()
+        self.data: Optional[bytes] = None
+        self.error: Optional[Exception] = None
+        self.transition: Optional[str] = None
+
+    def run(self) -> None:
+        try:
+            with open(self.path, "rb") as handle:
+                self.transition = _gpu_power_transition(self.path)
+                if self.transition is None:
+                    self.data = handle.read(64)
+        except Exception as exc:  # noqa: BLE001 - the caller raises it
+            self.error = exc
+        finally:
+            self.done.set()
+
+
+class GpuLoadReader:
+    """Reads the GPU's ``load`` file for a caller that must not wait for it.
+
+    The kernel answers a read of that file only once no power transition of
+    the GPU is running. It waits for a running one without a time limit and
+    takes no signal meanwhile, and a defect of NVIDIA's ``nvgpu`` driver on
+    JetPack 5 and 6 can keep a transition from ending for hours. So:
+
+    * Every read is made on a thread of its own, and the caller waits for
+      it for at most ``timeout_s``.
+    * While ``power/runtime_status`` beside the file names a transition
+      (:data:`GPU_POWER_TRANSITIONS`), the file is not read, because a read
+      that has started holds its thread until the transition ends. The
+      caller waits for the transition to end, as the read would have, for
+      at most ``timeout_s``. Any other status, and a status that cannot be
+      read, reads the file.
+    * A read that did not come back stays the only one: until it returns no
+      other is started, and what it returns is dropped. Its thread cannot
+      be ended. It is a daemon thread, so the interpreter exits without it,
+      but the kernel keeps the process until the read returns.
+
+    So a call returns within about twice ``timeout_s``. A file that gives no
+    answer raises :class:`GpuLoadUnanswered`. The first time, a WARNING says
+    so, and an INFO when the file answers again. In between, a call looks at
+    the file once and does not wait for a transition. A reader serves one
+    caller at a time.
+    """
+
+    def __init__(self, timeout_s: float = GPU_READ_TIMEOUT_S,
+                 clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep):
+        self._timeout_s = timeout_s
+        self._clock = clock
+        self._sleep = sleep
+        self._outstanding: Optional[_GpuRead] = None
+        self._unanswered_since: Optional[float] = None
+
+    def read(self, path: str) -> bytes:
+        """The first 64 bytes of ``path``. Raises ``OSError`` as a plain read
+        does, and :class:`GpuLoadUnanswered` when the file gives no answer."""
+        if self._outstanding is not None:
+            if not self._outstanding.done.is_set():
+                raise GpuLoadUnanswered(path)
+            self._outstanding = None
+        deadline = self._clock() + self._timeout_s
+        while True:
+            look = _GpuRead(path)
+            threading.Thread(target=look.run, name=GPU_READ_THREAD_NAME, daemon=True).start()
+            if not look.done.wait(self._timeout_s):
+                self._outstanding = look
+                raise self._no_answer(path, "the read has not returned")
+            if look.transition is None:
+                break
+            if self._unanswered_since is not None or self._clock() >= deadline:
+                raise self._no_answer(
+                    path, "the GPU's power status is {0}".format(look.transition))
+            self._sleep(GPU_POWER_POLL_S)
+        if self._unanswered_since is not None:
+            logger.info("The GPU load file %s answers again after %s", path,
+                        fmt_dur(self._clock() - self._unanswered_since))
+            self._unanswered_since = None
+        if look.error is not None:
+            raise look.error
+        return look.data
+
+    def _no_answer(self, path: str, why: str) -> GpuLoadUnanswered:
+        """The error to raise. The first time, the WARNING goes with it."""
+        if self._unanswered_since is None:
+            self._unanswered_since = self._clock()
+            logger.warning(
+                "The GPU load file %s gave no answer within %gs (%s); the watchdog goes on "
+                "without a GPU reading and tries the file again at every sample. The stall "
+                "verdict does not use the GPU, and self-heal is not deferred for GPU load while "
+                "the last 5m hold no reading", path, self._timeout_s, why)
+        return GpuLoadUnanswered(path)
+
+
+def find_gpu_load_node(sys_root: str = "/",
+                       reader: Optional[GpuLoadReader] = None) -> Optional[str]:
+    """The integrated Jetson GPU's devfreq ``load`` file, or None. A file
+    that gives no answer is the node all the same: every sample tries it
+    again."""
     base = os.path.join(sys_root, "sys", "class", "devfreq")
     try:
         entries = sorted(os.listdir(base))
@@ -479,20 +620,24 @@ def find_gpu_load_node(sys_root: str = "/") -> Optional[str]:
         if name not in GPU_NODE_NAMES:
             continue
         load = os.path.join(os.path.realpath(os.path.join(entry_path, "device")), "load")
+        if reader is None:
+            reader = GpuLoadReader()
         try:
-            with open(load, "rb") as handle:
-                handle.read(64)
+            reader.read(load)
+        except GpuLoadUnanswered:
+            return load
         except OSError:
             continue
         return load
     return None
 
 
-def _read_gpu_value(path: str) -> Optional[int]:
+def _read_gpu_value(path: str, reader: GpuLoadReader) -> Optional[int]:
     try:
-        with open(path, "rb") as handle:
-            text = handle.read(64).decode("ascii", "replace").strip()
+        text = reader.read(path).decode("ascii", "replace").strip()
         value = int(text)
+    except GpuLoadUnanswered:
+        return None
     except (OSError, ValueError):
         logger.debug("GPU load read from %s failed or was malformed", path, exc_info=True)
         return None
@@ -504,16 +649,19 @@ def _read_gpu_value(path: str) -> Optional[int]:
 
 def read_gpu_burst(path: Optional[str], reads: int = GPU_SAMPLE_READS,
                    gap_s: float = GPU_SAMPLE_GAP_S,
-                   sleep: Callable[[float], None] = time.sleep) -> Optional[int]:
+                   sleep: Callable[[float], None] = time.sleep,
+                   reader: Optional[GpuLoadReader] = None) -> Optional[int]:
     """The maximum of ``reads`` reads ``gap_s`` apart (per mille), or None
-    when no read succeeded."""
+    when no read gave a value: each one failed or got no answer."""
     if not path:
         return None
+    if reader is None:
+        reader = GpuLoadReader()
     best = None
     for index in range(int(reads)):
         if index:
             sleep(gap_s)
-        value = _read_gpu_value(path)
+        value = _read_gpu_value(path, reader)
         if value is not None and (best is None or value > best):
             best = value
     return best
@@ -1085,7 +1233,8 @@ class LoadWatchdog:
                  tracker: Any = None,
                  reporter: Optional[Callable[[dict], Any]] = None,
                  size_rejection: Optional[Callable[[], bool]] = None,
-                 backstop_sleep: Callable[[float], None] = time.sleep):
+                 backstop_sleep: Callable[[float], None] = time.sleep,
+                 gpu_reader: Optional[GpuLoadReader] = None):
         if tracker is None:
             from dda_triton import load_tracker as tracker  # noqa: N813
         self._client_provider = client_provider
@@ -1108,6 +1257,7 @@ class LoadWatchdog:
         self._reporter = reporter or model_status_shadow.report
         self._size_rejection = size_rejection or model_status_shadow.take_size_rejection
         self._backstop_sleep = backstop_sleep
+        self._gpu_reader = gpu_reader or GpuLoadReader(clock=clock, sleep=sleep)
         self.record_path = _record_path(self.records_dir)
         self._switch = _Switch(config_reader, clock, _kill_file_path(self.records_dir))
 
@@ -1155,7 +1305,7 @@ class LoadWatchdog:
         self.boot_id = self._safe(self._boot_id_reader, None)
         self._close_out()
         try:
-            self.gpu_node = find_gpu_load_node(self._sys_root)
+            self.gpu_node = find_gpu_load_node(self._sys_root, reader=self._gpu_reader)
         except Exception:  # noqa: BLE001
             self.gpu_node = None
         self._switch.refresh(force=True)
@@ -1376,9 +1526,11 @@ class LoadWatchdog:
             if self.gpu_node:
                 value = None
                 try:
-                    value = read_gpu_burst(self.gpu_node, sleep=self._sleep)
+                    value = read_gpu_burst(self.gpu_node, sleep=self._sleep,
+                                           reader=self._gpu_reader)
                 except Exception:  # noqa: BLE001
                     value = None
+                # No reading (the reads failed or got no answer): no sample.
                 if value is not None:
                     self._gpu_samples.append((now, value))
         else:
@@ -1766,7 +1918,7 @@ class LoadWatchdog:
         switch = self._switch.state()
         vllm = self._vllm_view()
         if self.gpu_node:
-            value = read_gpu_burst(self.gpu_node, sleep=self._sleep)
+            value = read_gpu_burst(self.gpu_node, sleep=self._sleep, reader=self._gpu_reader)
             if value is not None:
                 self._gpu_samples.append((self._clock(), value))
         previous = self._last_obs

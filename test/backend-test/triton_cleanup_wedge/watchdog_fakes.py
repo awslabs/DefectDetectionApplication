@@ -19,11 +19,14 @@ real process restart. Triton is a fake index reader, ``/proc`` and
 ``/sys`` are trees under ``tmp_path``, the clocks are fakes that only
 ``sleep`` advances, the restart signal and ``os._exit`` are recorders, and
 the continuous runner is the real ``ContinuousRunner`` driven through
-``step()`` on a fake stream and store.
+``step()`` on a fake stream and store. A GPU ``load`` file that does not
+answer (:class:`SilentFile`) is a FIFO whose writer writes nothing: the
+read that waits on it is a real read, but a signal could end it, which the
+kernel's wait for the GPU does not allow.
 """
 import os
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from triton_cleanup_wedge.fakes import FakeTime, write_entry
 
@@ -121,6 +124,111 @@ def write_gpu_node(sys_root: str, of_name: str = "gv11b", value: str = "0",
     if not os.path.lexists(link):
         os.symlink(device, link)
     return os.path.realpath(load)
+
+
+def write_gpu_power_status(load_path: str, status: str) -> str:
+    """``power/runtime_status`` of the device that owns ``load_path``, with
+    the line the kernel writes there. Returns the status path."""
+    power = os.path.join(os.path.dirname(load_path), "power")
+    os.makedirs(power, exist_ok=True)
+    path = os.path.join(power, "runtime_status")
+    with open(path, "w") as handle:
+        handle.write(status + "\n")
+    return path
+
+
+class SilentFile:
+    """Turns ``path`` into a file whose reads do not come back, as a read of
+    the GPU's ``load`` file does not while a power transition of the GPU does
+    not end. The file becomes a FIFO whose only writer, held here, writes
+    nothing: ``open`` returns at once and ``read`` waits. ``answer`` ends
+    the waiting reads (they read nothing) and makes ``path`` an ordinary
+    file again that reads ``value``."""
+
+    def __init__(self, path: str):
+        self.path = path
+        if os.path.lexists(path):
+            os.remove(path)
+        os.mkfifo(path)
+        # Read-write, so that this open does not wait for a reader (Linux).
+        self._writer: Optional[int] = os.open(path, os.O_RDWR)
+
+    def answer(self, value: str = "0") -> None:
+        if self._writer is None:
+            return
+        # The ordinary file first: a read that starts now must not wait on a
+        # FIFO that no longer has a writer.
+        ordinary = self.path + ".answer"
+        with open(ordinary, "w") as handle:
+            handle.write(str(value) + "\n")
+        os.replace(ordinary, self.path)
+        os.close(self._writer)
+        self._writer = None
+
+
+class BoundedCall:
+    """Runs ``fn`` on a thread of its own, so that a test can say that a call
+    did not come back instead of waiting with it."""
+
+    def __init__(self, fn: Callable[..., Any], *args: Any, **kwargs: Any):
+        self.result: Any = None
+        self.error: Optional[Exception] = None
+        self._done = threading.Event()
+
+        def run():
+            try:
+                self.result = fn(*args, **kwargs)
+            except Exception as exc:  # noqa: BLE001 - the test reports it
+                self.error = exc
+            finally:
+                self._done.set()
+
+        self.thread = threading.Thread(target=run, name="bounded-call", daemon=True)
+        self.thread.start()
+
+    def returned(self, within_s: float) -> bool:
+        return self._done.wait(within_s)
+
+
+class TickGate:
+    """The ``sleep`` of a watchdog that runs on its own thread. It advances
+    the fake clock, as ``FakeTime.sleep`` does. A sleep of ``interval``
+    seconds is the thread's wait between two ticks: it counts one finished
+    tick and holds the thread until the test allows the next one."""
+
+    def __init__(self, clock: FakeTime, interval: float):
+        self._clock = clock
+        self._interval = interval
+        self._changed = threading.Condition()
+        self._finished = 0
+        self._allowed = 0
+        self._open = False
+
+    def sleep(self, seconds: float) -> None:
+        self._clock.sleep(seconds)
+        if seconds != self._interval:
+            return
+        with self._changed:
+            self._finished += 1
+            self._changed.notify_all()
+            self._changed.wait_for(lambda: self._open or self._allowed >= self._finished)
+
+    def allow(self, ticks: int) -> None:
+        """Let the thread run ``ticks`` more ticks."""
+        with self._changed:
+            self._allowed += ticks
+            self._changed.notify_all()
+
+    def finished(self, ticks: int, within_s: float) -> bool:
+        """Whether ``ticks`` ticks have finished, waiting up to ``within_s``."""
+        with self._changed:
+            return self._changed.wait_for(lambda: self._finished >= ticks, within_s)
+
+    def open(self) -> None:
+        """Hold the thread no longer."""
+        with self._changed:
+            self._open = True
+            self._changed.notify_all()
 
 
 class Recorder:
