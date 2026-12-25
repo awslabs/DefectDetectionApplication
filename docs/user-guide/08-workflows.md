@@ -128,6 +128,7 @@ The `payload_template` of MQTT Publish with `payload_format` `text`, the `value_
 - **A dotted placeholder between doubled braces, or a placeholder inside another one, fails the node**, whatever its value is. `Verdict: {{llm.<id>.generated_text}}`, `{count:{fmt.width}}` and `{count:{width}}` are such templates. The node sends nothing, and its error names the placeholder: `template placeholder {llm.<id>.generated_text} stands between doubled braces or inside another placeholder; write it in single braces, outside any other placeholder`. Write the placeholder in single braces instead, and use `payload_format` `json` for a JSON document.
 - **A JSON object written with single braces** is such a template too when it holds a placeholder, because the object's own braces are read as a placeholder. `{"verdict": "{bedrock.<id>.verdict}"}` fails the node with the error above, which then names `{bedrock.<id>.verdict}`. Write the object's braces doubled, `{{"verdict": "{bedrock.<id>.verdict}"}}`, or keep them single and use `payload_format` `json`.
 - **A stray brace** fails the node with the error of the template's own text, such as `Single '}' encountered in format string`, whatever the values are.
+- **Validate reports a template that fails whatever the values are.** Such a template is the error `TEXT_TEMPLATE_UNRENDERABLE` on its node: the templates of the three rules before this one, a JSON object written with single braces also when it holds no placeholder, and a placeholder that no value fills, such as `{}`, `{0}` beside other text, `{confidence!x}` or a dotted placeholder with a format specification, `{llm.<id>.generated_text:>20}`. The finding names the parameter and says what to write instead, and the version cannot be packaged until the template is rewritten ([8.5](#85-validate-and-package)). A template that renders for some values is not reported, so it can still fail a node in a run whose value does not fit it: `{confidence:.2f}` renders a number and fails for a text. The check needs no new LocalServer; it comes with the Portal CHANGELOG release "Validate reports an output node's text template that the device cannot render".
 
 These rules hold on a LocalServer built from the Portal CHANGELOG release "Output node text templates never read a value as part of the template" or later. An older LocalServer formatted the value of a placeholder between doubled braces or inside another one as part of the template, so the result depended on the value: between doubled braces a flat JSON answer came out as it is, and other values came out as another text or failed the node.
 
@@ -168,7 +169,7 @@ Example — turn the Bedrock check of every workflow off and lengthen one workfl
 
 ## 8.5 Validate and package
 
-Click **Validate** after saving. The result banner reports **Validation passed** with the number of warnings, or lists the findings (unconnected required ports, missing parameters, incompatible nodes) with the node each one belongs to; fix them and validate again.
+Click **Validate** after saving. The result banner reports **Validation passed** with the number of warnings, or lists the findings (unconnected required ports, missing parameters, incompatible nodes, a [text template that the device cannot render](#text-templates-of-output-nodes)) with the node each one belongs to; fix them and validate again.
 
 ![Validation passed](images/08-workflows-validate.png)
 
@@ -180,7 +181,7 @@ Click **Package** to compile the validated workflow into a deployable Greengrass
 |-------|---------------|
 | **Target architectures** | Every architecture you intend to deploy this workflow to: **ARM64 · JetPack 5**, **ARM64 · JetPack 6**, **ARM64 · JetPack 7**, **ARM64 · NVIDIA GPU**, **ARM64 (CPU)**, **x86_64 (CPU)**, **x86_64 (NVIDIA GPU)**. Only devices whose recorded architecture is among the packaged set will be offered this workflow on the Create Deployment page. |
 
-Packaging validates the workflow again and compiles it for each selected architecture; the component is then listed under **Recommended** / **Portal Components** on [Create Deployment](13-deployments.md). Package again after each saved version you want to deploy.
+Packaging validates the workflow again and compiles it for each selected architecture, so a version that passed validation before a Portal release added a rule is refused here when it breaks that rule; the component is then listed under **Recommended** / **Portal Components** on [Create Deployment](13-deployments.md). Package again after each saved version you want to deploy.
 
 ## 8.6 Generate a workflow from a description
 

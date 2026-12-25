@@ -3,7 +3,8 @@
 # test, the vLLM HF cache suites, the amd64Nvidia lifecycle parity test, the
 # workflow clip suites, the build script suites, the vLLM model reload suites,
 # the JP6 vLLM KV cache OOM suites, the dda_triton suites, the Stream URL rule
-# suites and the vendored workflow_core mirror test.
+# suites, the vendored workflow_core mirror test and the text template rule
+# suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -14,8 +15,8 @@
 # llama.cpp runtime suites, the access log status test, the vLLM HF cache
 # suites, the amd64Nvidia lifecycle parity test, the workflow clip suites, the
 # build script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
-# suites, the dda_triton suites, the Stream URL rule suites and the vendored
-# workflow_core mirror test.
+# suites, the dda_triton suites, the Stream URL rule suites, the vendored
+# workflow_core mirror test and the text template rule suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -402,3 +403,43 @@ jobs:
         run: |
           python -m pytest --noconftest -p no:cacheprovider -v \
             test/backend-test/workflow_engine/test_vendored_catalog_mirror.py
+      # The rule that the Portal's Validate applies to a text template of an
+      # output node, which no build runs. workflow_core/text_template.py says
+      # whether the LocalServer can render such a template, and the validator
+      # reports one that it can render for no values
+      # (TEXT_TEMPLATE_UNRENDERABLE). Three test files, by file; the other
+      # files of their two folders do not run here.
+      #
+      # The first command runs two files of the Portal's workflow_core layer:
+      # the unit tests of the rule, and the validator's findings for the four
+      # template parameters. The second runs
+      # test/backend-test/workflow_engine/test_text_template_rule_matches_device.py,
+      # which renders its templates with the LocalServer's render_template
+      # (src/backend/workflow_engine/output_bindings.py) and fails when the
+      # rule and that function disagree on one of them. The rule cannot call
+      # render_template: the Portal does not hold the LocalServer's module.
+      # So this step is what fails a change to render_template that the rule
+      # does not follow, and a change to the rule that render_template does
+      # not bear out. The test reads the rule from the vendored copy, which
+      # the step above holds to the layer's file.
+      #
+      # The step runs in the virtual environment. The validator imports the
+      # layer's serializer, which needs jsonschema, and output_bindings.py
+      # imports backend modules that need the backend's packages; the job's
+      # interpreter holds neither. The layer's files are not under
+      # test/backend-test, so the first command has no --noconftest and the
+      # conftest of their own folder loads, as in the Stream URL step. The
+      # second command has --noconftest and the gate's PYTHONPATH, as every
+      # other step that runs tests of test/backend-test but the dda_triton
+      # one. Two tests of the first command are properties: they ask for 25
+      # examples each, and on a runner Hypothesis draws the same examples in
+      # every run and sets no deadline.
+      - name: Text template rule suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -p no:cacheprovider -v \
+            edge-cv-portal/backend/layers/workflow_core/tests/test_text_template.py \
+            edge-cv-portal/backend/layers/workflow_core/tests/test_validator_text_templates.py
+          PYTHONPATH=src/backend "$RUNNER_TEMP/venv/bin/python" -m pytest \
+            --noconftest -p no:cacheprovider -v \
+            test/backend-test/workflow_engine/test_text_template_rule_matches_device.py
