@@ -41,6 +41,7 @@ The **Video module** column links the video of the DDA Learning Series on YouTub
 | 23 | [Quality Station HMI](23-station-hmi.md) | On the edge device, `/hmi/` | – |
 | 24 | [MCP support](24-mcp-support.md) | Kiro or another MCP client; Audit Logs → Channel | [Module 14: MCP support](https://youtu.be/8CWPi96EpcY) |
 | 25 | [The assistant](25-assistant.md) | The assistant panel on every page; Settings → Assistant | [Module 14: MCP support](https://youtu.be/8CWPi96EpcY) |
+| 26 | [Using with NVIDIA Spark Laptops with Webcams under Windows and WSL](26-nvidia-spark-laptop-webcams.md) | On the laptop: Windows and WSL; Devices → Cameras | – |
 
 ## The end-to-end path
 
@@ -72,7 +73,7 @@ Each section below lists the roles that can use it.
 
 ## PDF version
 
-`docs/user-guide/build-pdf.sh` renders this guide, with its screenshots, into a single `DDA-User-Guide.pdf` (about 180 pages). It needs only Docker: Markdown conversion and the Chromium print run happen inside the Playwright container.
+`docs/user-guide/build-pdf.sh` renders this guide, with its screenshots, into a single `DDA-User-Guide.pdf` (about 190 pages). It needs only Docker: Markdown conversion and the Chromium print run happen inside the Playwright container.
 
 ## Conventions used in this guide
 
