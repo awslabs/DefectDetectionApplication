@@ -234,7 +234,7 @@ tabulate==0.10.0
 threadpoolctl==3.8.0
 tiktoken==0.14.0
 tokenizers==0.22.2
-torch==2.9.0+cu130
+torch==2.13.0
 torchaudio==2.9.0
 torchvision==0.24.0
 tqdm==4.70.1
