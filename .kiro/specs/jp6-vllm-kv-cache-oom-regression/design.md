@@ -1376,8 +1376,8 @@ classification and exit codes; and the portal/device constant-and-formula parity
 **Device access for further read-only evidence** (the device is HEALTHY on 1.0.59
 serving the model — it must be left that way; no state changes, no deployments,
 no container restarts during design/investigation):
-`sshpass -p lookout ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 9998 aws@ryan.120v.ac`,
-sudo password `lookout`.
+`sshpass -p <password> ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p <port> <user>@<host>`,
+sudo password `<password>`.
 
 **The 1.0.61 image question.** Re-pulling
 `123456789012.dkr.ecr.us-east-1.amazonaws.com/dda/flask-app:1.0.61` **on the build
