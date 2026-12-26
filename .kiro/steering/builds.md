@@ -132,6 +132,147 @@ full rebuild, but the change is not "done" until it has been verified on device
 from a real built+deployed component. Unit tests and container runs are
 necessary but **not sufficient** to call an edge feature working.
 
+## Device access in tracked files: placeholders, never the values
+
+The repository is public. What is pushed stays readable in its history, in
+its pull requests and in its forks, also after a later commit takes it out
+of the file. A session that works on a device writes down the commands it
+ran, and the route to the device, its login name and its password are part
+of them. So:
+
+- **Do not write a device's route, login name or password into a tracked
+  file.** The route is the host name or address, and the port, by which a
+  device is reached; `localhost` and the port of a local tunnel are none.
+  This holds for a spec's notes (`tasks.md`, `design.md`, `bugfix.md`), a
+  document, a comment, a test and a script, and in the same way for a
+  commit message and for the text of a pull request or an issue.
+- **Write the command with placeholders:** `<host>`, `<port>`, `<user>` and
+  `<password>`, for example
+  `sshpass -p <password> ssh -p <port> <user>@<host>`. Keep the command
+  itself: it is what the next reader needs. In the running text of a
+  Markdown file, put a placeholder into a code span. GitHub shows nothing
+  for `<host>` outside one.
+- **Say where the values are kept, not what they are.** They are kept
+  outside the repository, by the person who runs the lab. A note says so in
+  words, for example "route and login: in the operator's record of the lab
+  devices, outside the repository". Do not copy a value from there into a
+  file of the repository, and do not paste the output of a command that
+  shows one. If you do not know where the values are, ask the user.
+- **Name a device by its kind:** "the JetPack 6 devkit", "the amd64
+  station". That is what "state in the commit/PR what was verified on which
+  device(s)" above asks for, not an address.
+- **A script, a test or a harness takes the values when it runs,** from a
+  variable, a file or the environment, and never from a default that is
+  written into it. For SSH with a password that is `sshpass -e`, with
+  `SSHPASS` set in the shell that runs the command, or `sshpass -f <file>`.
+  A key is better than a password where the device takes one. The
+  on-hardware harness reads a device's address from the operator's own
+  `test/on-hardware/harness/devices.yaml`, which Git ignores, and takes a
+  credential as a reference, `env:VAR_NAME` or `file:~/path`
+  (`devices.yaml.example`).
+- **Where a test or an example needs a value that parses, take a made-up
+  one that is reserved for documentation,** and never one of the lab, also
+  not a private address of its network:
+  - an address from `192.0.2.0/24`, `198.51.100.0/24` or `203.0.113.0/24`,
+    or from `2001:db8::/32`;
+  - a host name under `example.com`, `example.org` or `example.net`, or one
+    that ends in `.example`, `.invalid` or `.test`;
+  - a login name and a password that say what they are, such as
+    `made-up-login` and `made-up-0000`.
+
+  Do not copy an address or a host name from another file of the
+  repository into a new test or example.
+- **A check fails on the pull request** when a tracked file holds a literal
+  in one of five forms: behind `sshpass -p`, as the value of `SSHPASS`, on
+  the standard input of `sudo -S`, on the standard input of `chpasswd`, and
+  as one word in a code span behind `sudo` or `sudo password` in a note. It
+  is the step "Tracked credentials check" of the job "Run the suites that
+  need no image", which runs `.github/scripts/check_tracked_credentials.py`;
+  the top of the script lists the forms, what passes, and how to write a
+  line that fails without holding a password. A placeholder, a variable,
+  and a read from a file or from the environment pass. Any other text in
+  the place fails, a word such as `PASSWORD` or `changeme` included. Do NOT
+  weaken the check, and do not write a value in another way to get past it.
+- **Run the check on what you have staged, before you commit.** The step
+  judges one tree, the merge of the pull request with `main`. It does not
+  judge the commits one by one, and a value in any commit that is pushed is
+  on GitHub. The check needs no package, reads the files from Git and not
+  from the working tree, and prints the place of a finding, never the
+  value:
+  ```
+  python3 .github/scripts/check_tracked_credentials.py "$(git write-tree)"
+  ```
+  Before a push, run it on every commit that the push adds, which are the
+  commits that no branch of `origin` holds yet:
+  ```
+  (for commit in $(git rev-list HEAD --not --remotes=origin); do
+    python3 .github/scripts/check_tracked_credentials.py "$commit" || exit 1
+  done)
+  ```
+  The loop stops at the first commit that fails and ends with status 1
+  then, so a `git push` that is chained behind it with `&&` does not run.
+  The brackets keep `exit 1` from ending your shell. With `break` in its
+  place the loop would end with status 0 whatever a run found.
+
+  The script comes with `main`, as the placeholders in the notes do. A
+  branch that does not have the script is older than both. Take `main`
+  into the branch first, and run the commands after that.
+- **When the check fails, or when you find a value in your own work:**
+  1. Search the whole file, and every other file you changed, for the same
+     value, and take it out everywhere. The check names one place. It does
+     not see the value in a sentence, and a note often repeats it on the
+     same line or on the next, for example as the password for `sudo`.
+  2. If the commit that holds it is not pushed yet, take it out of that
+     commit, not in a later commit. For the last commit that is
+     `git commit --amend`. For an earlier commit, make the unpushed
+     commits anew without the value. A commit that only takes the value
+     out, pushed together with the commit that holds it, puts the value on
+     GitHub while the check passes. If the commit is pushed, the last
+     point of this section says what to do.
+  3. Run the check again, on every commit that the push adds.
+
+  If the check names a line that your work did not touch, the branch is
+  older than the placeholder that `main` has in that line. Take `main` into
+  the branch, and do not edit the line by hand. The commits that you made
+  before that, and have not pushed yet, still hold the old line, so the
+  loop fails on them. Run the check on each of those commits by itself
+  instead. For each place that it names, the commit's own difference says
+  whether the commit wrote the line. This lists the lines that the commit
+  wrote in the file, and prints no text of them:
+  ```
+  git diff --no-color -U0 <commit>~1 <commit> -- :/<file> | grep -o '^@@ [-+,0-9 ]*@@'
+  ```
+  `<file>` is the path as the check prints it. With `:/` before it, Git
+  reads the path from the root of the repository, whatever directory you
+  are in. Each line of the output ends in `+<first>,<count> @@`, or in
+  `+<first> @@` where the count is one: the commit wrote `<count>` lines
+  from line `<first>` on. If the named line is one of them, the finding is
+  the commit's own, and step 2 above holds for it, also when the check
+  names as many places on the commit before it, `<commit>~1`. A commit
+  that writes a new value over the old one names the same number. If the
+  named line is not one of them, or nothing is printed, the commit did not
+  write it: the line was pushed before the commit was made, so leave the
+  commit as it is. Nothing printed means that only if `<file>` names a
+  text file of the commit. Nothing is printed also for a path that names
+  no file, a mistyped one for example: `git cat-file -e <commit>:<file>`
+  prints an error for such a path, and nothing for a file of the commit.
+  And nothing is printed for a file that Git takes for binary, whatever
+  the commit wrote: Git lists no lines of such a file. The number of
+  places is a first look only: a commit that names more places than the
+  commit before it holds a value of its own, and the same number says
+  nothing. The last commit of the push has to pass.
+- **The check knows forms, not values.** It does not see a password in a
+  sentence, in a URL or in the option of another program, and it sees no
+  host name, address, port or login name at all. Keeping those out is this
+  rule. The check only catches what slips past it in the five forms.
+- **If a value has been pushed, tell the user:** which file and which
+  commit, without repeating the value. It counts as known from then on.
+  Taking it out of the file does not take it out of the history, and a
+  pushed commit is not rewritten without the user's word, so the password
+  has to be changed on every device that takes it. Take the value out of
+  the files with a new commit that writes the placeholder. That needs no
+  rewrite, and it is what the step judges.
+
 ## Security preservation gate: update baselines when you intentionally change a tracked file
 
 The backend build runs a **security preservation gate**
