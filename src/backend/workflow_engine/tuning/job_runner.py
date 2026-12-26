@@ -937,8 +937,13 @@ class JobRunner:
         2. the node's parameters as REGISTERED ON THIS DEVICE (design:
            "resolves the current registration's Node_Parameters"), so the
            replay targets the model the device actually serves;
-        3. the Candidate's ``promptSet`` (``prompt_template``/``prompt``,
-           ``system_prompt``, ``max_tokens``) — what is being scored;
+        3. the Candidate's ``promptSet`` — what is being scored: the
+           prompt (``prompt_template`` or ``prompt``), the system prompt
+           (``system_prompt`` or ``systemPrompt``) and the token budget
+           (``max_tokens`` or ``maxTokens``). The first name of each pair
+           is the node's parameter name; the second is the name the
+           Portal's Tuning_API keeps a Candidate's field under. A manifest
+           that holds both names of a pair is read by the first;
         4. ``anomaly_mode`` forced true: a Device_Score_Job only ever
            scores a Tunable_Node, and the Verdict_Instruction must be
            appended even when the manifest omits the flag.
@@ -961,6 +966,20 @@ class JobRunner:
         for key in ("system_prompt", "max_tokens"):
             if key in prompt_set:
                 parameters[key] = prompt_set[key]
+        # A Portal from before it wrote the node's names carries the
+        # Candidate's system prompt and token budget only as
+        # ``systemPrompt`` and ``maxTokens``. Left unread, the registered
+        # node's values, laid over the manifest's above, stood in for the
+        # Candidate's. They are read by the Portal's own rule
+        # (``invocation_parameters``): the system prompt always applies,
+        # an empty one sending none, and the token budget applies when
+        # the Candidate has one.
+        if "system_prompt" not in prompt_set and "systemPrompt" in prompt_set:
+            parameters["system_prompt"] = prompt_set["systemPrompt"] or ""
+        if "max_tokens" not in prompt_set and (
+            prompt_set.get("maxTokens") is not None
+        ):
+            parameters["max_tokens"] = prompt_set["maxTokens"]
         parameters["anomaly_mode"] = True
         if not _text(parameters.get("modelName")):
             raise ValueError(
