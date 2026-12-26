@@ -6,7 +6,7 @@ A step of the device's wall clock during a model call takes the LocalServer back
 
 The fault was found on 2026-12-24 on the Reference_Device of `arm64-nvidia-support` (an ASUS ProArt P14, Ubuntu 24.04 under WSL2) with `aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.0, during the device run for the stream camera feature floor (task 17 of that spec). That device's wall clock was stepped forward by about a second every 33 seconds while its time service ran, and a continuous workflow at 2 runs a second crashed the backend twice in 11 minutes. The fault is not specific to that architecture's feature: every workflow with a model makes the same call.
 
-The owner decided on 2026-12-25 to keep the `arm64_nvidia` entry of the stream camera feature floor and to have this crash tracked separately. This document is where it is tracked. It records the defect and what a fix has to hold. It has no design and no tasks yet: a fix changes the LocalServer image, which needs a build and a device.
+The owner decided on 2026-12-25 to keep the `arm64_nvidia` entry of the stream camera feature floor and to have this crash tracked separately. This document is where it is tracked. It records the defect and what a fix has to hold. The cause and the fix are in `design.md`, and the work is in `tasks.md` (2026-12-26).
 
 The device record is `.kiro/specs/arm64-nvidia-support/verification-notes.md`, "Task 17", section "The limit". Its evidence folder is `.agents/tasks/spark-p14-builtin-camera/`, where `verification-log.md` is the running log and `logs/gdb/` holds the call stacks.
 
@@ -32,7 +32,7 @@ All times are UTC. The model is `model-resnet18-cam-detector-arm64-cuda`, an ONN
 - **Triggered runs.** 600 triggered runs of a workflow with the same model, one every 0.5 s, completed with the time service running. Nine steps fell into the test, none of them into a model call, so the test neither showed the crash nor ruled it out for triggered runs.
 - **The cost of one crash.** The runs after the step fail. From the crash until the new container was healthy the API did not answer: 41 s the first time and 25 s the second. A continuous workflow was running again by itself within 3 minutes. Under WSL2 each crash also wrote two crash dumps, about 4.6 GB together, into the Windows user's `AppData\Local\Temp\wsl-crashes`.
 
-What is interpretation: that Triton's Python backend waits for a stub's answer against a wall clock deadline, and that the two sides then fall out of step in the shared memory pool, is the reading that fits the logs, the stacks and the timing. It was not read in Triton's source.
+What is interpretation: that Triton's Python backend waits for a stub's answer against a wall clock deadline, and that the two sides then fall out of step in the shared memory pool, is the reading that fits the logs, the stacks and the timing. It was not read in Triton's source. [2026-12-26: it has been read since. `design.md`, "The cause, read in the source", confirms both parts.]
 
 ## Bug Analysis
 
@@ -66,6 +66,8 @@ What is interpretation: that Triton's Python backend waits for a stub's answer a
 - How large a step has to be, and whether a step back does the same. The two crashes happened with steps forward of about 1.4 s.
 - Whether the LocalServer variants with another Triton version are affected. The fault was seen on `aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.0 with Triton 2.63.0 only, and no other device was tried.
 - Whether a triggered run can be hit. The exposure is the time Triton waits for the stub, about 40 ms per run with the test picture.
+
+[2026-12-26: `design.md` answers the first, the second and the fourth point, and has what is known of the third under "Variants".]
 
 ## What is in place until a fix
 

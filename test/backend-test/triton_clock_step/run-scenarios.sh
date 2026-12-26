@@ -1,0 +1,104 @@
+#!/bin/bash
+# Copyright 2026 Amazon Web Services, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# run-scenarios.sh <image> <fixed|unfixed> [output directory]
+#
+# Runs the scenarios of README.md against the LocalServer backend image
+# <image>, one after the other, and compares each with what an image with the
+# fix (fixed) or without it (unfixed) shows. The harness's output of each
+# scenario goes to <output directory>/<scenario>.txt (default: a new
+# directory under /tmp).
+#
+# Exit status: 0 when every scenario shows what is expected of that kind of
+# image. With `unfixed` that means that the fault is reproduced. 1 otherwise.
+set -u
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ $# -ge 2 ] || { echo "usage: run-scenarios.sh <image> <fixed|unfixed> [output directory]" >&2; exit 64; }
+image=$1
+kind=$2
+case "$kind" in fixed|unfixed) ;; *) echo "run-scenarios.sh: fixed or unfixed, not '$kind'" >&2; exit 64 ;; esac
+out=${3:-$(mktemp -d /tmp/triton-clock-step.XXXXXX)}
+mkdir -p "$out"
+
+# name | the harness's variables
+scenarios='
+plain|RUNS=6 GAP_S=0.2
+step-forward|RUNS=20 GAP_S=0.3 STEP_AT=5,10,15 STEP_MS=1500
+step-back|RUNS=12 GAP_S=0.2 STEP_AT=4,8 STEP_MS=-1500
+step-900ms|RUNS=12 GAP_S=0.2 STEP_AT=4,8 STEP_MS=900
+stall|RUNS=16 GAP_S=0.45 STALL_AT=4 HOLD_S=2.5 RELOAD_AT=10
+kill|RUNS=14 GAP_S=0.45 KILL_AT=4 RELOAD_AT=9
+freeze|RUNS=14 GAP_S=0.3 FREEZE_AT=3,6,9,12 HOLD_S=2.5
+freeze-stub-first|RUNS=14 GAP_S=0.3 FREEZE_AT=3,6,9,12 HOLD_S=2.5 FREEZE_STUB_FIRST=1
+'
+
+count() { grep -a -c -- "$1" "$2"; }
+
+# expect <scenario> <file>: prints the verdict, returns 0 when it holds.
+expect() {
+    local name=$1 file=$2
+    local completed failed status cut ended
+    completed=$(count ' run [0-9]* completed in ' "$file")
+    failed=$(count ' run [0-9]* FAILED after ' "$file")
+    status=$(grep -a '^exit=' "$file" | tail -n 1 | cut -d= -f2)
+    cut=$(count '1 wait cut short' "$file")
+    ended=$(count 'It was ended when it stopped answering' "$file")
+    local verdict="FAIL" note=""
+    case "$kind:$name" in
+        fixed:plain|unfixed:plain)
+            [ "$completed" = 6 ] && [ "$failed" = 0 ] && [ "$status" = 0 ] && verdict="ok" ;;
+        fixed:step-forward)
+            note="three runs with a step, all complete"
+            [ "$completed" = 20 ] && [ "$failed" = 0 ] && [ "$status" = 0 ] && [ "$cut" = 3 ] && verdict="ok" ;;
+        unfixed:step-forward)
+            note="the fault: the run with the step fails or the process ends with a signal"
+            { [ "$failed" -gt 0 ] || [ "$status" != 0 ]; } && verdict="ok (fault reproduced)" ;;
+        fixed:step-back|unfixed:step-back|fixed:step-900ms|unfixed:step-900ms)
+            note="no fault with or without the fix"
+            [ "$completed" = 12 ] && [ "$failed" = 0 ] && [ "$status" = 0 ] && verdict="ok" ;;
+        fixed:stall)
+            note="runs 4 to 9 fail and name the cause, runs 10 to 16 complete after the reload"
+            [ "$completed" = 10 ] && [ "$failed" = 6 ] && [ "$status" = 0 ] && [ "$ended" -ge 1 ] && verdict="ok" ;;
+        unfixed:stall)
+            note="the fault: the process ends with a signal"
+            [ "$status" != 0 ] && verdict="ok (fault reproduced)" ;;
+        fixed:kill)
+            note="runs 4 to 8 fail and name the cause, runs 9 to 14 complete after the reload"
+            [ "$completed" = 9 ] && [ "$failed" = 5 ] && [ "$status" = 0 ] && verdict="ok" ;;
+        fixed:freeze|fixed:freeze-stub-first)
+            note="the stub is as healthy as before: every run completes"
+            [ "$completed" = 14 ] && [ "$failed" = 0 ] && [ "$status" = 0 ] && verdict="ok" ;;
+        unfixed:kill|unfixed:freeze|unfixed:freeze-stub-first)
+            note="recorded, not judged"
+            verdict="ok (not judged)" ;;
+    esac
+    printf '%-18s completed %-3s failed %-3s exit %-4s %s%s\n' "$name" "$completed" "$failed" "${status:-?}" "$verdict" "${note:+  [$note]}"
+    [ "$verdict" != "FAIL" ]
+}
+
+echo "image: $image; expected: $kind; output: $out"
+all=0
+while IFS='|' read -r name vars; do
+    [ -n "$name" ] || continue
+    # shellcheck disable=SC2086  # the variables are separate words
+    "$here/run-scenario.sh" "$image" "$out/$name.txt" $vars
+    expect "$name" "$out/$name.txt" || all=1
+done <<< "$scenarios"
+if [ $all -eq 0 ]; then
+    echo "RESULT: the image shows what is expected of an image that is $kind"
+else
+    echo "RESULT: NOT as expected of an image that is $kind"
+fi
+exit $all
