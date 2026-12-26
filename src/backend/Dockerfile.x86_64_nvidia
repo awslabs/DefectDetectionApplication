@@ -20,8 +20,37 @@
 #   * llama.cpp: the image carries llama-server, built from source against
 #     the same CUDA 12.6 (LLAMACPP_ENABLE, default 1). No other image has it.
 ARG OS
-FROM nvidia/cuda:12.6.3-cudnn-devel-ubuntu22.04
+# The base image is named by digest as well as by tag: a tag can move to a
+# newer image, and apt cannot install from a snapshot that is older than the
+# base image's own packages. The digest is the one that the tag names, a
+# multi-architecture index.
+FROM nvidia/cuda:12.6.3-cudnn-devel-ubuntu22.04@sha256:b3e7fba84d169f46939f00c25be7d016f712a8d651f4756d6a55e693d84d94f2
 ENV DEBIAN_FRONTEND=noninteractive
+# ── Pinned system packages ──────────────────────────────────────────────────
+# An apt step installs what Ubuntu's archive offers on the day of the build.
+# apt_snapshot/use_apt_snapshot.sh points this image's apt sources at Ubuntu's
+# snapshot service instead, at the timestamps of
+# apt_snapshot/amd64nvidia/snapshots: every apt step below, the apt calls
+# inside the install scripts included, then installs what it installed for
+# the image that apt_snapshot/amd64nvidia/dpkg-packages.list describes. The
+# file names one timestamp for each group of apt steps: `early` for the steps
+# down to `COPY requirements.txt`, `main` for the steps from `COPY edgeagent`
+# on, and `late` from the apt step after the application code on.
+#   * The script runs before the first apt step.
+#   * After the last step that installs a system package the script puts the
+#     sources back (`restore`), and check_dpkg_packages.py fails the build
+#     when the image holds anything other than what the list names (see the
+#     end of this file).
+#   * NVIDIA's repository is not in the snapshot service. Its packages come
+#     with the base image, and the check holds them.
+# test/backend-test/build_save_pkgs/test_apt_snapshot.py fails when an apt
+# step stands before the script or a source is added without it. How a
+# timestamp changes: README.md, section 4.9.
+# The script and the timestamps are copied here, before the first apt step:
+# a changed timestamp reruns every step below.
+COPY apt_snapshot/use_apt_snapshot.sh /apt_snapshot/use_apt_snapshot.sh
+COPY apt_snapshot/amd64nvidia/snapshots /apt_snapshot/amd64nvidia/snapshots
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64nvidia/snapshots early
 RUN apt-get update && apt-get install -y software-properties-common wget build-essential cmake libffi-dev zlib1g-dev libssl-dev libsqlite3-dev gdb
 RUN apt-get update
 RUN wget https://www.python.org/ftp/python/3.11.9/Python-3.11.9.tgz
@@ -47,6 +76,28 @@ COPY dda_triton/model_conversion_requirements.txt ./model_conversion_requirement
 
 COPY edge_ml1_p_camera_management ./edge_ml1_p_camera_management
 COPY edgeagent ./edgeagent
+# From here on the apt steps read the snapshot of the group `main` (see
+# "Pinned system packages" above).
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64nvidia/snapshots main
+# ── Pinned Python packages ──────────────────────────────────────────────────
+# pip_constraints/amd64nvidia/requirements-py311.txt fixes the version of
+# every Python package that pip installs for this image's one interpreter
+# (the Python 3.11 built above), one `name==version` per line. Every pip
+# command below names the list with PIP_CONSTRAINT on the command itself. The
+# variable also reaches the pip calls inside the install scripts, so the
+# scripts carry no option. It is set per command and not with ENV or ARG:
+# either would also reach the Edge_MCP_Server venv's install below, which
+# keeps its own lock with other versions of some of the same packages, and
+# ENV would stay set in the running container.
+# After the last pip step, check_pip_constraints.py fails the build when the
+# image holds anything other than what the list names (see near the end of
+# this file).
+# test/backend-test/build_save_pkgs/test_pip_constraints_variants.py fails
+# when a pip command names no list or another one. How to change a version:
+# README.md, section 4.8.
+# The list is copied here, just before the first pip step, so that a change
+# to the list reruns the steps from here on and nothing above.
+COPY pip_constraints/amd64nvidia ./pip_constraints/amd64nvidia
 # Pre-install the PINNED awscrt==0.36.1 (the exact transitive dep of
 # awsiotsdk==1.31.0) from its official manylinux wheel. The old JetPack-4-era
 # awscrt==0.14.7 source-build (with the libcrypto.a shuffle to dodge the
@@ -57,9 +108,11 @@ COPY edgeagent ./edgeagent
 # fix). --only-binary guarantees the wheel is used (no source build, no
 # OpenSSL trap). This pre-install satisfies awsiotsdk's pin so
 # prereqs_install.sh below does not re-resolve awscrt.
-RUN python3 -m pip install --no-cache-dir --only-binary :all: awscrt==0.36.1 && \
+RUN PIP_CONSTRAINT=/pip_constraints/amd64nvidia/requirements-py311.txt python3 -m pip install --no-cache-dir --only-binary :all: awscrt==0.36.1 && \
     python3 -c "import awscrt.mqtt, awscrt.eventstream; print('awscrt wheel OK')"
-RUN ./edge_ml1_p_camera_management/prereqs_install.sh
+# prereqs_install.sh calls pip (requirements.txt, then requests): the list
+# reaches those calls through the variable.
+RUN PIP_CONSTRAINT=/pip_constraints/amd64nvidia/requirements-py311.txt ./edge_ml1_p_camera_management/prereqs_install.sh
 # Edge_MCP_Server: the MCP SDK in its own virtualenv (wheel-only lock), so
 # the backend interpreter never imports it (mcp-servers design D20).
 COPY mcp_edge/requirements.lock.txt ./mcp_edge/requirements.lock.txt
@@ -67,7 +120,7 @@ RUN python3 -m venv /opt/dda/mcp-venv && /opt/dda/mcp-venv/bin/pip install --no-
 # Bake the pinned model conversion dependencies into the image at build time so they
 # are already present and importable at container startup, removing the need for a
 # network-dependent runtime pip install on offline/air-gapped devices.
-RUN python3.11 -m pip install --no-cache-dir -r ./model_conversion_requirements.txt
+RUN PIP_CONSTRAINT=/pip_constraints/amd64nvidia/requirements-py311.txt python3.11 -m pip install --no-cache-dir -r ./model_conversion_requirements.txt
 # ── ONNX Runtime for the pluggable ONNX inference engine ───────────────────
 # The OnnxRunner in dda_triton/resources_for_copy/inference_runtimes.py imports
 # onnxruntime lazily when a model's manifest declares runtime="onnx". Two
@@ -87,9 +140,9 @@ ARG ONNXRUNTIME_SPEC=onnxruntime==1.16.3
 ARG ONNXRUNTIME_GPU=0
 ARG ONNXRUNTIME_GPU_SPEC=onnxruntime-gpu==1.20.2
 RUN if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
-        python3.11 -m pip install --no-cache-dir ${ONNXRUNTIME_GPU_SPEC}; \
+        PIP_CONSTRAINT=/pip_constraints/amd64nvidia/requirements-py311.txt python3.11 -m pip install --no-cache-dir ${ONNXRUNTIME_GPU_SPEC}; \
     else \
-        python3.11 -m pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
+        PIP_CONSTRAINT=/pip_constraints/amd64nvidia/requirements-py311.txt python3.11 -m pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
     fi
 # ── llama.cpp engine ───────────────────────────────────────────────────────
 # install_llamacpp_gpu.sh builds llama-server from the official llama.cpp
@@ -183,6 +236,9 @@ COPY lyra_anomalies_mask_utils ./lyra_anomalies_mask_utils
 COPY lyra_science_processing_utils ./lyra_science_processing_utils
 CMD ["python3.11", "app.py"]
 
+# The apt step below, and every apt step after it, read the snapshot of the
+# group `late` (see "Pinned system packages" above).
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64nvidia/snapshots late
 # Temporary to fix CVE-2024-24806 and CVE-2024-0553 until slim-buster base image is fixed
 RUN apt-get update \
     # Install build tools (if needed for compiling)
@@ -196,7 +252,53 @@ RUN apt-get update \
 ## TODO: Remove copy edgemlsdk files here. Change to direct build in Docker
 # To test and build - Copy artifacts file to /src/backend/edgemlsdk
 COPY edgemlsdk ./edgemlsdk
-RUN ./edge_ml1_p_camera_management/install_edgemlsdk.sh
+# The SDK builder hands over one Ubuntu package as a file, liborc-0.4-0, which
+# it took from the live archive on the day it was built, and
+# install_edgemlsdk.sh installs that file with dpkg. Put the snapshot's
+# package in its place, so that the image keeps the version that apt
+# installed above (see "Pinned system packages").
+RUN apt-get update && cd /tmp && apt-get download liborc-0.4-0 && \
+    mv /tmp/liborc-0.4-0_*.deb /edgemlsdk/liborc-0.4-0.deb && rm -rf /var/lib/apt/lists/*
+# install_edgemlsdk.sh calls pip (boto3, scikit-learn, dill and the panorama
+# wheel): the list reaches those calls through the variable.
+RUN PIP_CONSTRAINT=/pip_constraints/amd64nvidia/requirements-py311.txt ./edge_ml1_p_camera_management/install_edgemlsdk.sh
+# The step above is the last one that installs a system package (see "Pinned
+# system packages" above). The apt sources become those of the base image
+# again, so the image that ships reads the live archive as it always did.
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/amd64nvidia/snapshots restore
+# The pinned-package checks. The install_edgemlsdk.sh step is also the last
+# one that installs a Python package (see "Pinned Python packages" above),
+# so what pip has installed now is what the image ships.
+# check_pip_constraints.py compares it with
+# pip_constraints/amd64nvidia/requirements-py311.txt and fails the build on
+# any difference: another version, a package that the list does not name, a
+# listed package that is missing. check_dpkg_packages.py does the same for
+# the system packages: it compares dpkg's status file with
+# apt_snapshot/amd64nvidia/dpkg-packages.list and fails the build on another
+# version, another status, a package that the list does not name, a listed
+# package that is missing. Every check of this step runs before the step
+# fails, so one build reports every difference. The Python list describes
+# the image with the GPU onnxruntime, and the dpkg list the image with the
+# GPU onnxruntime and the llama.cpp engine, which installs no Python
+# package; a build that a list does not describe skips that list's check and
+# says so. The dpkg list and the two scripts are copied here, not with the
+# timestamps or the Python list, so that a corrected list or script does not
+# rerun the installs.
+COPY apt_snapshot/amd64nvidia/dpkg-packages.list /apt_snapshot/amd64nvidia/dpkg-packages.list
+COPY check_pip_constraints.py ./
+COPY check_dpkg_packages.py ./
+RUN rc=0; \
+    if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
+        python3.11 check_pip_constraints.py /pip_constraints/amd64nvidia/requirements-py311.txt || rc=1; \
+    else \
+        echo "check_pip_constraints: skipped (ONNXRUNTIME_GPU=${ONNXRUNTIME_GPU}): the list describes the image with the GPU onnxruntime"; \
+    fi; \
+    if [ "$ONNXRUNTIME_GPU" = "1" ] && [ "$LLAMACPP_ENABLE" = "1" ]; then \
+        python3.11 check_dpkg_packages.py /apt_snapshot/amd64nvidia/dpkg-packages.list || rc=1; \
+    else \
+        echo "check_dpkg_packages: skipped (ONNXRUNTIME_GPU=${ONNXRUNTIME_GPU}, LLAMACPP_ENABLE=${LLAMACPP_ENABLE}): the list describes the image with the GPU onnxruntime and the llama.cpp engine"; \
+    fi; \
+    exit $rc
 COPY dlr_disable_phone_home.py ./
 RUN python3.11 dlr_disable_phone_home.py
 

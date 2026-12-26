@@ -60,6 +60,7 @@ import logging
 import math
 import os
 import re
+import string
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -451,6 +452,94 @@ class _LenientDict(dict):
         return "{" + key + "}"
 
 
+def _is_format_string(text: str) -> bool:
+    """True when ``str.format`` can read ``text``: each of its braces is
+    doubled or belongs to a complete ``{field}``."""
+    try:
+        for _ in string.Formatter().parse(text):
+            pass
+    except ValueError:
+        return False
+    return True
+
+
+def _not_a_field_of_its_own(name: str) -> ValueError:
+    """The error of a text template that holds the placeholder ``name``
+    between doubled braces or inside another placeholder. The message
+    names the placeholder and holds no value, so it is the same for
+    every run."""
+    return ValueError(
+        "template placeholder {{{0}}} stands between doubled braces or "
+        "inside another placeholder; write it in single braces, outside "
+        "any other placeholder".format(name))
+
+
+def _substituted_text(placeholder: "re.Match", value: Any) -> str:
+    """The text that replaces a dotted placeholder of a mixed template.
+
+    ``render_template`` formats the template with ``str.format`` after
+    the dotted placeholders are replaced, for the flat placeholders and
+    the template's own ``{{`` / ``}}``. That pass must not read the text
+    of a value. So a value is put in only where ``str.format`` reads the
+    placeholder as a field of its own, which is where the template text
+    before it and the template text after it are format strings. The
+    braces of the value are doubled there, and the pass renders them as
+    written. Left single they were read as template text: a JSON object
+    in the value (an anomaly-mode answer of a VLM/LLM node carries its
+    verdict as one) raised ``Invalid format specifier``, and
+    ``{confidence}`` in a value was replaced.
+
+    Anywhere else the format pass would read the value as part of the
+    template, whatever is done to its braces, so no value is put in:
+
+    - ``{{llm.n1.generated_text}}`` and ``{count:{fmt.width}}`` are
+      format strings in which the placeholder is no field of its own:
+      it stands between doubled braces, or inside another placeholder.
+      Such a template is refused (``_not_a_field_of_its_own``).
+    - In a template that is not a format string, such as one with a
+      stray brace, the placeholder stays as its own text, and the
+      format pass fails for the text of the template.
+
+    Both outcomes are the same for every value.
+    """
+    template = placeholder.string
+    if _is_format_string(template[:placeholder.start()]) and \
+            _is_format_string(template[placeholder.end():]):
+        return str(value).replace("{", "{{").replace("}", "}}")
+    if _is_format_string(template):
+        raise _not_a_field_of_its_own(placeholder.group(1))
+    return "{{" + placeholder.group(1) + "}}"
+
+
+#: The first key of a ``str.format`` field name: ``fmt`` of ``fmt[width]``.
+_FIELD_FIRST_KEY = re.compile(r"[^.\[]*")
+
+
+def _nested_run_value(template: str, values: Dict[str, Any]) -> Optional[str]:
+    """The name of the first placeholder that stands in the format
+    specification of another one and names a run value, such as
+    ``width`` in ``{count:{width}}``; ``None`` when there is none.
+
+    ``str.format`` formats such a placeholder first and uses the result
+    as the format specification of the outer one, so the value would be
+    read as part of the template. A dotted placeholder in that position
+    never gets here (``_substituted_text``); this finds the others,
+    which the format pass resolves itself. A template that is not a
+    format string is read up to its first error, which the format pass
+    then raises.
+    """
+    try:
+        for _, field, spec, _ in string.Formatter().parse(template):
+            if field is None or not spec or "{" not in spec:
+                continue
+            for _, inner, _, _ in string.Formatter().parse(spec):
+                if inner and _FIELD_FIRST_KEY.match(inner).group(0) in values:
+                    return inner
+    except ValueError:
+        pass
+    return None
+
+
 def render_template(template: Any, metadata: Dict[str, Any]) -> Any:
     """Render a payload/value template over the inference metadata.
 
@@ -458,7 +547,14 @@ def render_template(template: Any, metadata: Dict[str, Any]) -> Any:
     ``confidence``) plus ``inference_json`` — the full metadata as JSON.
     A template that is exactly one known placeholder keeps the value's
     native type (so ``"{is_anomalous}"`` renders a boolean, not a
-    string); mixed templates are formatted as strings.
+    string); mixed templates are formatted as strings, and the braces
+    of a value put into one render as written (``_substituted_text``).
+
+    The text of a value is never read as part of a mixed template. A
+    dotted placeholder between doubled braces, and a placeholder inside
+    another one, stand where the value would be read that way: such a
+    template raises ``ValueError``, with the same message for every
+    value (``_not_a_field_of_its_own``).
     """
     if not isinstance(template, str):
         return template
@@ -490,13 +586,18 @@ def render_template(template: Any, metadata: Dict[str, Any]) -> Any:
     def _resolve_dotted(placeholder: "re.Match") -> str:
         name = placeholder.group(1)
         if name in values:
-            return str(values[name])
+            return _substituted_text(placeholder, values[name])
         found, resolved = resolve_field_path(values, name)
         if found:
-            return str(resolved)
+            return _substituted_text(placeholder, resolved)
         return "{{" + name + "}}"
 
     template = _DOTTED_PLACEHOLDER.sub(_resolve_dotted, template)
+    # The format pass would use the value of a placeholder inside
+    # another one as a format specification: refuse the template.
+    nested = _nested_run_value(template, values)
+    if nested is not None:
+        raise _not_a_field_of_its_own(nested)
     return template.format_map(_LenientDict(values))
 
 

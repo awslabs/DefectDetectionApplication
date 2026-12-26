@@ -71,6 +71,10 @@ from ..catalog.models import (
 from ..catalog.nodes import SOURCE_KIND_TO_SOURCE_TYPE
 from ..serializer.models import Node, WorkflowGraph
 from ..stream_url import SCHEMES_BY_NODE_TYPE, check_stream_url
+from ..text_template import (
+    KIND_JSON_OBJECT_IN_SINGLE_BRACES,
+    text_template_problem,
+)
 from .parameters import VIOLATION_REQUIRED, check_parameter_value
 
 # --------------------------------------------------------------------------
@@ -366,6 +370,19 @@ CODE_BEDROCK_REQUEST_FIELDS_JSON = "BEDROCK_REQUEST_FIELDS_JSON"
 #   any Bedrock call.
 CODE_BEDROCK_TEXT_ONLY_INPUTS = "BEDROCK_TEXT_ONLY_INPUTS"
 
+# Text template check:
+# - TEXT_TEMPLATE_UNRENDERABLE (error): a text template of an output node
+#   that the device can render for no run values, so that the node could
+#   never send: a dotted placeholder between doubled braces, a
+#   placeholder inside another one, a JSON object written with single
+#   braces, a template that ``str.format`` cannot read, or a placeholder
+#   that no value fills. Judged by ``text_template.text_template_problem``,
+#   which follows the device's ``render_template``. A template that some
+#   run values render produces no finding, so a graph that packaged and
+#   ran before produces the findings it produced before. A graph that
+#   packaged and whose node failed at every run now has an error.
+CODE_TEXT_TEMPLATE_UNRENDERABLE = "TEXT_TEMPLATE_UNRENDERABLE"
+
 # Model-reference resolution against a registry snapshot
 # (vllm-triton-inference Requirements 6.5, 6.12): the reference names no
 # record in the snapshot, or the record's model type does not match the
@@ -417,6 +434,20 @@ BEDROCK_REFERENCE_PORT = "reference"
 #: port is ``in``.
 TYPE_S3_UPLOAD = "s3_upload"
 S3_UPLOAD_IN_PORT = "in"
+
+#: Output node types that write a rendered value to a PLC.
+TYPE_OPCUA_WRITE = "opcua_write"
+TYPE_MODBUS_WRITE = "modbus_write"
+
+#: Output node type -> the parameter that the device renders as a text
+#: template with ``render_template``. ``mqtt_publish`` renders it as
+#: text unless ``payload_format`` is json.
+TEXT_TEMPLATE_PARAMETERS: Dict[str, str] = {
+    TYPE_MQTT_PUBLISH: "payload_template",
+    TYPE_S3_UPLOAD: "destination",
+    TYPE_OPCUA_WRITE: "value_template",
+    TYPE_MODBUS_WRITE: "value_template",
+}
 
 #: The ``s3_upload.source`` value that uploads the captured frame (the
 #: default; needs no Bedrock feeder).
@@ -623,6 +654,7 @@ def validate(
     findings.extend(_check_inspection_chain(graph, typed_nodes))
     findings.extend(_check_bedrock_request_fields(graph, typed_nodes))
     findings.extend(_check_bedrock_text_only(graph, typed_nodes))
+    findings.extend(_check_text_templates(graph, typed_nodes))
     if model_registry is not None:
         findings.extend(_check_model_references(graph, typed_nodes, model_registry))
 
@@ -1867,6 +1899,53 @@ def _check_bedrock_text_only(graph: WorkflowGraph, typed_nodes: Dict[str, NodeTy
                 "the image options".format(node.id, " and ".join(conflicts)),
                 node_id=node.id,
             ))
+    return findings
+
+
+# --------------------------------------------------------------------------
+# Text template check
+# --------------------------------------------------------------------------
+
+def _check_text_templates(graph: WorkflowGraph, typed_nodes: Dict[str, NodeTypeDescriptor]) -> List[ValidationFinding]:
+    """TEXT_TEMPLATE_UNRENDERABLE: at most one error per output node whose
+    text template the device can render for no run values.
+
+    The parameters of ``TEXT_TEMPLATE_PARAMETERS`` are the ones the
+    device renders with ``render_template``. ``mqtt_publish`` with
+    ``payload_format`` json renders its template another way and is left
+    to MQTT_PAYLOAD_TEMPLATE_JSON. The template judged is the one the
+    device gets: the node's value, else the catalog default. A value
+    that is empty or is not text is V4's concern and gives no finding
+    here.
+
+    The verdict and the message come from
+    :func:`~workflow_core.text_template.text_template_problem`. The
+    message names the node and the parameter and says what to write
+    instead.
+    """
+    findings = []
+    for node in graph.nodes:
+        name = TEXT_TEMPLATE_PARAMETERS.get(node.type)
+        descriptor = typed_nodes.get(node.id)
+        if name is None or descriptor is None:
+            continue
+        values = _effective_values(node, descriptor)
+        if node.type == TYPE_MQTT_PUBLISH and \
+                values.get("payload_format") == MQTT_PAYLOAD_FORMAT_JSON:
+            continue
+        problem = text_template_problem(values.get(name))
+        if problem is None:
+            continue
+        message = problem.message
+        if node.type == TYPE_MQTT_PUBLISH and \
+                problem.kind == KIND_JSON_OBJECT_IN_SINGLE_BRACES:
+            message += ", or keep them single and set 'payload_format' to json"
+        findings.append(ValidationFinding(
+            SEVERITY_ERROR,
+            CODE_TEXT_TEMPLATE_UNRENDERABLE,
+            "Node '{0}': parameter '{1}': {2}".format(node.id, name, message),
+            node_id=node.id,
+        ))
     return findings
 
 

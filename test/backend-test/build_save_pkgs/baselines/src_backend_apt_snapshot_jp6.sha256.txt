@@ -1,0 +1,2 @@
+686a41071e1eac8b67914ad5aa55219ed19e50ddaa69f84bbb818d975c40aea8  src/backend/apt_snapshot/jp6/dpkg-packages.list
+4a39bd8786a84fec6d6c1eef86d45aa8ae50390e908ff9cea4bc68d998b0cb00  src/backend/apt_snapshot/jp6/snapshots

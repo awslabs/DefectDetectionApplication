@@ -81,6 +81,11 @@ MIRRORED_PACKAGE_FILENAMES = ("anomaly_invocation.py",)
 #     packages with the vendored copy, so a drifted copy would build packages
 #     the Portal never would: it must stay an exact mirror
 #     (jpeg-folder-source-decode-ubuntu2204).
+#   * ``text_template.py`` — whether the device can render a text template of
+#     an output node, which the validator reports. The device never calls
+#     it. ``test_text_template_rule_matches_device.py`` compares the vendored
+#     copy with the device's ``render_template``, so what that test shows
+#     holds for the Portal's copy only while the two are the same file.
 #
 # Re-sync these with ``src/backend/workflow_engine/vendor/re_vendor.sh``,
 # which reproduces the layer package exactly (there is no portal-only module
@@ -95,6 +100,7 @@ MIRRORED_SHARED_MODULE_RELPATHS = (
     "validator/checks.py",
     "validator/__init__.py",
     "compiler/compiler.py",
+    "text_template.py",
 )
 
 

@@ -210,9 +210,12 @@ an intended edit.
   script's text without its image save block (around `save_image_tar`). Only
   a change outside that block makes this baseline stale.
 
-The directory also holds `src_backend_pip_constraints_jp6.sha256.txt`, the
-record of the three JP6 lists. It has its own rule, under "Pinned Python
-packages (JP6)" below.
+The directory also holds the records of the pinned packages of the five
+LocalServer backend images: `src_backend_pip_constraints_<image>.sha256.txt`
+for the Python lists and `src_backend_apt_snapshot_<image>.sha256.txt` for
+the snapshot timestamps and the list of system packages (`jp5`, `jp6`,
+`jp7`, `amd64`, `amd64nvidia`). They have their own rules, under "Pinned
+Python packages" and "Pinned system packages" below.
 
 A change to one of these scripts must update its baseline **in the same
 commit**, although the suite's code and its failure message call the
@@ -233,95 +236,244 @@ no build fails on a stale baseline here. When the change is **intended**:
 4. Commit the baseline with the script, and say in the commit which baseline
    was updated and why. Do NOT weaken or delete the test.
 
-## Pinned Python packages (JP6): name a list on every pip command, change versions in the lists
+## Pinned Python packages: name a list on every pip command, change versions in the lists
 
-Three lists in `src/backend/pip_constraints/jp6/` fix the version of every
-Python package that pip installs into the JP6 backend image (README.md,
-section 4.8): `requirements-py310.txt` and `requirements-py311.txt` say what
-the finished image holds for its two interpreters, and
-`py310-before-vllm.constraints` says what the Python 3.10 pip steps before the
-vLLM layer install.
+Lists in `src/backend/pip_constraints/<image>/` fix the version of every
+Python package that pip installs into the LocalServer backend images that
+the Build Fleet builds (README.md, section 4.8). Five images have a
+directory of their own, and ARM64_NVIDIA takes the lists of JP7:
 
-- **Every pip command of `src/backend/Dockerfile.jp6` names its list** with
-  `PIP_CONSTRAINT=/pip_constraints/jp6/<list>` in front of the command: a
-  `python3.11` command names `requirements-py311.txt`; any other names
-  `py310-before-vllm.constraints` before the vLLM layer and
-  `requirements-py310.txt` from that layer on. A script that calls pip gets
-  the variable on the command that runs it. The MCP venv's install names
-  none: it has its own lock. Do not set the variable with `ENV` or `ARG`.
-  `test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py` fails
-  otherwise. It needs no image:
+- `jp5/`, `amd64/` and `amd64nvidia/` hold one list each,
+  `requirements-py311.txt`, which says what the finished image holds.
+- `jp6/`: `requirements-py310.txt` and `requirements-py311.txt` say what the
+  finished image holds for its two interpreters, and
+  `py310-before-vllm.constraints` says what the Python 3.10 pip steps before
+  the vLLM layer install.
+- `jp7/`: `requirements-py311.txt` says what the finished image holds,
+  `py311-before-vllm.constraints` what the pip steps before the vLLM layer
+  install, and `py311-vllm-layer.constraints` what the image holds at the end
+  of the vLLM layer.
+- ARM64_NVIDIA (`aws.edgeml.dda.LocalServer.arm64Nvidia`) has no directory.
+  `Dockerfile.jp7` builds that image as well, so it takes the `jp7/` lists,
+  the two `jp7/` files of "Pinned system packages" below, and both checks.
+
+The rules:
+
+- **Every pip command of a backend Dockerfile names its list** with
+  `PIP_CONSTRAINT=/pip_constraints/<image>/<list>` in front of the command.
+  In `Dockerfile.jp5`, `Dockerfile` and `Dockerfile.x86_64_nvidia` that is
+  the image's one list. In `Dockerfile.jp6` a `python3.11` command names
+  `requirements-py311.txt`; any other names `py310-before-vllm.constraints`
+  before the vLLM layer and `requirements-py310.txt` from that layer on. In
+  `Dockerfile.jp7` a command names `py311-before-vllm.constraints` before the
+  vLLM layer, `py311-vllm-layer.constraints` on the vLLM layer and
+  `requirements-py311.txt` after it. A script that calls pip gets the
+  variable on the command that runs it. The MCP venv's install names none: it
+  has its own lock. Do not set the variable with `ENV` or `ARG`, and add no
+  step that writes into a list. `test_pip_constraints_jp6.py` (JP6) and
+  `test_pip_constraints_variants.py` (the other four images) in
+  `test/backend-test/build_save_pkgs` fail otherwise. They need no image:
   ```
   python3 -m pytest test/backend-test/build_save_pkgs \
     -p no:cacheprovider --noconftest -q
   ```
-- **A version changes in the lists**, in every list that holds the package,
-  and also where `requirements.txt` or a pip command names it exactly. Do not
-  add a version to a pip command to get around a list. README.md, section
-  4.8, says how to change one version and how to take newer versions of
-  everything.
+- **A version changes in the lists**, in every list of the image that holds
+  the package, and also where `requirements.txt` or a pip command names it
+  exactly. Do not add a version to a pip command to get around a list. Each
+  image but ARM64_NVIDIA has lists of its own: change those of the image
+  that the change is for. README.md, section 4.8, says how to change one
+  version and how to take newer versions of everything.
 - **The build's last Python step, `check_pip_constraints.py`, fails the image
-  build** when the image holds anything other than what
-  `requirements-py310.txt` and `requirements-py311.txt` list. Each line it
+  build** when the image holds anything other than what its
+  `requirements-py310.txt` or `requirements-py311.txt` lists. Each line it
   prints names one package. Correct the lists or the step that installed the
   package. Do NOT weaken or skip the check.
-- **Keep the names of the lists.** `requirements-py310.txt` and
-  `requirements-py311.txt` are named so that GitHub's dependency graph, and
-  with it Dependabot, reads them. `py310-before-vllm.constraints` is named so
-  that it does not: every package it names is in `requirements-py310.txt` as
-  well, and ten of its versions are replaced before the image is finished,
-  so its alerts would be doubles or would name versions that the image does
-  not ship.
-- **A change of a list writes the record of the lists anew in the same
+- **The JP7 lists name `vllm` without the local label of its version, and
+  only `Dockerfile.jp7` gives the check the option `--day-not-compared`.**
+  The JP7 build compiles vLLM, and the label of the wheel's version holds
+  the day of the build, which no list can name. The lists hold the part
+  before the `+`. The option holds the commit of the source and the CUDA
+  build and leaves out the day alone; `VLLM_VERSION` and `TORCH_SPEC` of the
+  Dockerfile hold the tag of the source and the `torch` it is compiled
+  against; nothing holds the day. Do not write the whole version into a
+  list: pip then refuses the wheel of any other day, at the end of the vLLM
+  layer, about two hours into the build. Do not give the option to another
+  package or in another Dockerfile. A change of the vLLM source or of
+  `TORCH_SPEC` changes the option and the line of `vllm` in all three lists
+  together (README.md, section 4.8, "The version of vLLM in the JP7 image").
+- **`Dockerfile.jp7` builds two images under one set of lists: JP7 and
+  ARM64_NVIDIA.** `build-custom.sh` gives the ARM64_NVIDIA build four build
+  arguments of its own. They name the GPUs that ONNX Runtime and vLLM are
+  compiled for and the target's own line of ONNX Runtime wheels, and they
+  switch on two steps that read the compiled GPU code. They add and remove
+  no package. A change to a file of `pip_constraints/jp7` or of
+  `apt_snapshot/jp7` is a change to both images. Do not add a step that
+  installs a package for one of the two alone: a check then fails in one of
+  the two builds, in the build that installs the package while the list
+  does not name it, and in the other build once the list does.
+- **In the two x86 images a line of `setuptools`, `wheel` or `packaging`
+  also decides a build tool.** `Dockerfile` and `Dockerfile.x86_64_nvidia`
+  run no `get-pip.py`. The pip that their Python brings hands the list on to
+  the installs of build tools, so these three lines are the tools that build
+  `pycairo`, `PyGObject` and `Jetson.GPIO` from source. In the JetPack
+  images the build tools are not held.
+- **`src/backend/Dockerfile` also builds the generic ARM64 component, which
+  has no list.** In a build for another architecture than amd64 or another
+  Ubuntu release than 22.04, the step after the copy of the list empties the
+  image's copy of it, and both checks are skipped. Keep that step, and keep
+  the checks behind `use_apt_snapshot.sh ... applies`. `build-custom.sh`
+  gives the AMD64 build the Ubuntu release of the machine that builds, so
+  read the log of an AMD64 build for the `OK` line of each check: the lines
+  `not used` and `skipped` mean that the build held nothing.
+- **Keep the names of the lists.** A `requirements-py3*.txt` is named so
+  that GitHub's dependency graph, and with it Dependabot, reads it. A list
+  that ends in `.constraints` is named so that it does not: every package it
+  names is in the list of the finished image as well, and the versions that
+  only it holds are replaced before the image is finished, so its alerts
+  would be doubles or would name versions that the image does not ship.
+- **A change of a list writes the record of its directory anew in the same
   commit.**
-  `test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_jp6.sha256.txt`
-  holds the sha256 of each of the three lists, one line for each, as
-  `sha256sum` prints it. From the repository root:
+  `test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_<image>.sha256.txt`
+  holds the sha256 of each list of the image, one line for each, as
+  `sha256sum` prints it. From the repository root, for JP6:
   ```
-  sha256sum src/backend/pip_constraints/jp6/* \
-    > test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_jp6.sha256.txt
+  image=jp6
+  sha256sum src/backend/pip_constraints/$image/* \
+    > test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_$image.sha256.txt
   ```
   Then run the suite above. It fails while a list differs from its line of
   the record, while a list has no line there and while the record is
-  missing: the suite never writes this record, unlike the script baselines
-  of that directory. It also fails while the two Python 3.10 lists hold a
-  package at two versions, unless the header of
-  `py310-before-vllm.constraints` names the package, and while a package
-  that the header names has one version in both. Say in the commit which
-  version changed and why. Do NOT weaken or delete the two tests, and do
-  NOT write the record anew for a change of a list that you did not make
-  yourself.
+  missing: the suite never writes these records, unlike the script baselines
+  of that directory. It also fails while a list for the steps before or in
+  the vLLM layer and the list of the finished image hold a package at two
+  versions, unless the header of the first list names the package, and
+  while a package that the header names has one version in both. Say in the
+  commit which version changed and why. Do NOT weaken or delete these tests,
+  and do NOT write a record anew for a change of a list that you did not
+  make yourself.
 - **A Dependabot pull request against a list is a notice. Do not merge it
-  and do not push to its branch.** It changes the package's line in the
-  lists that Dependabot reads and nothing else, so its check "Run the suites
-  that need no image" fails at the record. That failing check is what keeps
-  the pull request out of `main`: an app, `avm-dependabot-auto-merge`,
-  approves some of Dependabot's pull requests in this repository and merges
-  those about seven days after they were opened, with no person involved,
-  and no file of the repository configures it. A version changes together
-  with a build and a check on a device. Make the change in a pull request
-  of your own, or close Dependabot's with a comment that says what holds
-  the version. README.md, section 4.8, "What holds a version", names what
-  holds the versions that cannot move at present.
-- **An edit of `src/backend/Dockerfile.jp6` updates its two baselines in the
-  same commit.** Delete the masked copy and run its test once, which writes
-  the file anew, then write the new sha256:
+  and do not push to its branch.** It changes the package's line in the lists
+  that Dependabot reads and nothing else, so its check "Run the suites that
+  need no image" fails at the record. That failing check is what keeps the
+  pull request out of `main`: an app, `avm-dependabot-auto-merge`, approves
+  some of Dependabot's pull requests in this repository and merges those
+  about seven days after they were opened, with no person involved, and no
+  file of the repository configures it. A version changes together with a
+  build and a check on a device. Make the change in a pull request of your
+  own, or close Dependabot's with a comment that says what holds the
+  version. README.md, section 4.8, "What holds a version", names what holds
+  the versions that cannot move at present.
+- **An edit of a backend Dockerfile updates its baselines in the same
+  commit**, and the commit names them.
+  - `Dockerfile.jp5`, `Dockerfile.jp6`, `Dockerfile.jp7`: delete the masked
+    copy and run its test once, which writes the file anew, then write the
+    new sha256. For JP6:
+    ```
+    image=jp6
+    rm test/backend-test/security/baselines/docker_baseline_backend_Dockerfile.${image}_masked.txt
+    python3 -m pytest \
+      test/backend-test/security/preservation/test_preservation_docker_masked_bytes.py \
+      -p no:cacheprovider --noconftest -q
+    sha256sum src/backend/Dockerfile.$image | cut -d' ' -f1 \
+      > test/backend-test/backend_jammy_pkgs/baselines/backend_Dockerfile.$image.sha256.txt
+    ```
+    Run the test a second time to see it pass.
+  - `Dockerfile.x86_64_nvidia`: write the new sha256.
+    ```
+    sha256sum src/backend/Dockerfile.x86_64_nvidia | cut -d' ' -f1 \
+      > test/backend-test/backend_jammy_pkgs/baselines/backend_Dockerfile.x86_64_nvidia.sha256.txt
+    ```
+  - `Dockerfile`: write its new sha256 (`sha256sum src/backend/Dockerfile`)
+    as the value of `src/backend/Dockerfile` in
+    `test/backend-test/security/baselines/docker_baseline_out_of_scope.json`,
+    then delete the copy without the libssl step and run its test once,
+    which writes the file anew:
+    ```
+    rm test/backend-test/backend_jammy_pkgs/baselines/backend_Dockerfile_libssl_masked.txt
+    python3 -m pytest \
+      "test/backend-test/backend_jammy_pkgs/test_preservation_baseline.py::TestFrozenGoldens::test_backend_dockerfile_libssl_masked_golden" \
+      -p no:cacheprovider --noconftest -q
+    ```
+  No workflow and no build gate reads the baselines of
+  `test/backend-test/backend_jammy_pkgs`: run that directory by hand.
+- **An edit under `src/backend/edge_ml1_p_camera_management/` reruns the
+  installs of every image at its next build.** Every backend Dockerfile
+  copies that directory before its first pip step, so every pip step and
+  every apt step after that copy runs again. The lists and the snapshot keep
+  the versions as they are, but each image is built anew from that copy on,
+  which takes about two and a half hours for JP7. Do not edit there for a
+  change that only one image needs.
+
+## Pinned system packages: the timestamps and the list change together
+
+Two files in `src/backend/apt_snapshot/<image>/` fix the system packages of
+each LocalServer backend image that the Build Fleet builds (README.md,
+section 4.9): `snapshots` names the timestamps at which the
+image's apt steps read Ubuntu's snapshot service, and `dpkg-packages.list`
+says what the finished image holds. `src/backend/apt_snapshot/use_apt_snapshot.sh`
+points the apt sources of an image at the service and puts them back, and
+`src/backend/check_dpkg_packages.py` compares the finished image with the
+list. Five images have a directory of their own. ARM64_NVIDIA has none:
+`Dockerfile.jp7` builds that image as well, and it takes the two files of
+`jp7/` (see "Pinned Python packages" above).
+
+- **Every apt step of a backend Dockerfile stands between the first call of
+  `use_apt_snapshot.sh` and its `restore`.** That holds for a new apt step,
+  a new apt source and a new script with an apt or dpkg call. After a line
+  that adds a PPA, call the script again before the next `apt-get update`.
+  The script stops the build at a source of any other host than Ubuntu's
+  archive, a PPA or NVIDIA's repositories, because the service does not hold
+  it. Do not edit the install scripts for the snapshot: the rewritten
+  sources reach their apt calls. `test_apt_snapshot.py` in
+  `test/backend-test/build_save_pkgs` fails otherwise. It needs no image:
   ```
-  rm test/backend-test/security/baselines/docker_baseline_backend_Dockerfile.jp6_masked.txt
-  python3 -m pytest \
-    test/backend-test/security/preservation/test_preservation_docker_masked_bytes.py \
+  python3 -m pytest test/backend-test/build_save_pkgs \
     -p no:cacheprovider --noconftest -q
-  sha256sum src/backend/Dockerfile.jp6 | cut -d' ' -f1 \
-    > test/backend-test/backend_jammy_pkgs/baselines/backend_Dockerfile.jp6.sha256.txt
   ```
-  Run the test a second time to see it pass. No workflow and no build gate
-  reads the sha256 baseline: run `test/backend-test/backend_jammy_pkgs` by
-  hand.
-- **The other variants have no lists yet.** An edit under
-  `src/backend/edge_ml1_p_camera_management/` reruns every install of every
-  variant at its next build, and a variant without lists then installs the
-  newest versions of that day. Do not edit there for a change that only JP6
-  needs.
+- **Never add an option that switches off a check of apt**: no
+  `trusted=yes`, no `--allow-unauthenticated`, no `allow-insecure`, and no
+  `Verify-Peer` or `Verify-Host` anywhere but in the two commands of
+  `use_apt_snapshot.sh` that fetch `ca-certificates` in an image without CA
+  certificates (README.md, section 4.9, "The one fetch without the check of
+  the server's TLS certificate"). Do not widen those two commands to another
+  host, another package or another step. `test_use_apt_snapshot_script.py`
+  fails otherwise.
+- **The timestamps and the list change together, with their record, in one
+  commit.**
+  `test/backend-test/build_save_pkgs/baselines/src_backend_apt_snapshot_<image>.sha256.txt`
+  holds the sha256 of the two files, as `sha256sum` prints it. From the
+  repository root, for JP6:
+  ```
+  image=jp6
+  sha256sum src/backend/apt_snapshot/$image/* \
+    > test/backend-test/build_save_pkgs/baselines/src_backend_apt_snapshot_$image.sha256.txt
+  ```
+  Then run the suite above. It fails while a file differs from its line of
+  the record, while a file has no line there and while the record is
+  missing: the suite never writes these records. A new timestamp without
+  the list that belongs to it fails the image build at the check, after
+  every install has run. README.md, section 4.9, "The refresh", says how
+  both are made anew: it takes two builds of each image and a check on a
+  device. Do NOT write a record anew for a change that you did not make
+  yourself.
+- **`check_dpkg_packages.py` fails the image build** when the image holds
+  anything other than what `dpkg-packages.list` says. Each line it prints
+  names one package. Correct the timestamps and the list, or the step that
+  installed the package. Do NOT weaken or skip the check, and do not put `*`
+  in the place of a version to make it pass: `*` stands on `panorama` and
+  `openssl`, whose version is the day of a build, and on nothing else.
+- **Keep the names of the two files, and put no Python file into a
+  directory of lists.** `snapshots` and `dpkg-packages.list` are named so
+  that GitHub's dependency graph and Dependabot do not read them. A
+  directory of `src/backend` that holds a `.py` file counts as a backend
+  package, which every backend Dockerfile has to copy.
+- **Each backend Dockerfile names its base image by digest.** A tag moves
+  to a newer image, and apt cannot install from a snapshot that is older
+  than the packages of the base image. In `src/backend/Dockerfile` keep the
+  form `${OS/22.04/22.04@sha256:<digest>}`: it holds the base for Ubuntu
+  22.04 and leaves any other release at its tag. A new digest goes together
+  with a timestamp that is not older than the new base image, and with the
+  baselines of the Dockerfile, as under "Pinned Python packages" above.
 
 ## Build contexts: the ignore files keep Python bytecode out, and nothing else
 

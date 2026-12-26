@@ -48,6 +48,38 @@ RUN if [ -f /usr/bin/py3compile ]; then mv /usr/bin/py3compile /usr/bin/py3compi
     if [ -f /usr/bin/py3clean ]; then mv /usr/bin/py3clean /usr/bin/py3clean.bak && \
     echo '#!/bin/sh' > /usr/bin/py3clean && chmod +x /usr/bin/py3clean; fi
 
+# ── Pinned system packages ──────────────────────────────────────────────────
+# An apt step installs what Ubuntu's archive offers on the day of the build.
+# apt_snapshot/use_apt_snapshot.sh points this image's apt sources at Ubuntu's
+# snapshot service instead, at the timestamps of apt_snapshot/jp7/snapshots:
+# every apt step below, the apt calls inside the install scripts included,
+# then installs what it installed for the image that
+# apt_snapshot/jp7/dpkg-packages.list describes. The file names one timestamp
+# for each group of apt steps: `early` for the steps down to
+# `COPY requirements.txt`, `main` for the steps from `COPY edgeagent` on.
+#   * The script runs before the first apt step, and again after the line
+#     that adds the deadsnakes PPA, before apt reads the new source.
+#   * After the last step that installs a system package the script puts the
+#     sources back (`restore`), and check_dpkg_packages.py fails the build
+#     when the image holds anything other than what the list names (see near
+#     the end of this file).
+#   * The base image is named by digest above. NVIDIA's repository is not in
+#     the snapshot service: the step below names its packages with exact
+#     versions, and the check holds them.
+#   * This file builds two images: the JetPack 7 image and, with the build
+#     arguments that build-custom.sh passes for it, the arm64 NVIDIA image.
+#     Both read these timestamps, install under the lists of
+#     pip_constraints/jp7 and end with the same two checks, so a step that
+#     installs a package for one of the two alone fails one build's check.
+# test/backend-test/build_save_pkgs/test_apt_snapshot.py fails when an apt
+# step stands before the script or a source is added without it. How a
+# timestamp changes: README.md, section 4.9.
+# The script and the timestamps are copied here, before the first apt step:
+# a changed timestamp reruns every step below.
+COPY apt_snapshot/use_apt_snapshot.sh /apt_snapshot/use_apt_snapshot.sh
+COPY apt_snapshot/jp7/snapshots /apt_snapshot/jp7/snapshots
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp7/snapshots early
+
 # ── GPU libraries: cuDNN 9.x + TensorRT 10.x dev, EXACT pins ────────────────
 # (Requirements 1.3, 2.4) The base image bundles the CUDA 13.0 toolkit but not
 # cuDNN/TensorRT; install both at exact pinned versions (no floating or range
@@ -135,6 +167,7 @@ RUN apt-get update && \
     dpkg --purge --force-depends python3-distro-info unattended-upgrades python3-urllib3 python3-requests python3-requests-unixsocket python3-six python3-software-properties || true && \
     apt-get install -y --no-install-recommends software-properties-common && \
     add-apt-repository -y ppa:deadsnakes/ppa && \
+    sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp7/snapshots early && \
     apt-get update && \
     apt-get install -y --no-install-recommends wget build-essential cmake libffi-dev zlib1g-dev libssl-dev libsqlite3-dev gdb python${PYTHON_VERSION} python${PYTHON_VERSION}-dev python${PYTHON_VERSION}-venv python${PYTHON_VERSION}-distutils
 
@@ -153,6 +186,10 @@ COPY requirements.txt ./
 
 COPY edge_ml1_p_camera_management ./edge_ml1_p_camera_management
 COPY edgeagent ./edgeagent
+
+# From here on the apt steps read the snapshot of the group `main` (see
+# "Pinned system packages" above).
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp7/snapshots main
 
 # Run apt installs from prereqs while python3 is still the distro python
 # (matches the jp5/jp6 apt-before-switch ordering). Noble package renames vs
@@ -194,6 +231,39 @@ RUN if [ -f /usr/bin/py3compile.bak ]; then mv /usr/bin/py3compile.bak /usr/bin/
 # DDA interpreter via this alternative.
 RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTHON_VERSION} 1 \
     && update-alternatives --set python3 /usr/bin/python${PYTHON_VERSION}
+# ── Pinned Python packages ──────────────────────────────────────────────────
+# Three lists in pip_constraints/jp7 fix the version of every Python package
+# that pip installs for this image's one interpreter
+# (python${PYTHON_VERSION}), one `name==version` per line:
+#   requirements-py311.txt         what the finished image holds
+#   py311-before-vllm.constraints  what the pip steps install before the
+#                                  vLLM layer. That layer replaces ten of
+#                                  those packages and a later step an
+#                                  eleventh, and one constraints file cannot
+#                                  hold two versions of a package.
+#   py311-vllm-layer.constraints   requirements-py311.txt with the setuptools
+#                                  that the vLLM build asks for. A later
+#                                  step puts an older one in place.
+# Every pip command below names its list with PIP_CONSTRAINT on the command
+# itself: py311-before-vllm.constraints before the vLLM layer, the torch
+# layer included, py311-vllm-layer.constraints on the vLLM layer, and
+# requirements-py311.txt after it. The variable also reaches the pip calls
+# inside the install scripts, so the scripts carry no option. It is set per
+# command and not with ENV or ARG: either would also reach the
+# Edge_MCP_Server venv's install below, which keeps its own lock with other
+# versions of some of the same packages, and ENV would stay set in the
+# running container.
+# The lists name vllm without the local label of its version, which holds
+# the day of the build: the head of requirements-py311.txt says why.
+# After the last pip step, check_pip_constraints.py fails the build when the
+# image holds anything other than what requirements-py311.txt names (see
+# near the end of this file).
+# test/backend-test/build_save_pkgs/test_pip_constraints_variants.py fails
+# when a pip command names no list or the wrong one. How to change a
+# version: README.md, section 4.8.
+# The lists are copied here, after the apt layers and just before the first
+# pip step, so that a change to a list reruns the pip steps and nothing above.
+COPY pip_constraints/jp7 ./pip_constraints/jp7
 # Single get-pip.py bootstrap (single-interpreter layout — no JP6-style
 # ordering constraint between two bootstraps): installs the
 # /usr/local/bin/pip console script for the DDA interpreter, so every bare
@@ -202,25 +272,25 @@ RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTH
 # so bare pip installs work exactly as on jp5/jp6.
 # --ignore-installed: get-pip.py upgrades packaging/wheel, and the distro
 # copies have no pip RECORD file on noble (uninstall-no-record-file).
-RUN wget -q https://bootstrap.pypa.io/get-pip.py && python3 get-pip.py --ignore-installed && rm get-pip.py
+RUN wget -q https://bootstrap.pypa.io/get-pip.py && PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints python3 get-pip.py --ignore-installed && rm get-pip.py
 # Shadow Debian's patched setuptools with upstream (same <81 pin as the
 # final runtime install below): --no-build-isolation builds otherwise mix
 # Debian setuptools (expects its install_layout patch) with the upstream
 # wheel get-pip installed, failing with "AttributeError: install_layout".
-RUN pip install --no-cache-dir --ignore-installed 'setuptools<81'
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir --ignore-installed 'setuptools<81'
 # Fail fast if the bare `pip` script does not target the DDA interpreter
 # (Requirement 1.8).
 RUN pip --version | grep -F "(python ${PYTHON_VERSION})" || \
     (echo "ERROR: bare pip targets the wrong interpreter:" && pip --version && exit 1)
 
 # Install pip packages (native build, no QEMU workarounds needed)
-RUN pip install --no-cache-dir pycairo==1.23.0
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir pycairo==1.23.0
 # --ignore-installed: apt's python3-gi ships PyGObject 3.48.2 as a
 # distutils install pip cannot uninstall on noble. --no-deps keeps
 # --ignore-installed from re-resolving pycairo (pinned 1.23.0 above) to a
 # newer sdist whose mesonpy backend is unavailable without build isolation.
-RUN pip install --no-cache-dir --no-build-isolation --ignore-installed --no-deps PyGObject==3.42.2
-RUN pip install --no-cache-dir psutil==5.9.5
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir --no-build-isolation --ignore-installed --no-deps PyGObject==3.42.2
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir psutil==5.9.5
 # Pre-install the PINNED awscrt==0.36.1 (the exact transitive dep of
 # awsiotsdk==1.31.0) from its official manylinux aarch64 wheel. The old
 # JetPack-4-era awscrt==0.14.7 source-build (with the libcrypto.a shuffle to
@@ -231,7 +301,7 @@ RUN pip install --no-cache-dir psutil==5.9.5
 # (awscrt-event-stream-crash fix). --only-binary guarantees the wheel is used
 # (no source build, no OpenSSL trap). This pre-install satisfies awsiotsdk's
 # pin, so the requirements install below does not re-resolve awscrt.
-RUN pip install --no-cache-dir --only-binary :all: awscrt==0.36.1 && \
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir --only-binary :all: awscrt==0.36.1 && \
     python3 -c "import awscrt.mqtt, awscrt.eventstream; print('awscrt wheel OK')"
 # The noble base pulls Debian's python3-cryptography/python3-cffi into the
 # shared /usr/lib/python3/dist-packages (compiled for the distro 3.12), so
@@ -240,26 +310,26 @@ RUN pip install --no-cache-dir --only-binary :all: awscrt==0.36.1 && \
 # requirements: asyncua (and its pyOpenSSL) need a newer cryptography than
 # the Debian copy, and pip cannot upgrade that copy in place
 # (uninstall-no-record-file).
-RUN pip install --no-cache-dir --ignore-installed cffi cryptography && \
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir --ignore-installed cffi cryptography && \
     python3 -c "import _cffi_backend, cryptography; print('cryptography/cffi OK')"
-RUN pip install --no-cache-dir -r ./requirements.txt
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir -r ./requirements.txt
 # Edge_MCP_Server: the MCP SDK in its own virtualenv (wheel-only lock), so
 # the backend interpreter never imports it (mcp-servers design D20).
 COPY mcp_edge/requirements.lock.txt ./mcp_edge/requirements.lock.txt
 RUN python3 -m venv /opt/dda/mcp-venv && /opt/dda/mcp-venv/bin/pip install --no-cache-dir --only-binary :all: -r ./mcp_edge/requirements.lock.txt && /opt/dda/mcp-venv/bin/python -c "import mcp, mcp.server; print('mcp venv OK')"
-RUN pip install --no-cache-dir --upgrade requests
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir --upgrade requests
 
 # Bake the model conversion dependencies into the image at build time so the runtime
 # Triton/model setup (dda_triton.triton_setup.create_virtual_env) needs no network on
 # offline/air-gapped devices. model_conversion_requirements.txt is the single source of
 # truth for the pinned versions.
 COPY dda_triton/model_conversion_requirements.txt ./model_conversion_requirements.txt
-RUN pip install --no-cache-dir -r ./model_conversion_requirements.txt
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir -r ./model_conversion_requirements.txt
 # model_conversion_requirements.txt includes an UNPINNED setuptools, which pulls
 # setuptools>=81 and removes the bundled pkg_resources that grpc_tools.protoc imports
 # (the deadsnakes 3.11 interpreter here has no system pkg_resources fallback). Re-assert
 # the setuptools<81 cap immediately so the grpc_tools.protoc step below keeps working.
-RUN pip install --no-cache-dir 'setuptools<81'
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir 'setuptools<81'
 
 # ── ONNX Runtime for the pluggable ONNX inference engine ───────────────────
 # The OnnxRunner in dda_triton/resources_for_copy/inference_runtimes.py is
@@ -313,9 +383,9 @@ RUN if [ "$ONNXRUNTIME_GPU" = "1" ]; then \
             export ORT_MANIFEST_FILE; \
         fi; \
         [ -z "$ORT_CUDA_ARCHITECTURES" ] || export CUDA_ARCHITECTURES="$ORT_CUDA_ARCHITECTURES"; \
-        JETPACK_MAJOR=7 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
+        PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints JETPACK_MAJOR=7 ./edge_ml1_p_camera_management/install_onnxruntime_gpu.sh; \
     else \
-        pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
+        PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir ${ONNXRUNTIME_SPEC}; \
     fi
 # ── GPU code gate: onnxruntime's CUDA provider (arm64-nvidia-support) ──────
 # ARM64_NVIDIA_COMPUTE_CAPS is the list of CUDA compute capabilities that the
@@ -377,7 +447,7 @@ ARG TORCHAUDIO_SPEC="torchaudio==2.9.0"
 ARG TRITON_SPEC="triton==3.5.0"
 ARG TORCH_INDEX_URL="https://download.pytorch.org/whl/cu130"
 RUN if [ "$VLLM_ENABLE" = "1" ]; then \
-        pip install --no-cache-dir --index-url ${TORCH_INDEX_URL} \
+        PIP_CONSTRAINT=/pip_constraints/jp7/py311-before-vllm.constraints pip install --no-cache-dir --index-url ${TORCH_INDEX_URL} \
             ${TORCH_SPEC} ${TORCHVISION_SPEC} ${TORCHAUDIO_SPEC} ${TRITON_SPEC}; \
     else \
         echo "torch layer skipped (VLLM_ENABLE=${VLLM_ENABLE})"; \
@@ -402,6 +472,8 @@ RUN if [ "$VLLM_ENABLE" = "1" ]; then \
 # NOTE: no ENV VLLM_USE_V1 here (unlike Dockerfile.jp6): v0.11.2 removed the
 # V0 engine and the env var; the classic API surface is provided by the
 # build script's compatibility subclass instead.
+# The wheel of this tag gets a version that the pinned-package check near the
+# end of this file names (--day-not-compared): change the two together.
 #
 # VLLM_CUDA_ARCHITECTURES (arm64-nvidia-support): the compute capabilities the
 # wheel is compiled for, as torch writes them ("12.1"), handed to the build
@@ -412,7 +484,7 @@ ARG VLLM_VERSION=v0.11.2
 ARG VLLM_CUDA_ARCHITECTURES=""
 RUN if [ "$VLLM_ENABLE" = "1" ]; then \
         [ -z "$VLLM_CUDA_ARCHITECTURES" ] || export CUDA_ARCHITECTURES="$VLLM_CUDA_ARCHITECTURES"; \
-        VLLM_VERSION=${VLLM_VERSION} ./edge_ml1_p_camera_management/install_vllm_gpu.sh; \
+        PIP_CONSTRAINT=/pip_constraints/jp7/py311-vllm-layer.constraints VLLM_VERSION=${VLLM_VERSION} ./edge_ml1_p_camera_management/install_vllm_gpu.sh; \
     else \
         echo "vLLM layer skipped (VLLM_ENABLE=${VLLM_ENABLE})"; \
     fi
@@ -492,9 +564,9 @@ RUN mkdir -p /opt/dda/cuda-bin && \
 ENV TRITON_PTXAS_PATH=/opt/dda/cuda-bin/ptxas
 
 # Build aravis from source (apt deps already installed above)
-RUN pip install --no-cache-dir meson ninja
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/requirements-py311.txt pip install --no-cache-dir meson ninja
 # Downgrade setuptools so g-ir-scanner can find distutils.msvccompiler (removed in setuptools>=71)
-RUN pip install --no-cache-dir 'setuptools<71'
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/requirements-py311.txt pip install --no-cache-dir 'setuptools<71'
 # Fix g-ir-scanner to use the base image's system python (its _giscanner C
 # extension is built for the distro python — 3.12 on the noble base). Detect
 # it dynamically rather than hardcoding. The exclusion grep drops the 3.11
@@ -512,7 +584,7 @@ RUN ./edge_ml1_p_camera_management/install_aravis.sh
 # Restore a modern setuptools after the aravis build, but cap below 81: setuptools
 # 81 removed bundled pkg_resources, which grpc_tools.protoc imports (the deadsnakes
 # 3.11 has no system pkg_resources fallback).
-RUN pip install --no-cache-dir 'setuptools<81'
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/requirements-py311.txt pip install --no-cache-dir 'setuptools<81'
 RUN python${PYTHON_VERSION} -m grpc_tools.protoc --proto_path=./edgeagent --python_out=. --grpc_python_out=. edgeagent/edge-agent.proto
 
 RUN find / -name "libpython${PYTHON_VERSION}.so.1.0" -print
@@ -677,7 +749,7 @@ RUN if [ "$VLLM_ENABLE" = "1" ]; then \
 # It is inert unless invoked (a ~4 MB binary, no import hook, nothing added to
 # the app's process). It needs ptrace, which the deployed compose already
 # grants: the backend container runs privileged.
-RUN pip install --no-cache-dir py-spy && \
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/requirements-py311.txt pip install --no-cache-dir py-spy && \
     py-spy --version
 
 COPY app.py ./
@@ -732,10 +804,58 @@ CMD ["python3", "app.py"]
 ## TODO: Remove copy edgemlsdk files here. Change to direct build in Docker
 # To test and build - Copy artifacts file to /src/backend/edgemlsdk
 COPY edgemlsdk ./edgemlsdk
+# The SDK builder hands over one Ubuntu package as a file, liborc-0.4-0t64,
+# which it took from the live archive on the day it was built, and
+# install_edgemlsdk.sh installs that file with dpkg. Put the snapshot's
+# package in its place, so that the image keeps the version that apt
+# installed above (see "Pinned system packages").
+RUN apt-get update && cd /tmp && apt-get download liborc-0.4-0t64 && \
+    mv /tmp/liborc-0.4-0t64_*.deb /edgemlsdk/liborc-0.4-0.deb && rm -rf /var/lib/apt/lists/*
 # The script's default DDA_PYTHON (python3.11) is already the JP7 DDA
 # interpreter, so no override is needed (unlike JP6, whose DDA interpreter
 # is 3.10).
-RUN ./edge_ml1_p_camera_management/install_edgemlsdk.sh
+# install_edgemlsdk.sh calls pip (boto3, scikit-learn, dill and the panorama
+# wheel): the list reaches those calls through the variable.
+RUN PIP_CONSTRAINT=/pip_constraints/jp7/requirements-py311.txt ./edge_ml1_p_camera_management/install_edgemlsdk.sh
+# The step above is the last one that installs a system package (see "Pinned
+# system packages" above). The apt sources become those of the base image
+# again, so the image that ships reads the live archive as it always did.
+RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp7/snapshots restore
+# The pinned-package checks. The install_edgemlsdk.sh step is also the last
+# one that installs a Python package (see "Pinned Python packages" above),
+# so what pip has installed now is what the image ships.
+# check_pip_constraints.py compares it with
+# pip_constraints/jp7/requirements-py311.txt and fails the build on any
+# difference: another version, a package that the list does not name, a
+# listed package that is missing. For vllm, which this build compiles, the
+# list names the part of the version before the `+`, and the option names
+# the whole version with YYYYMMDD in the place of the day of the build: the
+# check compares every part but the day, the commit of the source and the
+# CUDA build included, and prints the version that it found.
+# check_dpkg_packages.py does the same for the system packages: it compares
+# dpkg's status file with apt_snapshot/jp7/dpkg-packages.list and fails the
+# build on another version, another status, a package that the list does not
+# name, a listed package that is missing. Every check of this step runs
+# before the step fails, so one build reports every difference. Both lists
+# describe the image with the vLLM layer and the GPU onnxruntime; any other
+# build skips the checks and says so. The dpkg list and the two scripts are
+# copied here, not with the timestamps or the Python lists, so that a
+# corrected list or script does not rerun the installs.
+COPY apt_snapshot/jp7/dpkg-packages.list /apt_snapshot/jp7/dpkg-packages.list
+COPY check_pip_constraints.py ./
+COPY check_dpkg_packages.py ./
+RUN rc=0; \
+    if [ "$VLLM_ENABLE" = "1" ] && [ "$ONNXRUNTIME_GPU" = "1" ]; then \
+        python${PYTHON_VERSION} check_pip_constraints.py /pip_constraints/jp7/requirements-py311.txt --day-not-compared vllm=0.11.3.dev0+g275de3417.dYYYYMMDD.cu130 || rc=1; \
+    else \
+        echo "check_pip_constraints: skipped (VLLM_ENABLE=${VLLM_ENABLE}, ONNXRUNTIME_GPU=${ONNXRUNTIME_GPU}): the list describes the image with the vLLM layer and the GPU onnxruntime"; \
+    fi; \
+    if [ "$VLLM_ENABLE" = "1" ] && [ "$ONNXRUNTIME_GPU" = "1" ]; then \
+        python${PYTHON_VERSION} check_dpkg_packages.py /apt_snapshot/jp7/dpkg-packages.list || rc=1; \
+    else \
+        echo "check_dpkg_packages: skipped (VLLM_ENABLE=${VLLM_ENABLE}, ONNXRUNTIME_GPU=${ONNXRUNTIME_GPU}): the list describes the image with the vLLM layer and the GPU onnxruntime"; \
+    fi; \
+    exit $rc
 COPY dlr_disable_phone_home.py ./
 # Single-interpreter layout: dlr is installed only under the DDA interpreter
 # (python${PYTHON_VERSION} = 3.11), so one phone-home disable suffices.

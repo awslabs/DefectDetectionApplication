@@ -1063,6 +1063,61 @@ The steps for an operator are in the README, under
 and
 [Model Loading with Local Login or Token Authentication](../README.md#model-loading-with-local-login-or-token-authentication).
 
+### 23.5 Greengrass network proxy: the model component needs `127.0.0.1` exempted
+
+A device whose Greengrass nucleus is configured with a network proxy
+(`networkProxy`) needs `127.0.0.1` exempted in
+`networkProxy.noProxyAddresses` of the nucleus's configuration before
+it runs a vLLM model component. Without that entry the component sends
+the load request of its Startup and the unload request of its Shutdown
+to the proxy instead of the backend's runtime server. Nucleus 2.12.0
+gave a component's lifecycle steps `NO_PROXY=localhost` with no entry
+and `NO_PROXY=localhost,127.0.0.1` with that entry, and
+`vllm_model_prep.py` addresses the runtime server as `127.0.0.1`, which
+the exemption of `localhost` does not cover. A vision model component
+calls the device API at `localhost` to start and to stop its model, and
+those calls reached the device API in the runs below.
+
+- **Forms of the entry.** `127.0.0.1` works, also after another entry
+  in the list, and so does the block `127.0.0.0/8`. `http://127.0.0.1`
+  does not work, although the example in the AWS IoT Greengrass guide
+  ([Configure a network proxy](https://docs.aws.amazon.com/greengrass/v2/developerguide/configure-greengrass-core-v2.html#configure-network-proxy))
+  writes its address with `http://` in front. An address with a port
+  (`127.0.0.1:8901`) and `*` do not work either.
+- **Changing the entry.** That guide describes how to set
+  `networkProxy`, and says that the nucleus restarts when its
+  `networkProxy` configuration is updated. That restart was not run.
+- **Without the entry, when the proxy answers the request with an
+  error** (run with 503 and with 403), the Startup treats the answer as
+  the runtime server's. It logs
+  `VllmLoadModel: model '<name>' FAILED to load (HTTP <status>)` and
+  that the vLLM runtime answered the load request with a failure, and
+  it exits 0. The component reads RUNNING.
+- **Without the entry, when the proxy cannot be reached** (run with the
+  proxy's port closed), the Startup gives up after six attempts in
+  about a minute and a half. It logs that the vLLM runtime
+  `was never reachable`, with a stopped backend container as the likely
+  cause, and exits 1. After the third failed Startup the component is
+  BROKEN.
+- **In both cases** the component's log has the line
+  `Starting new HTTP connection (1): <proxy host>:<port>` after
+  `VllmLoadModel: requesting load of '<name>'`. When the request goes
+  to the runtime server, that line names `127.0.0.1:8901`.
+
+**What this rests on.** No device has shown any of this. It comes from
+runs in containers on 2026-12-24, with the model components' scripts as
+`main` had them that day and with stand-ins for the runtime server, for
+the device API and for the proxy, whose URL was an `http://` URL. The
+vLLM model component's Startup and Shutdown ran under a Greengrass
+nucleus 2.12.0 without a connection to AWS, whose components came from
+its configuration and not from a deployment. They also ran without a
+nucleus, with the proxy variables set by hand on the pattern that
+nucleus showed: `NO_PROXY` was `localhost`, then a comma and the entry
+where there was one. Under the nucleus the entry was absent or
+`127.0.0.1`. The other forms of the entry were run only without a
+nucleus. No backend took part, so the runs do not show what the device
+then reports for the model.
+
 ## 24. RF-DETR-Seg (instance and semantic modes)
 
 (Spec: `rfdetr-seg-support`.) RF-DETR-Seg is the segmentation member of the

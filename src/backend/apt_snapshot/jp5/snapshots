@@ -1,0 +1,29 @@
+# The timestamps at which the apt steps of the JetPack 5 LocalServer backend
+# image (Dockerfile.jp5) read Ubuntu's snapshot service.
+#
+# use_apt_snapshot.sh, one directory up, reads this file. Before the apt steps
+# of a group it points the image's apt sources at the archive as it was at the
+# group's timestamp, so that apt installs what it installed then.
+#
+# The timestamps are those of the image published as version 1.0.59, built on
+# 2026-10-24, whose packages dpkg-packages.list names. A build reuses the
+# layers of its early steps from an earlier build as long as those steps do
+# not change, so that image holds apt layers of 3 builds. Each timestamp is
+# two minutes before the first apt layer of a group was finished:
+#   early       the apt steps before `COPY requirements.txt`
+#   main        the apt steps after `COPY edgeagent`
+#   onnxruntime the apt calls of install_onnxruntime_gpu.sh, and every apt
+#               call after it
+#
+# A line has one of three forms, and nothing else:
+#   architecture <name>
+#   release <version>
+#   group <name> ubuntu|ppa:<owner>/<name> <timestamp>
+# In an image of another architecture or release the script changes nothing.
+# How a timestamp changes, together with dpkg-packages.list: README.md,
+# section 4.9.
+architecture arm64
+release 20.04
+group early ubuntu 20260907T132318Z
+group main ubuntu 20261018T235148Z
+group onnxruntime ubuntu 20261024T200924Z

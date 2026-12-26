@@ -1,0 +1,31 @@
+# The timestamps at which the apt steps of the amd64 LocalServer backend image
+# (Dockerfile, built for amd64 on Ubuntu 22.04) read Ubuntu's snapshot
+# service.
+#
+# use_apt_snapshot.sh, one directory up, reads this file. Before the apt steps
+# of a group it points the image's apt sources at the archive as it was at the
+# group's timestamp, so that apt installs what it installed then.
+#
+# The timestamps are those of the image published as version 1.0.58, built on
+# 2026-12-13, whose packages dpkg-packages.list names. A build reuses the
+# layers of its early steps from an earlier build as long as those steps do
+# not change, so that image holds apt layers of 2 builds. Each timestamp is
+# two minutes before the first apt layer of a group was finished:
+#   early       the apt steps before `COPY requirements.txt`
+#   main        the apt steps after `COPY edgeagent`, the apt calls of the
+#               install scripts included
+#   late        the apt step after the application code, and every apt call
+#               after it
+#
+# A line has one of three forms, and nothing else:
+#   architecture <name>
+#   release <version>
+#   group <name> ubuntu|ppa:<owner>/<name> <timestamp>
+# In an image of another architecture or release the script changes nothing.
+# How a timestamp changes, together with dpkg-packages.list: README.md,
+# section 4.9.
+architecture amd64
+release 22.04
+group early ubuntu 20261123T234932Z
+group main ubuntu 20261213T215901Z
+group late ubuntu 20261213T215901Z
