@@ -2558,6 +2558,10 @@ class WorkflowExecutor:
                     **self._duration_sink_kwargs(
                         self._nibbler_processor, collector
                     ),
+                    **self._export_context_kwargs(
+                        self._nibbler_processor,
+                        self._export_context(registration, execution_id),
+                    ),
                 )
                 # Truthful per-node outcomes for the nibbler bindings: a
                 # recorded {'error': ...} marks THAT node failed in the

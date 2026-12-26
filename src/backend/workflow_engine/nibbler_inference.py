@@ -52,11 +52,20 @@ reason quotes the server's own words the key is replaced by ``***``.
 that replaces the key in a text. The text of an answer is the model's
 and is recorded as it came.
 
+An answered invocation of anomaly mode is handed to the tuning sample
+export (:func:`_export_sample`), when the executor passes the run's
+export context. The export gets a check for the key and never the key,
+and a sample whose answer or recorded metadata holds the key is not
+exported. Nothing of the export can change a node's result: it is
+contained, and without a context it is not even imported.
+
 The module imports the standard library and the vendored ``workflow_core``
 (``anomaly_invocation``, ``nibbler_invocation``) only, and never
-``workflow_engine.output_bindings`` at module level: ``output_bindings``
-imports this module's binding name, and this module has to import where
-``output_bindings`` and what it needs are not installed.
+``workflow_engine.output_bindings`` or the package
+``workflow_engine.tuning`` at module level: ``output_bindings`` imports
+this module's binding name, and this module has to import where
+``output_bindings``, the tuning package and what they need are not
+installed. Both are imported inside the function that uses them.
 """
 
 import http.client
@@ -490,6 +499,50 @@ def invoke_nibbler(
     return answer, mask
 
 
+def _export_sample(
+    export_context: Any,
+    node_id: Any,
+    invocation: NibblerInvocation,
+    parameters: Mapping[str, Any],
+    text: str,
+    metadata: Any,
+    mask: Callable[[str], str],
+    verdict: Optional[Mapping[str, Any]] = None,
+    parse_error: Optional[str] = None,
+) -> None:
+    """Hand an answered invocation of anomaly mode to the tuning sample
+    export, contained.
+
+    ``export_context`` is the run identity the executor passes; without
+    one nothing is exported and nothing is imported. ``text`` is the
+    answer, ``metadata`` the run metadata the prompt was rendered from,
+    and ``verdict`` or ``parse_error`` what the node made of the answer.
+    ``mask`` is the mask of :func:`invoke_nibbler`: the export gets a
+    check made from it, which says whether a text holds the API key, and
+    never the key.
+
+    The tuning package is imported here and not at module level (see the
+    module docstring). Where it is not installed, or when the export
+    fails, the failure is logged at DEBUG and dropped: the node's result
+    is what it is without an export."""
+    if export_context is None:
+        return
+    try:
+        from workflow_engine.tuning.sample_export import (
+            export_nibbler_sample,
+        )
+
+        export_nibbler_sample(
+            export_context, node_id, invocation, parameters, text, metadata,
+            verdict=verdict, parse_error=parse_error,
+            holds_key=lambda value: mask(value) != value,
+        )
+    except Exception:  # noqa: BLE001 - the export never touches the run
+        logger.debug(
+            "Nibbler inference node %s: the tuning sample export failed; "
+            "the node's result is unaffected", node_id, exc_info=True)
+
+
 def _metrics_words(metrics: Optional[Dict[str, Any]]) -> str:
     """The generation metrics of an answer as the run log shows them.
     Only what the server reported is named."""
@@ -542,6 +595,7 @@ class NibblerInferenceProcessor:
         tag_values: dict,
         work_dir: Optional[str] = None,
         duration_sink: Optional[Callable[[Optional[str], float], None]] = None,
+        export_context: Any = None,
     ) -> Dict[str, Any]:
         """Run every nibbler_inference binding and return the run's
         metadata with each node's result under
@@ -567,7 +621,15 @@ class NibblerInferenceProcessor:
 
         ``duration_sink`` (optional) receives ``(node_id, elapsed_ms)``
         for every binding, measured with the monotonic clock and
-        reported in a ``try/finally``."""
+        reported in a ``try/finally``.
+
+        ``export_context`` (optional; default None, no tuning sample
+        export) is the run identity (``tuning.sample_export.
+        ExportContext``) that an exported tuning sample is attributed
+        to. With one, each answered binding of anomaly mode whose
+        request carried a picture is offered to the sample export; the
+        results, the requests and the log lines of the node are the same
+        with and without it."""
         metadata = dict(tag_values or {})
         bindings = self.bindings(document)
         if not bindings:
@@ -579,7 +641,9 @@ class NibblerInferenceProcessor:
             node_id = binding.get("nodeId")
             started = time.monotonic()
             try:
-                outcome = self._run_one(binding, metadata, work_dir)
+                outcome = self._run_one(
+                    binding, metadata, work_dir,
+                    export_context=export_context)
             except Exception as error:  # noqa: BLE001 - recorded, never raised
                 # Named by its class only: the key may have been in
                 # scope where it was raised.
@@ -602,6 +666,7 @@ class NibblerInferenceProcessor:
         binding: dict,
         metadata: Dict[str, Any],
         work_dir: Optional[str] = None,
+        export_context: Any = None,
     ) -> Dict[str, Any]:
         node_id = binding.get("nodeId")
         parameters = dict(binding.get("parameters") or {})
@@ -682,8 +747,12 @@ class NibblerInferenceProcessor:
         )
         outcome: Dict[str, Any] = {"generated_text": answer.text}
         if invocation.anomaly_mode:
+            # An answer arrived, so what the node sent and what the model
+            # said is offered to the tuning sample export: with the
+            # verdict, or with the node's reason when the answer holds
+            # none. Contained, and inert without an export context.
             try:
-                outcome.update(parse_verdict(answer.text))
+                verdict = parse_verdict(answer.text)
             except ValueError:
                 # Recorded, never raised. The reason is the node's own
                 # text, not the shared parser's message, which names
@@ -691,10 +760,17 @@ class NibblerInferenceProcessor:
                 # key replaced where the answer repeats it; the answer
                 # itself is kept, so the run metadata shows what the
                 # model said.
+                reason = mask(no_verdict_reason(answer.text))
                 outcome = _failure(
-                    node_id,
-                    mask(no_verdict_reason(answer.text)),
-                    generated_text=answer.text)
+                    node_id, reason, generated_text=answer.text)
+                _export_sample(
+                    export_context, node_id, invocation, parameters,
+                    answer.text, metadata, mask, parse_error=reason)
+            else:
+                outcome.update(verdict)
+                _export_sample(
+                    export_context, node_id, invocation, parameters,
+                    answer.text, metadata, mask, verdict=verdict)
         if answer.model is not None:
             outcome["model"] = answer.model
         if answer.generation_metrics is not None:

@@ -56,6 +56,7 @@ from workflow_engine.pipeline_executor import (
     EXECUTION_STATUS_COMPLETED,
     WorkflowExecutor,
 )
+from workflow_engine.tuning.sample_export import ExportContext
 
 JPEG_BYTES_IN = b"\xff\xd8fake-input-jpeg\xff\xd9"
 
@@ -408,6 +409,33 @@ class TestExecutorCallsTheNibblerProcessor:
 
         assert len(received) == 1 and callable(received[0])
         assert node_status(session_factory)["nib1"]["durationMs"] == 1234
+
+    def test_the_processor_gets_the_runs_export_context(
+        self, tmp_path, session_factory
+    ):
+        """A processor whose ``process`` takes ``export_context`` is given
+        the run's export context: the workflow id, the version and the
+        execution id that an exported tuning sample is attributed to."""
+        received = []
+
+        class ExportingProcessor(SpyProcessor):
+            def process(self, document, tag_values, work_dir=None,
+                        export_context=None):
+                received.append(export_context)
+                return dict(tag_values)
+
+        document = make_document(
+            [nibbler_binding("nib1", "http://127.0.0.1:8085/v1")])
+
+        run_executor(
+            session_factory, tmp_path, document,
+            nibbler_processor=ExportingProcessor("nibbler_inference", []))
+
+        assert len(received) == 1
+        context = received[0]
+        assert isinstance(context, ExportContext)
+        assert (context.workflow_id, context.version,
+                context.execution_id) == ("wf-1", "3", "exec-1")
 
     def test_the_executor_has_a_nibbler_processor_of_its_own(
         self, session_factory

@@ -51,22 +51,22 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `anomaly_invocation.py`: `fingerprint_payload(payload)` after `prompt_fingerprint`, which is not edited. In `nibbler_invocation.py`: `nibbler_prompt_fingerprint(prompt_set)` after `resolve_nibbler_reasoning_effort`, with no new top-level import. Re-vendor (task 2.2).
     - In the test file of task 2.3: for `nibbler_prompt_fingerprint`, absent equals default for `max_tokens` and `reasoning_effort`, a blank system prompt equals none, `prompt` and `prompt_template` are one field, and a change of one resolved field changes the fingerprint; for `prompt_fingerprint`, digests pinned as literals, a `reasoning_effort` key is ignored, and `fingerprint_payload` of the three-field payload equals it.
 
-- [ ] 3. Device export
+- [x] 3. Device export
   - [x] 3.1 Extract the request path of the processor
     - In `src/backend/workflow_engine/nibbler_inference.py`: the new exceptions `NibblerConnectError` and `NibblerInvocationFailed(reason, connect_failed=False)`, the new function `no_verdict_reason(text)`, and the new function `invoke_nibbler(invocation, parameters, invoker=None, notice_sink=None)` returning `(answer, mask)`, cut out of `NibblerInferenceProcessor._run_one` as the design describes; `_run_one` calls them. No result, log line or request changes.
     - `test/backend-test/workflow_engine/test_nibbler_inference_processor.py` passes unchanged, the import-surface case included. No test file changes in this task.
     - _Requirements: 3.7, 5.13, 11.2_
-  - [ ] 3.2 Add the export function with the key check
+  - [x] 3.2 Add the export function with the key check
     - In `src/backend/workflow_engine/tuning/sample_export.py`: `sample_holds_key(holds_key, answer, snippet)` and `export_nibbler_sample(context, node_id, invocation, parameters, answer, metadata=None, verdict=None, parse_error=None, holds_key=None, exporter=None)` beside `export_llm_sample`, with node type `nibbler_inference`, the fingerprint `nibbler_prompt_fingerprint(parameters)`, and the skip of a sample whose answer or metadata snippet holds the key, logged at INFO without the key. Name the third node type in the module docstring.
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.8, 2.9, 2.11_
-  - [ ] 3.3 Call the export from the processor
+  - [x] 3.3 Call the export from the processor
     - In `src/backend/workflow_engine/nibbler_inference.py`: `process(..., export_context=None)`; `_export_sample(...)` with the import of `export_nibbler_sample` inside the function, the `holds_key` made from the mask, and a contained failure; the two calls in the anomaly-mode branch of `_run_one`, with the verdict or with the node's reason for an answer without one.
     - _Requirements: 2.1, 2.5, 2.6, 2.7, 2.10, 2.11_
-  - [ ] 3.4 Pass the export context from the executor
+  - [x] 3.4 Pass the export context from the executor
     - In `src/backend/workflow_engine/pipeline_executor.py`, in the Nibbler block of `execute`: add `**self._export_context_kwargs(self._nibbler_processor, self._export_context(registration, execution_id))`.
     - Moved pin: write the file's new sha256 into `test/backend-test/csi_nvargus_optional/goldens/backend_csi_consumers_sha256.json`, and say in the commit which hash moved and why.
     - _Requirements: 2.1_
-  - [ ] 3.5 Write the export tests
+  - [x] 3.5 Write the export tests
     - **Property 2: An answered anomaly-mode invocation with a picture exports exactly what was sent**
     - **Property 3: Export is inert when unconfigured and contained when it fails**
     - **Property 8: The key appears nowhere** (device export side)
