@@ -132,6 +132,69 @@ full rebuild, but the change is not "done" until it has been verified on device
 from a real built+deployed component. Unit tests and container runs are
 necessary but **not sufficient** to call an edge feature working.
 
+## Device access in tracked files: placeholders, never the values
+
+The repository is public. What is pushed stays readable in its history, in
+its pull requests and in its forks, also after a later commit takes it out
+of the file. A session that works on a device writes down the commands it
+ran, and the route to the device, its login name and its password are part
+of them. So:
+
+- **Do not write a device's route, login name or password into a tracked
+  file.** The route is the host name or address, and the port, by which a
+  device is reached; `localhost` and the port of a local tunnel are none.
+  This holds for a spec's notes (`tasks.md`, `design.md`, `bugfix.md`), a
+  document, a comment, a test and a script, and in the same way for a
+  commit message and for the text of a pull request or an issue.
+- **Write the command with placeholders:** `<host>`, `<port>`, `<user>` and
+  `<password>`, for example
+  `sshpass -p <password> ssh -p <port> <user>@<host>`. Keep the command
+  itself: it is what the next reader needs. In the running text of a
+  Markdown file, put a placeholder into a code span. GitHub shows nothing
+  for `<host>` outside one.
+- **Say where the values are kept, not what they are.** They are kept
+  outside the repository, by the person who runs the lab. A note says so in
+  words, for example "route and login: in the operator's record of the lab
+  devices, outside the repository". Do not copy a value from there into a
+  file of the repository, and do not paste the output of a command that
+  shows one. If you do not know where the values are, ask the user.
+- **Name a device by its kind:** "the JetPack 6 devkit", "the amd64
+  station". That is what "state in the commit/PR what was verified on which
+  device(s)" above asks for, not an address.
+- **A script, a test or a harness takes the values when it runs,** from a
+  variable, a file or the environment, and never from a default that is
+  written into it. For SSH with a password that is `sshpass -e`, with
+  `SSHPASS` set in the shell that runs the command, or `sshpass -f <file>`.
+  A key is better than a password where the device takes one. The
+  on-hardware harness reads a device's address from the operator's own
+  `test/on-hardware/harness/devices.yaml`, which Git ignores, and takes a
+  credential as a reference, `env:VAR_NAME` or `file:~/path`
+  (`devices.yaml.example`).
+- **A check fails on the pull request** when a tracked file holds a literal
+  in one of four forms: behind `sshpass -p`, as the value of `SSHPASS`, on
+  the standard input of `sudo -S`, and on the standard input of `chpasswd`.
+  It is the step "Tracked credentials check" of the job "Run the suites that
+  need no image", which runs `.github/scripts/check_tracked_credentials.py`;
+  the top of the script lists the forms and what passes. Run it on your
+  commit before you push. It needs no package, reads the files of `HEAD` and
+  not of the working tree, and prints the place of a finding, never the
+  value:
+  ```
+  python3 .github/scripts/check_tracked_credentials.py
+  ```
+  A placeholder, a variable, and a read from a file or from the environment
+  pass. Any other text in the place fails, a word such as `PASSWORD` or
+  `changeme` included. Do NOT weaken the check, and do not write a value in
+  another way to get past it.
+- **The check knows forms, not values.** It does not see a password in a
+  sentence, in a URL or in the option of another program, and it sees no
+  host name, address, port or login name at all. Keeping those out is this
+  rule. The check only catches what slips past it in the four forms.
+- **If a value has been pushed, tell the user:** which file and which
+  commit, without repeating the value. It counts as known from then on.
+  Taking it out of the file does not take it out of the history, so the
+  password has to be changed on every device that takes it.
+
 ## Security preservation gate: update baselines when you intentionally change a tracked file
 
 The backend build runs a **security preservation gate**
