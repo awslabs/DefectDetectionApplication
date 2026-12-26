@@ -240,9 +240,11 @@ of them. So:
   whether the commit wrote the line. This lists the lines that the commit
   wrote in the file, and prints no text of them:
   ```
-  git diff --no-color -U0 <commit>~1 <commit> -- <file> | grep -o '^@@ [-+,0-9 ]*@@'
+  git diff --no-color -U0 <commit>~1 <commit> -- :/<file> | grep -o '^@@ [-+,0-9 ]*@@'
   ```
-  Each line of the output ends in `+<first>,<count> @@`, or in
+  `<file>` is the path as the check prints it. With `:/` before it, Git
+  reads the path from the root of the repository, whatever directory you
+  are in. Each line of the output ends in `+<first>,<count> @@`, or in
   `+<first> @@` where the count is one: the commit wrote `<count>` lines
   from line `<first>` on. If the named line is one of them, the finding is
   the commit's own, and step 2 above holds for it, also when the check
@@ -250,10 +252,15 @@ of them. So:
   that writes a new value over the old one names the same number. If the
   named line is not one of them, or nothing is printed, the commit did not
   write it: the line was pushed before the commit was made, so leave the
-  commit as it is. The number of places is a first look only: a commit
-  that names more places than the commit before it holds a value of its
-  own, and the same number says nothing. The last commit of the push has
-  to pass.
+  commit as it is. Nothing printed means that only if `<file>` names a
+  text file of the commit. Nothing is printed also for a path that names
+  no file, a mistyped one for example: `git cat-file -e <commit>:<file>`
+  prints an error for such a path, and nothing for a file of the commit.
+  And nothing is printed for a file that Git takes for binary, whatever
+  the commit wrote: Git lists no lines of such a file. The number of
+  places is a first look only: a commit that names more places than the
+  commit before it holds a value of its own, and the same number says
+  nothing. The last commit of the push has to pass.
 - **The check knows forms, not values.** It does not see a password in a
   sentence, in a URL or in the option of another program, and it sees no
   host name, address, port or login name at all. Keeping those out is this
