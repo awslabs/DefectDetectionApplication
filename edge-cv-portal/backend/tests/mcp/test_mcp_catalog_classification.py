@@ -139,8 +139,9 @@ def test_read_only_spec_has_no_unaccepted_write(spec):
 
 
 def test_every_read_only_routed_spec_was_walked():
-    # 89 RO portal tools by revision 9, 88 since the manifest read left CATALOG.
-    assert len(RO_ROUTED) == 88
+    # 89 RO portal tools by revision 9, 88 since the manifest read left CATALOG,
+    # 89 with the llama.cpp engine specification.
+    assert len(RO_ROUTED) == 89
 
 
 def test_shared_layer_writers_are_derived_and_contain_the_named_set():
