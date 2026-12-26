@@ -31,7 +31,7 @@ The findings describe the code at the commit the implementation started from. Th
 - `export_llm_sample` of `src/backend/workflow_engine/tuning/sample_export.py` reads only `anomaly_mode`, `image_b64` and `reference_b64` from the invocation, and `prompt_template` from the parameters. `NibblerInvocation` has the same three attributes.
 - The captured frames are JPEG (the capture chain encodes with `jpegenc`), and `downscale_image_bytes` re-encodes as JPEG, so the sample objects `.input.jpg` and `.reference.jpg` fit.
 - `JobManifest.from_document` of `src/backend/workflow_engine/tuning/job_runner.py` does not read the manifest's `nodeType`, although `build_job_manifest` writes it. `JobRunner.resolve_parameters` fails the job without a `modelName`, and `registered_parameters` returns the registered settings of `llm_inference` nodes only. A LocalServer that has the node and not this feature therefore fails a Nibbler job as a whole with `no modelName for node ...`.
-- The Portal writes the manifest's `promptSet` as `{prompt, systemPrompt, maxTokens}`; `resolve_parameters` re-applies `prompt` and looks for `system_prompt` and `max_tokens`, which the Portal's manifest does not have. See decision 7 of the requirements document: the local node's path is not changed here.
+- The Portal writes the manifest's `promptSet` through `manifest_prompt_set`: the Candidate's Prompt_Set under the names the Tuning_API keeps it (`prompt`, `systemPrompt`, `maxTokens`), and its system prompt and, when it has one, its token budget also as `system_prompt` and `max_tokens`. `resolve_parameters` reads the prompt as `prompt_template` or `prompt`, and the other two under either name, the node's name first. Both sides have this from the fix of the local node's score jobs on `main` (decision 7 of the requirements document). Before it the manifest held the Portal's three names only and the device read the node's names only, so the registered system prompt and `max_tokens` stood in for the Candidate's. The local node's path is not changed here.
 - The Job_Runner reports progress only when it flushes a batch of 20 outcomes (`OUTCOME_BATCH_SIZE`). The Portal ends a job after 900 seconds without a new outcome batch (`JOB_SILENCE_SECONDS`): `lastProgressAt` moves when a batch is ingested, not when the shadow reports. A Nibbler node's `timeout_s` defaults to 60 and may be 600, so 20 slow samples can take longer than 900 seconds. A flush by time writes a batch, so it holds the limit.
 - `poll_score_job` of the Tuning_API turns a reported `failed` into a failed Score_Run with the device's reason and the Score_Summary of the outcomes it ingested, and frees the session's run slot. The Early_Stop needs no change of the Portal.
 - The Backfill maps a node type to its metadata section and answer key in two tables (`_METADATA_SECTION` and `_ANSWER_KEY` of `src/backend/workflow_engine/tuning/backfill.py`) and builds the metadata snippet for `llm_inference` only. The node's frames are persisted whatever `send_images` says, because `capturePaths` follows the wiring. An existing test pins the set of the tuple `SKIP_REASONS`.
@@ -39,7 +39,8 @@ The findings describe the code at the commit the implementation started from. Th
 - In the Tuning_UI five places name `llm_inference`: `eligibility.ts`, `TuningNodeType` of `types.ts`, `nodeTypeLabel` of `AnomalyTuningOverview.tsx`, `deviceMode` of `ScoreRunsTab.tsx`, and the prompt label of `CandidatesTab.tsx`.
 - Texts that list the tunable kinds are pinned by tests: `NOT_TUNABLE_MESSAGE` of `edge-cv-portal/backend/tests/test_property_tuning_inspection_format.py` and five of the seven texts of `edge-cv-portal/frontend/src/pages/workflow-tuning/tuningTexts.inspection.test.tsx`.
 - The Use Cases page (`edge-cv-portal/frontend/src/pages/UseCases.tsx`) and `docs/user-guide/02-use-cases.md` say which inspections upload their pictures when tuning sample export is on. After this feature a Nibbler node's pictures are uploaded too.
-- What `main` brought since the first version of this design: text templates of output nodes, feature floors, a Validate check, video and `reasoning_effort` on the text-generation API of the llama.cpp runtime, and the tracked credentials check `.github/scripts/check_tracked_credentials.py`. None changes a file of the tuning path. That `reasoning_effort` is a field of the text-generation API and not a setting of the `llm_inference` node. The credentials check applies to the notes of this spec.
+- What `main` brought since the first version of this design, with the first merge: text templates of output nodes, feature floors, a Validate check, video and `reasoning_effort` on the text-generation API of the llama.cpp runtime, and the tracked credentials check `.github/scripts/check_tracked_credentials.py`. None changes a file of the tuning path. That `reasoning_effort` is a field of the text-generation API and not a setting of the `llm_inference` node. The credentials check applies to the notes of this spec.
+- What `main` brought with a second merge, made after the rule and before the Portal's and the device's part of the score job: the fix of the local node's score jobs named above. It does change the tuning path: `manifest_prompt_set` in the Tuning_API, two more names read by `resolve_parameters`, the fixture `edge-cv-portal/backend/tests/fixtures/tuning_score_job_manifest_cases.json`, which the Portal's tests and the device test `test/backend-test/workflow_engine/test_tuning_score_job_candidate_fields.py` both read, and one assertion in each of three Portal tuning tests. The Nibbler path is built on the manifest as that fix writes it.
 
 ### Key design decisions
 
@@ -55,7 +56,7 @@ The findings describe the code at the commit the implementation started from. Th
 - **An answer without a verdict carries the node's words.** A new function `no_verdict_reason(text)` builds the text that `_run_one` builds inline today. The processor, the exported sample and the Sample_Outcome all take it.
 - **The device's registered settings name the server.** The replay uses the `base_url`, `model` and `api_key_file` of the node as registered on the device that runs the job, as the local node's replay uses the registered `modelName`. The manifest's values are the fallback.
 - **The key is read on the device, per invocation, by the node's reader.** The manifest carries the path. The Portal never holds a key.
-- **A parity fixture ties the Portal's manifest to the device's reader.** The Portal's test writes the manifests and fingerprints of two node definitions into a new fixture file, and the device's test reads it. The device is then tested with the manifest the Portal writes and not with a restatement of it, which is how the spelling gap of decision 7 stays out of the Nibbler path.
+- **A parity fixture ties the Portal's manifest to the device's reader.** The Portal's test writes the manifests and fingerprints of two node definitions into a new fixture file, and the device's test reads it. The device is then tested with the manifest the Portal writes and not with a restatement of it, which is how a gap like the one of decision 7 stays out of the Nibbler path. The local node has such a fixture since its fix, `edge-cv-portal/backend/tests/fixtures/tuning_score_job_manifest_cases.json`. This feature leaves that file as it is and adds one of its own.
 - **Other node types take the path they take today.** In the Job_Runner only a manifest whose `nodeType` is exactly `nibbler_inference` takes the new path. In `job_runner.py`, `sample_export.py`, `backfill.py`, `workflow_tuning.py` and the frontend, a line that another node type runs is edited only where this design says so.
 
 ## Architecture
@@ -184,7 +185,7 @@ Imports: `NODE_TYPE_NIBBLER_INFERENCE` from `workflow_core.anomaly_invocation`; 
 | `start_score_run` | `MODE_DEVICE` for both device-scored types. The run's Prompt_Set carries the Candidate's `reasoningEffort`. |
 | `patch_prompt_set` | When the Prompt_Set holds a `reasoningEffort` that differs from the level the node's `reasoning_effort` resolves to, writes `reasoning_effort`. |
 | `apply_candidate` | The Prompt_Set carries the Candidate's `reasoningEffort`. |
-| `build_job_manifest` | No edit. It gets the fourth field through the run's `promptSet` and `invocation_parameters`. |
+| `build_job_manifest`, `manifest_prompt_set` | No edit. The manifest gets the fourth field through the run's `promptSet`, which `manifest_prompt_set` copies, and through `invocation_parameters`. |
 
 - A new helper `add_reasoning_effort(prompt_set, node_type, candidate)` adds the field for a Nibbler node at the three places that build a Prompt_Set from a Candidate (preview, score run, apply).
 - The three `NODE_NOT_TUNABLE` messages end with `tuning needs a Bedrock node in anomaly mode or inspection format, or a VLM node or a Nibbler node in anomaly mode`. The module docstring names the Nibbler node where it describes apply and the device path.
@@ -255,13 +256,15 @@ The keys of an `llm_inference` sidecar, nothing added:
     "max_image_dimension": null, "reasoning_effort": "high",
     "temperature": 0.7, "top_p": 1.0, "timeout_s": 60
   },
-  "promptSet": {"prompt": "<the candidate's prompt>", "systemPrompt": "<the candidate's>", "maxTokens": 1024, "reasoningEffort": "high"},
+  "promptSet": {"prompt": "<the candidate's prompt>", "systemPrompt": "<the candidate's>", "maxTokens": 1024, "reasoningEffort": "high", "system_prompt": "<the candidate's>", "max_tokens": 1024},
   "repeats": 1,
   "samples": [{"sampleId": "...", "inputKey": "...", "label": "OK", "referenceKey": "...", "metadataSnippet": {"part_id": "A-17"}}]
 }
 ```
 
 `api_key_file` is a path. On the device the registered `base_url`, `model` and `api_key_file` replace the manifest's.
+
+`promptSet` holds the Candidate's fields under the names the Tuning_API keeps them, and the system prompt and the token budget also under the node's setting names, as `manifest_prompt_set` writes them into the manifest of every Device_Score_Job: `system_prompt` always, an empty one meaning none, and `max_tokens` when the Candidate has a budget. The Baseline_Candidate of a node without `max_tokens` has none, so its `maxTokens` is null and `max_tokens` is absent. The thinking level is in `promptSet` as `reasoningEffort` and in `nodeParameters` as `reasoning_effort`. The Score_Run and the API keep the Prompt_Set with its four fields only.
 
 ### Sample outcome
 
