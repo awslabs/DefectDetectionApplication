@@ -492,6 +492,16 @@ The rules:
   commit which version changed and why. Do NOT weaken or delete these tests,
   and do NOT write a record anew for a change of a list that you did not
   make yourself.
+- **`.github/dependabot.yml` tells Dependabot to open no pull request
+  against a list. A new directory of lists gets a line in its entry.** The
+  entry names the five directories of lists. It switches version updates
+  off there (`open-pull-requests-limit: 0`) and ignores every package at
+  every version (`ignore`), which Dependabot applies to security updates as
+  well. It does not reach the alerts: they are switched on in the
+  repository's settings, and an alert for a line of a list stays open until
+  the line changes. Before the file had that entry, Dependabot opened pull
+  requests against the lists, and one of them may still be open. The next
+  rule holds for it.
 - **A Dependabot pull request against a list is a notice. Do not merge it
   and do not push to its branch.** It changes the package's line in the lists
   that Dependabot reads and nothing else, so its check "Run the suites that

@@ -2,9 +2,12 @@
 # suites that need no image" (.github/workflows/build-gate-suites.yml). The
 # job installs them from the two lists in .github/build-gate-suites.
 #
-# This file configures that directory and nothing else. Dependabot's alerts
-# and security updates for the rest of the repository are switched on in the
-# repository's settings and need no entry here.
+# The file's second entry is for the pinned lists of the LocalServer backend
+# images in src/backend/pip_constraints: no pull request against a list.
+#
+# This file configures those directories and nothing else. Dependabot's
+# alerts and security updates for the rest of the repository are switched on
+# in the repository's settings and need no entry here.
 version: 2
 updates:
   - package-ecosystem: pip
@@ -71,4 +74,34 @@ updates:
       - dependency-name: pydantic-core
         versions: [">= 0"]
       - dependency-name: starlette
+        versions: [">= 0"]
+  # The pinned lists of the LocalServer backend images (README.md, section
+  # 4.8). No pull request against a list, for a newer version or for a
+  # security update. A version changes there only together with a build of
+  # the image, in a commit that also writes the record of the lists, and a
+  # pull request that changes a line of a list and nothing else fails the
+  # check "Run the suites that need no image" at that record.
+  #
+  # The alerts for the lists stay. They are switched on in the repository's
+  # settings, and nothing in this file reaches them. An alert for a line of
+  # a list stays open until the line changes.
+  - package-ecosystem: pip
+    # One line for each directory of lists. A new directory gets a line.
+    directories:
+      - /src/backend/pip_constraints/jp5
+      - /src/backend/pip_constraints/jp6
+      - /src/backend/pip_constraints/jp7
+      - /src/backend/pip_constraints/amd64
+      - /src/backend/pip_constraints/amd64nvidia
+    # A required key. It says how often Dependabot looks for newer versions,
+    # which the limit below switches off.
+    schedule:
+      interval: monthly
+    # Zero switches version updates off for these directories.
+    open-pull-requests-limit: 0
+    # Every package at every version. `ignore` holds for version updates and
+    # for security updates. One of its entries holds for security updates
+    # only when it has `versions`.
+    ignore:
+      - dependency-name: "*"
         versions: [">= 0"]
