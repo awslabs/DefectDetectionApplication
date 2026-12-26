@@ -38,11 +38,17 @@ dda_ensure_owned_bucket "$BUCKET_NAME" "$REGION" "$ACCOUNT_ID" || exit 1
 
 # Determine the next available component version.
 # Find the latest published version and bump the minor number; if none exists, start at 1.0.0.
+# NOTE: --no-paginate is required. Without it the AWS CLI auto-paginates and,
+# with --output text, applies the query to *every* page of 100 versions: a
+# component with more than 100 versions then gives one value per page, which
+# breaks the arithmetic below. The API lists greater versions first, so [0]
+# of the first page is the latest registered version.
 echo "Determining component version..."
 COMPONENT_ARN="arn:aws:greengrass:${REGION}:${ACCOUNT_ID}:components:${COMPONENT_NAME}"
 LATEST_VERSION=$(aws greengrassv2 list-component-versions \
     --arn "${COMPONENT_ARN}" \
     --region "${REGION}" \
+    --no-paginate \
     --query 'componentVersions[0].componentVersion' \
     --output text 2>/dev/null || echo "None")
 

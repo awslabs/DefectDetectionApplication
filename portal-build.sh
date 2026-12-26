@@ -439,9 +439,15 @@ if [ "$TOTAL_SIZE" -gt "$GG_LIMIT" ]; then
     dda_ensure_owned_bucket "$S3_BUCKET" "$PUB_REGION" "$PUB_ACCOUNT_ID" || exit 1
 
     # Determine the next component version (bump patch; start at 1.0.0).
+    # NOTE: --no-paginate is required. Without it the AWS CLI auto-paginates
+    # and, with --output text, applies the query to *every* page of 100
+    # versions: a component with more than 100 versions then gives one value
+    # per page (e.g. "1.0.100\n1.0.0"), which breaks the arithmetic below.
+    # The API lists greater versions first, so [0] of the first page is the
+    # latest registered version.
     LATEST_VERSION=$(aws greengrassv2 list-component-versions \
         --arn "arn:aws:greengrass:${PUB_REGION}:${PUB_ACCOUNT_ID}:components:${COMPONENT_NAME}" \
-        --query 'componentVersions[0].componentVersion' --output text 2>/dev/null || echo "None")
+        --no-paginate --query 'componentVersions[0].componentVersion' --output text 2>/dev/null || echo "None")
     if [ "$LATEST_VERSION" = "None" ] || [ -z "$LATEST_VERSION" ]; then
         COMPONENT_VERSION="1.0.0"
     else
@@ -599,12 +605,13 @@ else
     fi
 
     # Resolve the version GDK just published. Prefer the publish log (exact),
-    # fall back to the latest component version from the API.
+    # fall back to the latest component version from the API (--no-paginate
+    # for the reason given at the version read of the ECR path above).
     PUBLISHED_VERSION=$(grep -oE "version[: ]+[0-9]+\.[0-9]+\.[0-9]+" "$PUBLISH_LOG" 2>/dev/null | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | tail -1 || true)
     if [ -z "$PUBLISHED_VERSION" ] && [ -n "$PUB_REGION" ] && [ -n "$PUB_ACCOUNT_ID" ] && [ "$PUB_ACCOUNT_ID" != "None" ]; then
         PUBLISHED_VERSION=$(aws greengrassv2 list-component-versions \
             --arn "arn:aws:greengrass:${PUB_REGION}:${PUB_ACCOUNT_ID}:components:${COMPONENT_NAME}" \
-            --query 'componentVersions[0].componentVersion' --output text 2>/dev/null || true)
+            --no-paginate --query 'componentVersions[0].componentVersion' --output text 2>/dev/null || true)
         [ "$PUBLISHED_VERSION" = "None" ] && PUBLISHED_VERSION=""
     fi
 fi
