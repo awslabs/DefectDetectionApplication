@@ -1065,10 +1065,21 @@ and
 
 ### 23.5 Greengrass network proxy: the model component needs `127.0.0.1` exempted
 
-A device whose Greengrass nucleus is configured with a network proxy
-(`networkProxy`) needs `127.0.0.1` exempted in
-`networkProxy.noProxyAddresses` of the nucleus's configuration before
-it runs a vLLM model component. Without that entry the component sends
+**A LocalServer with the changed `vllm_model_prep.py` needs no entry.** The
+script now sends the load request and the unload request over a connection
+that reads no proxy setting of the environment, so both go to the backend's
+runtime server whatever `networkProxy` holds. An entry that is already there
+does no harm. No version number names these builds, because each account
+numbers its own LocalServer versions. The device shows which script it has:
+the backend writes the script to `/aws_dda` each time it starts, and
+`grep -c trust_env /aws_dda/vllm_model_prep.py` prints `0` for a script
+without the change and a higher number for one with it. The rest of this
+section describes a LocalServer without the change.
+
+With a LocalServer without the change, a device whose Greengrass nucleus is
+configured with a network proxy (`networkProxy`) needs `127.0.0.1` exempted
+in `networkProxy.noProxyAddresses` of the nucleus's configuration before it
+runs a vLLM model component. Without that entry the component sends
 the load request of its Startup and the unload request of its Shutdown
 to the proxy instead of the backend's runtime server. Nucleus 2.12.0
 gave a component's lifecycle steps `NO_PROXY=localhost` with no entry
@@ -1117,6 +1128,10 @@ where there was one. Under the nucleus the entry was absent or
 `127.0.0.1`. The other forms of the entry were run only without a
 nucleus. No backend took part, so the runs do not show what the device
 then reports for the model.
+The change to the script is later than these runs. It rests on the script's
+tests, which send both requests to a stand-in for the runtime server on a
+loopback socket while the proxy variables name a second stand-in
+(`test/backend-test/dda_triton/test_vllm_prep_proxy_variables.py`).
 
 ## 24. RF-DETR-Seg (instance and semantic modes)
 

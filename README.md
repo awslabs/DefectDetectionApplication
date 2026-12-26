@@ -1752,6 +1752,14 @@ The deployment architecture gate rejects vLLM components targeted at JP5 or
 CPU-only devices. The full stage-by-stage validation procedure lives in
 [test/on-hardware/jp6_vllm_validation.md](test/on-hardware/jp6_vllm_validation.md).
 
+**Greengrass network proxy**: on a device whose Greengrass nucleus is
+configured with a network proxy (`networkProxy`), a vLLM model component needs
+`127.0.0.1` in `networkProxy.noProxyAddresses` unless the device's LocalServer
+has the `vllm_model_prep.py` that sends its requests without the proxy
+settings;
+[docs/multi-runtime-inference.md §23.5](docs/multi-runtime-inference.md#235-greengrass-network-proxy-the-model-component-needs-127001-exempted)
+says how to tell on a device and what happens without the entry.
+
 ### Build requirement
 
 Build Fleet's JP6 and JP7 builds include vLLM; there is nothing extra to enable
