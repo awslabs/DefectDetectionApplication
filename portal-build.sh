@@ -402,6 +402,8 @@ PUB_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text 2>/de
 # Result metadata for the PORTAL_BUILD_RESULT line.
 PUBLISHED_VERSION=""
 PUSHED_IMAGE_REFS=()
+# Set to 1 where the publish below has succeeded, and checked behind it.
+PUBLISH_DONE=0
 
 # Measure total built-artifact size. Greengrass rejects single artifacts over
 # 2 GB, so when the packaged zip exceeds that we publish the Docker images to
@@ -445,16 +447,36 @@ if [ "$TOTAL_SIZE" -gt "$GG_LIMIT" ]; then
     # per page (e.g. "1.0.100\n1.0.0"), which breaks the arithmetic below.
     # The API lists greater versions first, so [0] of the first page is the
     # latest registered version.
-    LATEST_VERSION=$(aws greengrassv2 list-component-versions \
+    #
+    # A read that fails stops the publish here. Only the answer "None", which
+    # the CLI gives with status 0 for a component that has no version yet,
+    # starts a component at 1.0.0. A failed read that was taken for "None"
+    # pushed the images and uploaded the scripts under 1.0.0, over the
+    # artifacts of the version 1.0.0 that exists.
+    if ! LATEST_VERSION=$(aws greengrassv2 list-component-versions \
         --arn "arn:aws:greengrass:${PUB_REGION}:${PUB_ACCOUNT_ID}:components:${COMPONENT_NAME}" \
-        --no-paginate --query 'componentVersions[0].componentVersion' --output text 2>/dev/null || echo "None")
-    if [ "$LATEST_VERSION" = "None" ] || [ -z "$LATEST_VERSION" ]; then
+        --no-paginate --query 'componentVersions[0].componentVersion' --output text); then
+        echo ""
+        echo "✗ Could not read the latest registered version of ${COMPONENT_NAME} (aws greengrassv2 list-component-versions failed, see its error above)."
+        echo "  Nothing was pushed, uploaded or published."
+        exit 1
+    fi
+    # Any other answer has to be three plain numbers, or the publish stops
+    # as well: the arithmetic below fails on another value, or works out a
+    # version from a part of it.
+    VERSION_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+    if [ "$LATEST_VERSION" = "None" ]; then
         COMPONENT_VERSION="1.0.0"
-    else
+    elif [[ "$LATEST_VERSION" =~ $VERSION_PATTERN ]]; then
         V_MAJOR=$(echo "$LATEST_VERSION" | cut -d. -f1)
         V_MINOR=$(echo "$LATEST_VERSION" | cut -d. -f2)
         V_PATCH=$(echo "$LATEST_VERSION" | cut -d. -f3)
         COMPONENT_VERSION="${V_MAJOR}.${V_MINOR}.$((V_PATCH + 1))"
+    else
+        echo ""
+        echo "✗ Could not parse the latest registered version of ${COMPONENT_NAME} as MAJOR.MINOR.PATCH: '${LATEST_VERSION}'"
+        echo "  Nothing was pushed, uploaded or published."
+        exit 1
     fi
     echo "Publishing version: $COMPONENT_VERSION"
     # The dda/flask-app and dda/react-webapp ECR repos are shared by every
@@ -561,6 +583,7 @@ PYEOF
     if aws greengrassv2 create-component-version \
         --inline-recipe fileb://"$ECR_RECIPE" \
         --region "$PUB_REGION" 2>&1 | tee "$PUBLISH_LOG"; then
+        PUBLISH_DONE=1
         echo ""
         echo "✓ Component published successfully (ECR + S3): ${COMPONENT_NAME} v${COMPONENT_VERSION}"
         PUBLISHED_VERSION="$COMPONENT_VERSION"
@@ -588,6 +611,7 @@ else
     dda_ensure_owned_bucket "$GDK_BUCKET" "$GDK_REGION" "$PUB_ACCOUNT_ID" || exit 1
     dda_gdk_config_assert_owner gdk-config.json "$PUB_ACCOUNT_ID" || exit 1
     if gdk component publish 2>&1 | tee "$PUBLISH_LOG"; then
+        PUBLISH_DONE=1
         echo ""
         echo "✓ Component published successfully"
     else
@@ -614,6 +638,19 @@ else
             --no-paginate --query 'componentVersions[0].componentVersion' --output text 2>/dev/null || true)
         [ "$PUBLISHED_VERSION" = "None" ] && PUBLISHED_VERSION=""
     fi
+fi
+
+# bash does not stop at an error in an expansion, with or without set -e. An
+# arithmetic expansion on a value that is no number is such an error. bash
+# gives up the command it is in, which is the whole block above, and goes on
+# here. Without this check the script then tagged the component, printed
+# "All components built and published successfully!" and ended with status 0,
+# and the Build Fleet recorded a job that had published nothing as succeeded.
+if [ "$PUBLISH_DONE" != "1" ]; then
+    echo ""
+    echo "✗ The publish step ended before ${COMPONENT_NAME} was published: bash gave up the step at the error above."
+    echo "  No component version was registered."
+    exit 1
 fi
 
 print_step "Tagging component for portal discovery"
