@@ -45,6 +45,7 @@ from defect_detection_config.defect_detection_config import DefectDetectionConfi
 from resources.accessors.image_source_accessor import ImageSourceAccessor
 from resources.accessors.inference_result_accessor import InferenceResultAccessor
 from utils.capture_task_manager import CaptureTaskManager
+from utils.on_first_use import OnFirstUse
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +69,11 @@ publish_handler = PublishHandler(ipc_client)
 gst_pipeline_executor = GstPipelineExecutor()
 capture_task_manager = CaptureTaskManager(inference_result_accessor, gst_pipeline_executor)
 
-# set up LFV edge agent gRPC client
-lfv_edge_agent = LFVEdgeAgent()
+# The LFV edge agent's gRPC client is made at its first use. A backend that
+# stays with Triton never uses it, and a process that holds a gRPC channel
+# can wait in gRPC's fork handlers whenever it starts a process by a fork
+# (https://github.com/grpc/grpc/issues/44214).
+lfv_edge_agent = OnFirstUse(LFVEdgeAgent)
 
 # set up local server config
 defect_detection_config = DefectDetectionConfig(ipc_client)
