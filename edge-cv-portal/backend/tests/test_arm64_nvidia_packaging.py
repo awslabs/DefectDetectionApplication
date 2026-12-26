@@ -611,8 +611,8 @@ class TestUnverifiedFeaturesAreRefused:
 # ===========================================================================
 
 STREAM_URLS = {
-    "rtsp_camera_source": "rtsp://10.0.0.5:554/s1",
-    "rtmp_stream_source": "rtmp://10.0.0.5:1935/live/s1",
+    "rtsp_camera_source": "rtsp://192.0.2.10:554/s1",
+    "rtmp_stream_source": "rtmp://192.0.2.10:1935/live/s1",
 }
 
 
