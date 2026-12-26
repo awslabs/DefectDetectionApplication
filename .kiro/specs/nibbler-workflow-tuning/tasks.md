@@ -100,11 +100,11 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 3.4 to 3.10, 4.4, 5.1 to 5.13, 11.1, 11.2**
     - A new file `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py`, with the stand-in and the fake S3 and shadow of `test/backend-test/workflow_engine/test_tuning_job_runner_unit.py`: the recorded request of a replay equals the recorded request of a processor run with the same settings and frames; the layering, in either spelling; the registered `base_url`, `model` and `api_key_file` win over the manifest's; each row of the design's replay table gives its category and text; one outcome per unit, at most one request per outcome, and a `completed` job; five consecutive failures to connect end the job as `failed`, with the five outcomes written and no request after them, and four, a success and four more do not; with a fake clock, slow samples are reported within 900 seconds; the key is in no outcome batch, shadow report or log line, and a raw answer that repeats it is masked; a manifest without `nodeType` and one for `llm_inference` go to the local invoker; over the parity fixture of task 7.5, the manifest the Portal wrote resolves to the Candidate's four fields, and the fingerprint of the resolved settings is the Candidate's.
 
-- [ ] 5. Backfill
-  - [ ] 5.1 Read the nibbler section
+- [x] 5. Backfill
+  - [x] 5.1 Read the nibbler section
     - In `src/backend/workflow_engine/tuning/backfill.py`: the two table entries for `nibbler_inference`; the metadata snippet for both device-scored types; the fingerprint `nibbler_prompt_fingerprint` for a Nibbler node; `build_sample` returns no sample and `missing_input` for a Nibbler node with `send_images` off; and the new skip reason `SKIP_ANSWER_HOLDS_API_KEY` for an execution whose answer or metadata contains the key of a readable Key_File, defined outside the tuple `SKIP_REASONS`. The marker rule stays.
     - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8_
-  - [ ] 5.2 Write the backfill tests
+  - [x] 5.2 Write the backfill tests
     - **Property 9: Backfill pairs a Nibbler run by the local node's rules**
     - **Property 13: One fingerprint for one request** (the backfilled sample)
     - **Validates: Requirements 4.4, 6.1 to 6.8**

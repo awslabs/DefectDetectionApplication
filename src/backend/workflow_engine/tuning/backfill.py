@@ -19,11 +19,11 @@
 
 When a Use_Case enables tuning sample export, the samples a device would
 have exported for the runs it has ALREADY performed are still on disk:
-every ``bedrock_inference`` / ``llm_inference`` node's frames were
-persisted as run artifacts and every verdict was persisted in the run's
-metadata JSON. This module reconstructs those Tuning_Samples once, so a
-Tuning_Session has production images to work with immediately instead of
-waiting for new runs.
+every ``bedrock_inference`` / ``llm_inference`` / ``nibbler_inference``
+node's frames were persisted as run artifacts and every verdict was
+persisted in the run's metadata JSON. This module reconstructs those
+Tuning_Samples once, so a Tuning_Session has production images to work
+with immediately instead of waiting for new runs.
 
 What it does, per the design ("``backfill.py``" §2):
 
@@ -47,6 +47,14 @@ What it does, per the design ("``backfill.py``" §2):
   is missing/unreadable (Requirement 2.7), and enqueues everything else
   through the normal :class:`SampleExporter` with
   ``source: backfill``.
+
+A ``nibbler_inference`` node in Anomaly_Mode is read from the
+``nibbler`` section of the run metadata and paired by the
+``llm_inference`` rule, with the node's own fingerprint. Two things are
+its own: a node with ``send_images`` unchecked exports nothing, because
+the model did not see the persisted frames; and an execution whose
+recorded answer or metadata holds the API key that the node's key file
+holds now is skipped (:data:`SKIP_ANSWER_HOLDS_API_KEY`).
 
 Containment (Requirements 11.1-11.3): the whole walk is read-only —
 registrations, executions, run metadata and node frames are only read,
@@ -75,6 +83,7 @@ from typing import (
 
 from workflow_engine import run_artifacts
 from workflow_engine.discovery import WORKFLOW_FILE
+from workflow_engine.nibbler_inference import read_api_key
 from workflow_engine.output_bindings import (
     image_dimensions,
     sanitize_node_id_for_artifact,
@@ -89,6 +98,7 @@ from workflow_engine.tuning.sample_export import (
     inspection_metadata_snippet_json,
     metadata_snippet,
     sample_exporter,
+    sample_holds_key,
 )
 from workflow_engine.vendor.workflow_core.anomaly_invocation import (
     ANSWER_FORMAT_INSPECTION,
@@ -100,6 +110,13 @@ from workflow_engine.vendor.workflow_core.anomaly_invocation import (
     is_inspection_format,
     is_tunable_node,
     prompt_fingerprint,
+    sends_images,
+)
+from workflow_engine.vendor.workflow_core.nibbler_invocation import (
+    NODE_TYPE_NIBBLER_INFERENCE,
+    NibblerRequestError,
+    nibbler_prompt_fingerprint,
+    normalize_api_key_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -120,14 +137,17 @@ MAX_EXECUTIONS_PER_NODE = 500
 #: Run_Metadata section carrying a node type's per-node outcomes, and the
 #: key inside that outcome holding the model's raw answer — the two
 #: shapes ``output_bindings`` merges (``bedrock.{nodeId}.text`` /
-#: ``llm.{nodeId}.generated_text``).
+#: ``llm.{nodeId}.generated_text``) and the one the Nibbler processor
+#: records (``nibbler.{nodeId}.generated_text``).
 _METADATA_SECTION = {
     NODE_TYPE_BEDROCK_INFERENCE: "bedrock",
     NODE_TYPE_LLM_INFERENCE: "llm",
+    NODE_TYPE_NIBBLER_INFERENCE: "nibbler",
 }
 _ANSWER_KEY = {
     NODE_TYPE_BEDROCK_INFERENCE: "text",
     NODE_TYPE_LLM_INFERENCE: "generated_text",
+    NODE_TYPE_NIBBLER_INFERENCE: "generated_text",
 }
 
 #: Node-frame ports the pairing rule chooses between: the Detection_Crop
@@ -166,6 +186,12 @@ SKIP_REASONS = (
 #: frame is missing.
 SKIP_DOCUMENT_REFERENCE = "document_reference_not_persisted"
 SKIP_REFERENCE_FRAME_MISSING = "reference_frame_missing"
+
+#: Skip reason of a ``nibbler_inference`` run whose recorded answer, or
+#: whose recorded metadata that the sample would carry, holds the API key
+#: that the node's key file holds when the backfill runs. Counted in the
+#: summary like the reasons above.
+SKIP_ANSWER_HOLDS_API_KEY = "answer_holds_api_key"
 
 #: Queue-pacing bounds. The exporter's queue is deliberately small (200
 #: entries, oldest dropped) because it protects live runs; a backfill of
@@ -337,7 +363,8 @@ def node_outcome(metadata: Any, node: TunableNode) -> Optional[Mapping]:
     """The node's recorded outcome from the run metadata, or ``None``.
 
     ``bedrock.{nodeId}`` / ``llm.{nodeId}`` — the nested per-node entries
-    ``output_bindings`` merges. ``None`` when the node did not run in
+    ``output_bindings`` merges — or ``nibbler.{nodeId}``, the entry the
+    Nibbler processor records. ``None`` when the node did not run in
     that execution (or the metadata is malformed), which the caller
     counts as ``no_outcome``.
     """
@@ -366,6 +393,23 @@ def _read_frame(path: Optional[str]) -> Tuple[Optional[bytes], bool]:
             "Tuning backfill could not read the node frame at %s", path,
             exc_info=True)
         return None, False
+
+
+def _nibbler_api_key(parameters: Mapping[str, Any]) -> Optional[str]:
+    """The API key that a ``nibbler_inference`` node's key file holds
+    now, read by the node's own reader, or ``None``.
+
+    ``None`` when the node names no key file, and when the file cannot
+    be read or holds no key: there is then nothing to compare a sample
+    with. The key is returned to the one comparison in
+    :func:`build_sample` and goes nowhere else."""
+    key_file = normalize_api_key_file(parameters.get("api_key_file"))
+    if key_file is None:
+        return None
+    try:
+        return read_api_key(key_file)
+    except NibblerRequestError:
+        return None
 
 
 def build_sample(
@@ -400,9 +444,24 @@ def build_sample(
     ``reference_{n}`` (a list); a document reference or a missing frame
     skips the entry, because only the image bytes sent were persisted.
     Error bodies (an ``error`` key, or ``outcome: "error"``) are skipped.
+
+    A ``nibbler_inference`` entry (``nibbler.{nodeId}``) is paired as an
+    ``llm_inference`` entry is: the ``in`` frame, the ``reference``
+    frame iff one was persisted, the answer from ``generated_text`` and
+    the metadata snippet of the node's ``prompt_template``. Its
+    fingerprint is ``nibbler_prompt_fingerprint`` of the registered
+    settings. A node with ``send_images`` unchecked gives no sample and
+    ``missing_input``, before any frame is read: its frames are
+    persisted, but the model never saw them. And an entry whose answer
+    or snippet holds the key of the node's key file gives no sample and
+    :data:`SKIP_ANSWER_HOLDS_API_KEY`; a key file that cannot be read
+    leaves that comparison out.
     """
     if outcome.get("error") or outcome.get("outcome") == "error":
         return None, SKIP_ERROR_OUTCOME
+    nibbler = node.node_type == NODE_TYPE_NIBBLER_INFERENCE
+    if nibbler and not sends_images(node.parameters):
+        return None, SKIP_MISSING_INPUT
     safe_node_id = sanitize_node_id_for_artifact(node.node_id)
     inspection = (
         node.node_type == NODE_TYPE_BEDROCK_INFERENCE
@@ -477,9 +536,15 @@ def build_sample(
             "confidence": outcome.get("confidence"),
         }
     snippet = None
-    if node.node_type == NODE_TYPE_LLM_INFERENCE:
+    if node.node_type in (
+            NODE_TYPE_LLM_INFERENCE, NODE_TYPE_NIBBLER_INFERENCE):
         snippet = metadata_snippet(
             node.parameters.get("prompt_template"), metadata)
+    if nibbler:
+        api_key = _nibbler_api_key(node.parameters)
+        if api_key and sample_holds_key(
+                lambda text: api_key in text, answer, snippet):
+            return None, SKIP_ANSWER_HOLDS_API_KEY
     inspection_fields: Dict[str, Any] = {}
     if inspection:
         omitted = inline_reference_paths(node.parameters, metadata)
@@ -509,7 +574,9 @@ def build_sample(
         reference_bytes=reference_bytes,
         answer=str(answer) if answer is not None else None,
         verdict=verdict,
-        prompt_fingerprint=prompt_fingerprint(node.parameters),
+        prompt_fingerprint=(
+            nibbler_prompt_fingerprint(node.parameters) if nibbler
+            else prompt_fingerprint(node.parameters)),
         detection_id=detection_id,
         detection_slot=(
             _coerce_slot(node.parameters.get("crop_detection_index"))
@@ -845,6 +912,7 @@ __all__: List[str] = [
     "PORT_ORIGINAL",
     "PORT_REFERENCE",
     "PORT_REFERENCE_LIST",
+    "SKIP_ANSWER_HOLDS_API_KEY",
     "SKIP_DOCUMENT_REFERENCE",
     "SKIP_ERROR_OUTCOME",
     "SKIP_MISSING_INPUT",
