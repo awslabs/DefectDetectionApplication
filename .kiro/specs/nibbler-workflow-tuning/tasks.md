@@ -52,7 +52,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In the test file of task 2.3: for `nibbler_prompt_fingerprint`, absent equals default for `max_tokens` and `reasoning_effort`, a blank system prompt equals none, `prompt` and `prompt_template` are one field, and a change of one resolved field changes the fingerprint; for `prompt_fingerprint`, digests pinned as literals, a `reasoning_effort` key is ignored, and `fingerprint_payload` of the three-field payload equals it.
 
 - [ ] 3. Device export
-  - [ ] 3.1 Extract the request path of the processor
+  - [x] 3.1 Extract the request path of the processor
     - In `src/backend/workflow_engine/nibbler_inference.py`: the new exceptions `NibblerConnectError` and `NibblerInvocationFailed(reason, connect_failed=False)`, the new function `no_verdict_reason(text)`, and the new function `invoke_nibbler(invocation, parameters, invoker=None, notice_sink=None)` returning `(answer, mask)`, cut out of `NibblerInferenceProcessor._run_one` as the design describes; `_run_one` calls them. No result, log line or request changes.
     - `test/backend-test/workflow_engine/test_nibbler_inference_processor.py` passes unchanged, the import-surface case included. No test file changes in this task.
     - _Requirements: 3.7, 5.13, 11.2_
