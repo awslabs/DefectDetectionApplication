@@ -20,7 +20,10 @@ An ``llm_inference`` node's model is device-local (the Text_Generation_API
 on ``localhost``), so the Portal cannot replay a Candidate against it. It
 instead delivers a **Device_Score_Job** through the device's
 ``dda-workflow-tuning`` named shadow — the mechanism Camera_Bindings
-already use (``camera_binding_store``) — and this module executes it:
+already use (``camera_binding_store``) — and this module executes it. A
+``nibbler_inference`` node is scored the same way, because only a device
+reaches its Nibbler server (see "A job for a ``nibbler_inference`` node"
+below). The job of an ``llm_inference`` node:
 
     desired.jobs[jobId] = {manifestKey, cancel}
         -> read s3://{bucket}/{manifestKey}
@@ -56,6 +59,34 @@ Design constraints implemented literally:
   batches only under the job's own session/run prefix; nothing else in
   the bucket is written.
 
+A job for a ``nibbler_inference`` node (the manifest's ``nodeType``)
+takes the same steps with the node's own parts, and every other manifest
+takes the steps above unchanged:
+
+- **The replay** (:meth:`JobRunner._replay_nibbler`) builds the request
+  with ``build_nibbler_invocation`` and sends it through
+  ``nibbler_inference.invoke_nibbler``, the request path of a run of the
+  node: the key file is read on this device at each invocation, the
+  timeout is the node's, and a failure has the node's own reason with
+  the key replaced by ``***``. The raw answer is recorded through the
+  same mask, and the verdict is parsed from the answer as it came.
+- **The settings** (:meth:`JobRunner._resolve_nibbler_parameters`) are
+  the manifest's, then the node's as registered on this device (which
+  name the server), then the Candidate's four fields: the prompt, the
+  system prompt, ``max_tokens`` and ``reasoning_effort``, under the
+  node's setting name or under the name the Tuning_API keeps.
+- **The early stop.** A failure of the server is the sample's outcome
+  and the job goes on. After
+  :data:`NIBBLER_MAX_CONSECUTIVE_CONNECT_FAILURES` invocations in a row
+  that could not connect to the server, the job writes the outcomes it
+  has and is reported ``failed`` with the last reason: a stopped server
+  would otherwise hold the session's run for every remaining sample.
+- **Progress by time.** The pending batch is written when it is full,
+  and also when :data:`NIBBLER_JOB_REPORT_INTERVAL_SEC` seconds have
+  passed since the job started or since the last batch: one invocation
+  may wait up to ten minutes for its answer, and the Portal ends a job
+  that writes no batch for fifteen.
+
 Stdlib only at import time; ``boto3`` is imported lazily by the default
 client factory, which is injectable so tests never need it.
 """
@@ -82,6 +113,14 @@ from workflow_engine.llm_inference import (
     UnresolvedPlaceholderError,
     render_prompt,
 )
+from workflow_engine.nibbler_inference import (
+    NibblerInvocationFailed,
+    invoke_nibbler,
+    no_verdict_reason,
+)
+from workflow_engine.nibbler_inference import (
+    _downscale_frame_or_original as _downscale_nibbler_frame_or_original,
+)
 from workflow_engine.output_bindings import (
     _accepts_keyword,
     _default_llm_invoker,
@@ -102,6 +141,11 @@ from workflow_engine.vendor.workflow_core.anomaly_invocation import (
     categorize_outcome,
     parse_verdict,
 )
+from workflow_engine.vendor.workflow_core.nibbler_invocation import (
+    NODE_TYPE_NIBBLER_INFERENCE,
+    NibblerRequestError,
+    build_nibbler_invocation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +158,28 @@ JOBS_KEY = "jobs"
 
 #: Sample_Outcomes per S3 object (Requirement 6.9).
 OUTCOME_BATCH_SIZE = 20
+
+#: A job for a ``nibbler_inference`` node also writes its pending batch
+#: when this many seconds have passed since the job started or since the
+#: last batch. One invocation lasts at most the 5 s the server has to
+#: accept the connection plus a ``timeout_s`` of up to 600 s, so two
+#: batches are about 725 s apart at most, under the 900 s after which the
+#: Portal ends a job that wrote no batch.
+NIBBLER_JOB_REPORT_INTERVAL_SEC = 120
+
+#: A job for a ``nibbler_inference`` node stops after this many
+#: invocations in a row that could not connect to the Nibbler server.
+NIBBLER_MAX_CONSECUTIVE_CONNECT_FAILURES = 5
+
+#: The four fields of a ``nibbler_inference`` Candidate in a manifest's
+#: ``promptSet``: the node's setting name, which is read first, and the
+#: name the Portal's Tuning_API keeps the field under.
+_NIBBLER_PROMPT_SET_FIELDS = (
+    ("prompt_template", "prompt"),
+    ("system_prompt", "systemPrompt"),
+    ("max_tokens", "maxTokens"),
+    ("reasoning_effort", "reasoningEffort"),
+)
 
 #: Repeats per sample are bounded to 1..3 (Requirement 6.7). The Portal
 #: enforces the bound; the device clamps defensively so a malformed
@@ -230,7 +296,8 @@ class JobManifest:
     ``node_parameters`` are the Node_Parameters of the Tunable_Node in the
     latest Workflow_Definition version and ``prompt_set`` the Candidate's
     Prompt_Set; both are merged with the device's own registered
-    parameters by :meth:`JobRunner.resolve_parameters`.
+    parameters by :meth:`JobRunner.resolve_parameters`. ``node_type`` is
+    the manifest's ``nodeType``, which decides how the job is replayed.
     """
 
     job_id: str
@@ -248,6 +315,10 @@ class JobManifest:
     #: non-excluded samples are scored, Requirement 4.3). They are
     #: excluded from ``total`` so ``done == total`` stays reachable.
     unusable: int = 0
+    #: The type of the node the job scores. A manifest that names none
+    #: is a job for an ``llm_inference`` node, the one type a device
+    #: scored before the manifest's ``nodeType`` was read.
+    node_type: str = NODE_TYPE_LLM_INFERENCE
 
     @property
     def total(self) -> int:
@@ -301,6 +372,9 @@ class JobManifest:
                 override if isinstance(override, str) and override else None
             ),
             unusable=unusable,
+            node_type=(
+                _text(document.get("nodeType")) or NODE_TYPE_LLM_INFERENCE
+            ),
         )
 
 
@@ -380,6 +454,7 @@ class JobRunner:
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
         handled_jobs: Optional[Mapping[str, str]] = None,
+        nibbler_invoker: Optional[Callable] = None,
     ) -> None:
         self._config = config
         self._shadow = shadow_accessor
@@ -391,6 +466,9 @@ class JobRunner:
         )
         self.shadow_name = shadow_name
         self._invoker = invoker or _default_llm_invoker
+        #: The transport of a ``nibbler_inference`` replay, handed to
+        #: ``invoke_nibbler``; ``None`` is the node's own HTTP transport.
+        self._nibbler_invoker = nibbler_invoker
         self._session_factory = session_factory
         self._batch_size = max(1, int(batch_size))
         self._max_batch_attempts = max(1, int(max_batch_attempts))
@@ -752,11 +830,25 @@ class JobRunner:
         manifest: JobManifest,
         parameters: Dict[str, Any],
     ) -> None:
-        """Replay every ``(sample, repeat)`` once, batching outcomes."""
+        """Replay every ``(sample, repeat)`` once, batching outcomes.
+
+        A job for a ``nibbler_inference`` node is replayed through the
+        node's own transport, also writes its pending batch by time and
+        stops after :data:`NIBBLER_MAX_CONSECUTIVE_CONNECT_FAILURES`
+        failures to connect in a row (see the module docstring). Every
+        other job takes the statements it took before, and this method
+        reads the clock for a ``nibbler_inference`` job only.
+        """
         total = manifest.total
         done = 0
         batch_index = 0
         batch: List[Dict[str, Any]] = []
+        nibbler = manifest.node_type == NODE_TYPE_NIBBLER_INFERENCE
+        # Invocations in a row that could not connect to the server.
+        connect_failures = 0
+        # When the job started or last wrote a batch, on the monotonic
+        # clock.
+        last_flush = self._monotonic() if nibbler else 0.0
 
         def flush() -> bool:
             """Persist the pending batch; ``True`` when it landed."""
@@ -801,6 +893,41 @@ class JobRunner:
                         "invocation(s)", job_id, done, total)
                     self._report(job_id, STATUS_CANCELLED, done, total)
                     return
+                if nibbler:
+                    outcome, connect_failed = self._replay_nibbler(
+                        sample, repeat, parameters, manifest.node_id)
+                    batch.append(outcome)
+                    connect_failures = (
+                        connect_failures + 1 if connect_failed else 0)
+                    if connect_failures >= (
+                            NIBBLER_MAX_CONSECUTIVE_CONNECT_FAILURES):
+                        # The server cannot be reached. The outcomes
+                        # produced so far, these failures included, are
+                        # written first; then the job ends, so that the
+                        # remaining samples do not each wait for a
+                        # connection.
+                        if not flush():
+                            return
+                        reason = (
+                            "stopped after {0} consecutive failures to "
+                            "connect to the Nibbler server; the last one: "
+                            "{1}".format(
+                                NIBBLER_MAX_CONSECUTIVE_CONNECT_FAILURES,
+                                outcome.get("error")))
+                        logger.error(
+                            "Workflow-tuning job %s failed after %d/%d "
+                            "invocation(s): %s", job_id, done, total, reason)
+                        self._report(
+                            job_id, STATUS_FAILED, done, total, reason)
+                        return
+                    now = self._monotonic()
+                    if len(batch) >= self._batch_size or (
+                            now - last_flush
+                            >= NIBBLER_JOB_REPORT_INTERVAL_SEC):
+                        if not flush():
+                            return
+                        last_flush = now
+                    continue
                 batch.append(
                     self._replay(sample, repeat, parameters, manifest.node_id))
                 if len(batch) >= self._batch_size and not flush():
@@ -925,11 +1052,119 @@ class JobRunner:
         outcome["parseError"] = None
         return outcome
 
+    def _replay_nibbler(
+        self,
+        sample: ManifestSample,
+        repeat: int,
+        parameters: Dict[str, Any],
+        node_id: str = "",
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Replay one Candidate of a ``nibbler_inference`` node on one
+        sample once: ``(outcome, connect_failed)``.
+
+        The path is the node's own. The shared builder makes the
+        request, and ``invoke_nibbler`` sends it as a run of the node
+        does: it reads the key file, resolves the node's timeout, makes
+        one attempt and gives each failure the node's reason, with the
+        key replaced by ``***``. Every failure is this sample's
+        ``invocation_error``; nothing is raised.
+
+        ``connect_failed`` is true only when the transport could not
+        connect to the server, which :meth:`_execute` counts for the
+        early stop. The raw answer is recorded with the key replaced
+        where the answer repeats it; the verdict is parsed from the
+        answer as it came. An answer without a verdict is a
+        ``parse_failure`` with the node's own reason, built from the
+        raw answer as it is recorded.
+        """
+        outcome: Dict[str, Any] = {
+            "sampleId": sample.sample_id,
+            "repeat": int(repeat),
+            "label": sample.label,
+        }
+        try:
+            input_bytes = self._read_bytes(sample.input_key)
+        except Exception as error:  # noqa: BLE001 - per-sample outcome
+            return _invocation_error(
+                outcome, sample.label,
+                "could not read the sample image {0}: {1}".format(
+                    sample.input_key, error)), False
+        reference_bytes: Optional[bytes] = None
+        if sample.reference_key:
+            try:
+                reference_bytes = self._read_bytes(sample.reference_key)
+            except Exception as error:  # noqa: BLE001 - per-sample outcome
+                return _invocation_error(
+                    outcome, sample.label,
+                    "could not read the sample reference image {0}: "
+                    "{1}".format(sample.reference_key, error)), False
+        try:
+            rendered = render_prompt(
+                str(parameters.get("prompt_template") or ""),
+                dict(sample.metadata_snippet or {}),
+            )
+        except UnresolvedPlaceholderError as error:
+            # Replay never invents metadata.
+            return _invocation_error(
+                outcome, sample.label,
+                "unresolved placeholder {0}".format(error.name)), False
+        try:
+            invocation = build_nibbler_invocation(
+                parameters,
+                rendered,
+                input_bytes,
+                reference_bytes,
+                downscaler=(
+                    lambda data, max_dim, port: (
+                        _downscale_nibbler_frame_or_original(
+                            data, max_dim, node_id, port))
+                ),
+            )
+        except NibblerRequestError as error:
+            # An address that cannot be used: no request for this sample.
+            return _invocation_error(outcome, sample.label, str(error)), False
+        started = self._monotonic()
+        try:
+            answer, mask = invoke_nibbler(
+                invocation, parameters, self._nibbler_invoker)
+        except NibblerInvocationFailed as error:
+            outcome["latencyMs"] = _elapsed_ms(started, self._monotonic())
+            return (
+                _invocation_error(outcome, sample.label, str(error)),
+                error.connect_failed,
+            )
+        outcome["latencyMs"] = _elapsed_ms(started, self._monotonic())
+        raw_answer = mask(answer.text)
+        outcome["rawAnswer"] = raw_answer
+        outcome["outputTokens"] = _output_tokens(
+            [answer.generation_metrics]
+            if isinstance(answer.generation_metrics, dict) else [])
+        try:
+            verdict = parse_verdict(answer.text)
+        except ValueError:
+            outcome["category"] = categorize_outcome(sample.label, None, None)
+            outcome["isAnomalous"] = None
+            outcome["confidence"] = None
+            outcome["error"] = None
+            # The node's reason for an answer without a verdict, shown
+            # beside the raw answer. Its excerpt is cut from the answer
+            # as it is recorded, so no piece of a key is left in it.
+            outcome["parseError"] = mask(no_verdict_reason(raw_answer))
+            return outcome, False
+        outcome["category"] = categorize_outcome(sample.label, verdict, None)
+        outcome["isAnomalous"] = bool(verdict.get("is_anomalous"))
+        outcome["confidence"] = verdict.get("confidence")
+        outcome["error"] = None
+        outcome["parseError"] = None
+        return outcome, False
+
     # -- parameters ------------------------------------------------------
     def resolve_parameters(self, manifest: JobManifest) -> Dict[str, Any]:
         """The parameters the replay builds its invocation from.
 
-        Layered, most specific last:
+        A manifest for a ``nibbler_inference`` node is resolved by
+        :meth:`_resolve_nibbler_parameters`. For every other manifest
+        the parameters are layered, most specific last:
 
         1. the manifest's ``nodeParameters`` (the Node_Parameters of the
            latest Workflow_Definition version) — the fallback for a
@@ -952,6 +1187,8 @@ class JobRunner:
         be resolved — the job then fails as a whole instead of producing
         one ``invocation_error`` per sample.
         """
+        if manifest.node_type == NODE_TYPE_NIBBLER_INFERENCE:
+            return self._resolve_nibbler_parameters(manifest)
         parameters: Dict[str, Any] = dict(manifest.node_parameters)
         registered = self.registered_parameters(
             manifest.workflow_id, manifest.node_id)
@@ -988,11 +1225,59 @@ class JobRunner:
                 "none".format(manifest.node_id, manifest.workflow_id))
         return parameters
 
-    def registered_parameters(
-        self, workflow_id: str, node_id: str
+    def _resolve_nibbler_parameters(
+        self, manifest: JobManifest
     ) -> Dict[str, Any]:
-        """The node's parameters from this device's newest registration of
-        the workflow, or ``{}``.
+        """The settings the replay of a ``nibbler_inference`` node builds
+        its request from.
+
+        Layered, later entries replacing earlier ones:
+
+        1. the manifest's ``nodeParameters``, the fallback for a workflow
+           this device does not have registered;
+        2. the node's settings as registered on this device, so the
+           replay goes to the server this device reaches, with its
+           ``base_url``, its ``model`` and its ``api_key_file``;
+        3. the Candidate's four fields from ``promptSet``: the prompt
+           (``prompt_template`` or ``prompt``), the system prompt
+           (``system_prompt`` or ``systemPrompt``), the token budget
+           (``max_tokens`` or ``maxTokens``) and the thinking level
+           (``reasoning_effort`` or ``reasoningEffort``). The first name
+           of each pair is the node's setting name and is read first;
+           the second is the name the Portal's Tuning_API keeps the
+           field under. A field is applied when its value is not
+           ``None``: an empty system prompt replaces a registered one,
+           and a field the Candidate does not hold leaves the layered
+           value as it is;
+        4. ``anomaly_mode`` true, as for every Device_Score_Job.
+
+        No ``modelName`` is required: the request builder has a default
+        for the address and for the model.
+        """
+        parameters: Dict[str, Any] = dict(manifest.node_parameters)
+        registered = self.registered_parameters(
+            manifest.workflow_id, manifest.node_id,
+            NODE_TYPE_NIBBLER_INFERENCE)
+        if registered:
+            parameters.update(registered)
+        prompt_set = manifest.prompt_set
+        for setting, portal_name in _NIBBLER_PROMPT_SET_FIELDS:
+            value = prompt_set.get(setting)
+            if value is None:
+                value = prompt_set.get(portal_name)
+            if value is not None:
+                parameters[setting] = value
+        parameters["anomaly_mode"] = True
+        return parameters
+
+    def registered_parameters(
+        self,
+        workflow_id: str,
+        node_id: str,
+        node_type: str = NODE_TYPE_LLM_INFERENCE,
+    ) -> Dict[str, Any]:
+        """The parameters of the node of ``node_type`` from this device's
+        newest registration of the workflow, or ``{}``.
 
         Read-only and contained: without a registration (or without the
         on-device DAO layer) the manifest's Node_Parameters are used
@@ -1017,7 +1302,7 @@ class JobRunner:
                 for registration in registrations:
                     for node in tunable_nodes(_graph_document(registration)):
                         if node.node_id == node_id and (
-                            node.node_type == NODE_TYPE_LLM_INFERENCE
+                            node.node_type == node_type
                         ):
                             return dict(node.parameters)
         except Exception:  # noqa: BLE001 - the manifest's parameters stand
@@ -1324,6 +1609,8 @@ __all__: List[str] = [
     "MAX_REPEATS",
     "MIN_REPEATS",
     "ManifestSample",
+    "NIBBLER_JOB_REPORT_INTERVAL_SEC",
+    "NIBBLER_MAX_CONSECUTIVE_CONNECT_FAILURES",
     "OUTCOME_BATCH_SIZE",
     "OUTCOME_OBJECT_TEMPLATE",
     "OUTCOME_SCHEMA_VERSION",

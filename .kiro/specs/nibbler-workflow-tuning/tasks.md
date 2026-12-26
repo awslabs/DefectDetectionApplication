@@ -75,20 +75,20 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - A new file `test/backend-test/workflow_engine/test_nibbler_tuning_sample_export.py`, with the stand-in and a recording exporter: one sample for an answered anomaly-mode binding with a picture, with the exact bytes, after downscaling too; the reference; the verdict; the node's reason for an answer without a verdict; nothing in freeform mode, with `send_images` off, with an unfed `in` port and for each failure before the answer; the sidecar's key set equals that of an `llm_inference` sample; `reasoning_content` is absent; the fingerprint equals `nibbler_prompt_fingerprint` of the binding's parameters; with a key file, the key is in no sidecar, object or log line; an answer or a snippet that contains the key exports nothing and logs the INFO line; results, requests and the node's log lines are equal without a context, with a context and no exporter, with an exporter, and with an exporter that raises; importing the module loads no `workflow_engine.tuning` module.
     - Moved pin: one test is added to `test/backend-test/workflow_engine/test_nibbler_executor_wiring.py`: a processor whose `process` takes `export_context` gets the run's export context. No existing test of the file changes.
 
-- [ ] 4. Device score job
-  - [ ] 4.1 Read the node type and resolve the four fields
+- [x] 4. Device score job
+  - [x] 4.1 Read the node type and resolve the four fields
     - In `src/backend/workflow_engine/tuning/job_runner.py`: `JobManifest.node_type` from `nodeType`, default `llm_inference`; `JobRunner.__init__(..., nibbler_invoker=None)`; `registered_parameters(workflow_id, node_id, node_type=...)`; `resolve_parameters` sends a Nibbler manifest to the new method `_resolve_nibbler_parameters`, which reads the Candidate's four fields under both spellings, applies a field only when its value is not null, and requires no `modelName`. Every other manifest takes the existing lines.
     - _Requirements: 3.5, 3.6, 3.10_
-  - [ ] 4.2 Replay through the node's transport
+  - [x] 4.2 Replay through the node's transport
     - The new method `_replay_nibbler(sample, repeat, parameters, node_id)` returns `(outcome, connect_failed)` and follows the six steps of the design: sample bytes, `render_prompt`, `build_nibbler_invocation`, `invoke_nibbler`, the outcome fields with the masked raw answer, `parse_verdict` and `categorize_outcome` with the node's reason for an answer without a verdict. `_replay` is not edited; `_execute` calls the new method for a Nibbler manifest.
     - _Requirements: 3.4, 3.7, 3.8, 3.9, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 5.9, 5.11, 11.2_
-  - [ ] 4.3 Report progress by time for Nibbler jobs
+  - [x] 4.3 Report progress by time for Nibbler jobs
     - In `_execute`: for a Nibbler manifest, flush the pending batch when it holds 20 outcomes or when `NIBBLER_JOB_REPORT_INTERVAL_SEC = 120` seconds have passed since the job started or since the last flush, by the injected monotonic clock. Local-node jobs keep the count-only rule and call the clock no more often than today.
     - _Requirements: 5.10, 9.2_
-  - [ ] 4.4 Stop early when the server cannot be reached
+  - [x] 4.4 Stop early when the server cannot be reached
     - In `_execute`, for a Nibbler manifest: count the consecutive Connect_Failures, back to zero after any other outcome. At `NIBBLER_MAX_CONSECUTIVE_CONNECT_FAILURES = 5` flush the pending batch, log an ERROR line, report the job `failed` with `stopped after 5 consecutive failures to connect to the Nibbler server; the last one: <reason>` and `done` and `total` as they stand, and send nothing more.
     - _Requirements: 5.12, 5.13_
-  - [ ] 4.5 Write the score-job tests
+  - [x] 4.5 Write the score-job tests
     - **Property 4: Replay equals run**
     - **Property 5: The replay's settings are layered in one order**
     - **Property 6: Every failure is one outcome with the node's reason, and the job completes**
