@@ -1,0 +1,61 @@
+# MediaMTX configuration of the DDA webcam RTSP bridge (MediaMTX v1.23.0).
+#
+# Publishes this laptop's built-in webcam as  rtsp://127.0.0.1:8554/webcam
+# so that DDA, which runs in WSL2 and cannot open a Windows camera, can read
+# it as an RTSP camera.
+#
+# - Loopback only: the server listens on 127.0.0.1 and accepts 127.0.0.1 and
+#   ::1 as clients. Nothing is reachable from the network.
+# - On demand: ffmpeg opens the camera when the first reader connects and
+#   releases it 10 s after the last reader leaves.
+# - RTSP over TCP only. Every other server MediaMTX has is off: RTMP, HLS,
+#   WebRTC, SRT, MoQ (on by default in v1.23.0, on all interfaces), and
+#   the UI, API, metrics, pprof and playback servers.
+
+logLevel: info
+logDestinations: [stdout]
+# Packets queued per reader before MediaMTX drops them (default 512).
+writeQueueSize: 2048
+
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: publish
+        path: webcam
+      - action: read
+        path: webcam
+
+rtsp: true
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: 127.0.0.1:8554
+
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+ui: false
+api: false
+metrics: false
+pprof: false
+playback: false
+
+paths:
+  webcam:
+    # MediaMTX starts this command without a shell. "./ffmpeg.exe" is the
+    # ffmpeg.exe beside mediamtx.exe; start MediaMTX from this folder.
+    # 15 frames a second with a key frame every second: DDA analyzes at most
+    # 10 frames a second, and a higher capture rate only costs CPU.
+    runOnDemand: >-
+      ./ffmpeg.exe -hide_banner -loglevel warning
+      -f dshow -rtbufsize 256M -video_size 1920x1080 -framerate 15 -pixel_format nv12
+      -i "video=ASUS FHD webcam"
+      -an -c:v libx264 -preset veryfast -tune zerolatency -crf 23 -maxrate 8M -bufsize 8M -g 15 -pix_fmt yuv420p
+      -f rtsp -rtsp_transport tcp -pkt_size 1400 rtsp://127.0.0.1:8554/webcam
+    runOnDemandRestart: true
+    runOnDemandStartTimeout: 20s
+    runOnDemandCloseAfter: 10s

@@ -276,7 +276,7 @@ class TestDeployedFeatureFloorCoverage:
             'WORKFLOW_STREAM_CAMERA_MIN_LOCAL_SERVER_VERSIONS', source)
         assert stream == {
             "arm64_jp5": "1.0.51", "arm64_jp6": "1.0.74", "arm64_jp7": "1.0.52",
-            "x86_64": "1.0.47"}
+            "arm64_nvidia": "1.0.0", "x86_64": "1.0.47"}
         lineage = extract_env_json_map('WORKFLOW_MIN_LOCAL_SERVER_VERSIONS', source)
         assert lineage == {
             "arm64_cpu": "1.1.0", "arm64_jp5": "1.0.0", "arm64_jp6": "1.0.0",

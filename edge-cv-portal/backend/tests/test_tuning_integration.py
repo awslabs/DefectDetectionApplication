@@ -1278,9 +1278,14 @@ class TestVlmDispatch:
         assert manifest["nodeId"] == LLM_NODE["id"]
         assert manifest["nodeType"] == "llm_inference"
         assert manifest["repeats"] == 2
+        # the Prompt_Set under the Portal's names, and its system prompt
+        # and token budget also under the node's names, which a
+        # LocalServer reads them by
         assert manifest["promptSet"] == {"prompt": NEW_PROMPT,
                                          "systemPrompt": NEW_SYSTEM,
-                                         "maxTokens": NEW_MAX_TOKENS}
+                                         "maxTokens": NEW_MAX_TOKENS,
+                                         "system_prompt": NEW_SYSTEM,
+                                         "max_tokens": NEW_MAX_TOKENS}
         assert {s["sampleId"] for s in manifest["samples"]} == set(ids)
         for entry in manifest["samples"]:
             assert entry["inputKey"].endswith(".input.jpg")

@@ -415,9 +415,15 @@ if [ "$TOTAL_SIZE" -gt "$GG_LIMIT" ] || [ -n "${COMPONENT_VERSION_OVERRIDE:-}" ]
     dda_ensure_owned_bucket "$S3_BUCKET" "$PUB_REGION" "$PUB_ACCOUNT_ID" || exit 1
 
     # Determine the next component version (bump patch; start at 1.0.0).
+    # NOTE: --no-paginate is required. Without it the AWS CLI auto-paginates
+    # and, with --output text, applies the query to *every* page of 100
+    # versions: a component with more than 100 versions then gives one value
+    # per page (e.g. "1.0.100\n1.0.0"), which breaks the arithmetic below.
+    # The API lists greater versions first, so [0] of the first page is the
+    # latest registered version.
     LATEST_VERSION=$(aws greengrassv2 list-component-versions \
         --arn "arn:aws:greengrass:${PUB_REGION}:${PUB_ACCOUNT_ID}:components:${COMPONENT_NAME}" \
-        --query 'componentVersions[0].componentVersion' --output text 2>/dev/null || echo "None")
+        --no-paginate --query 'componentVersions[0].componentVersion' --output text 2>/dev/null || echo "None")
     if [ -n "${COMPONENT_VERSION_OVERRIDE:-}" ]; then
         # Explicit version, e.g. to start a lineage above versions still
         # installed in the field (the first arm64 CPU build of the bare

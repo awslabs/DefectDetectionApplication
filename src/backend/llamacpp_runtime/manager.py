@@ -104,7 +104,11 @@ request has loaded, is loading or has unloaded is left as it is.
 request that is cancelled, or cut off by the caller's time limit, closes
 its connection. The engine abandons a generation only when its connection
 closes, which frees its one slot for the next request. The calls are
-awaited on the caller's event loop and start no thread.
+awaited on the caller's event loop and start no thread. A request is sent
+at the reasoning effort it names, and at the device's level when it names
+none. A video goes to the engine after the prompt, and the engine decodes
+it with the ``ffmpeg`` and ``ffprobe`` programs on its ``PATH``
+(:meth:`~LlamaCppRuntimeManager.video_supported`).
 
 The backend never initializes CUDA here: the GPUs are listed by a
 subprocess (``gpu.list_gpus``) and used only by the engine processes.
@@ -116,6 +120,7 @@ import logging
 import os
 import queue
 import re
+import shutil
 import ssl
 import threading
 import time
@@ -218,6 +223,10 @@ _MESSAGE_MAX_CHARS = 300
 
 #: How many of the entries that a repair changed its one line names.
 _REPAIR_LOG_ENTRIES = 20
+
+#: The programs an engine runs to decode a video. It looks each up on its
+#: own ``PATH``.
+_VIDEO_PROGRAMS = ("ffmpeg", "ffprobe")
 
 
 class GenerationDetails(NamedTuple):
@@ -529,6 +538,31 @@ class LlamaCppRuntimeManager:
             entry = self._models.get(model_name)
             spec = entry.spec if entry is not None else None
         return spec is not None and spec.mmproj_file is not None
+
+    def video_supported(self, model_name: str) -> bool:
+        """Whether the model takes video input: it is tracked and has a
+        vision projector, and ``ffmpeg`` and ``ffprobe`` are both on the
+        ``PATH`` that an engine process gets
+        (``engine_process.child_path`` for the backend's environment),
+        which is where the engine looks them up. The answer is false
+        when an engine gets no ``PATH``. No process is started for it.
+        Whether the engine can decode a given file is the engine's
+        answer to the request."""
+        if not self.image_supported(model_name):
+            return False
+        path = engine_process.child_path(os.environ)
+        if path is None:
+            return False
+        return all(shutil.which(program, path=path) is not None
+                   for program in _VIDEO_PROGRAMS)
+
+    def reasoning_supported(self, model_name: str) -> bool:
+        """Whether a request to the model can name its reasoning effort:
+        every model the manager tracks takes one. Whether the model's
+        chat template takes the level a request names is decided for
+        that request (``chat.reasoning_arguments``)."""
+        with self._lock:
+            return self._models.get(model_name) is not None
 
     def _repository_dir(self, model_name: str) -> Optional[str]:
         """The staged directory of a model name, or ``None`` for a name
@@ -1418,11 +1452,19 @@ class LlamaCppRuntimeManager:
         image: Optional[bytes] = None,
         reference_image: Optional[bytes] = None,
         system_prompt: Optional[str] = None,
+        video: Optional[bytes] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> str:
         """Generate to completion and return the answer.
 
         ``image`` and ``reference_image`` are encoded image bytes. A model
         without a vision projector generates from the text alone.
+        ``video`` is the bytes of one video file. It is sent after the
+        prompt, to any model: the engine's answer says whether it could
+        decode the file. ``reasoning_effort`` is the level of this
+        request, one of ``constants.REASONING_EFFORT_LEVELS``. It takes
+        the place of the device's level, which is not read then; ``None``
+        means the device's level.
 
         Raises ``ModelUnavailableError`` with the model's status when the
         model is not ``READY``, or when its engine process has exited,
@@ -1434,7 +1476,7 @@ class LlamaCppRuntimeManager:
         """
         details = await self.generate_with_details(
             model_name, prompt, sampling_params, image, reference_image,
-            system_prompt)
+            system_prompt, video=video, reasoning_effort=reasoning_effort)
         return details.text
 
     async def generate_with_breakdown(
@@ -1445,12 +1487,14 @@ class LlamaCppRuntimeManager:
         image: Optional[bytes] = None,
         reference_image: Optional[bytes] = None,
         system_prompt: Optional[str] = None,
+        video: Optional[bytes] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> Tuple[str, Optional[GenerationPhaseBreakdown]]:
         """:meth:`generate`, with the phase and token breakdown of the
         call."""
         details = await self.generate_with_details(
             model_name, prompt, sampling_params, image, reference_image,
-            system_prompt)
+            system_prompt, video=video, reasoning_effort=reasoning_effort)
         return details.text, details.breakdown
 
     async def generate_with_details(
@@ -1461,13 +1505,16 @@ class LlamaCppRuntimeManager:
         image: Optional[bytes] = None,
         reference_image: Optional[bytes] = None,
         system_prompt: Optional[str] = None,
+        video: Optional[bytes] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> GenerationDetails:
         """:meth:`generate`, with the breakdown and the reasoning text of
         the call (:class:`GenerationDetails`). The three share this one
         request to the engine."""
         serving, level, body = self._chat_request(
             model_name, prompt, sampling_params, image, reference_image,
-            system_prompt, stream=False)
+            system_prompt, stream=False, video=video,
+            reasoning_effort=reasoning_effort)
         read_limit = constants.ENGINE_GENERATE_READ_TIMEOUT_S
         try:
             async with self._client(serving, read_limit) as client:
@@ -1505,6 +1552,8 @@ class LlamaCppRuntimeManager:
         image: Optional[bytes] = None,
         reference_image: Optional[bytes] = None,
         system_prompt: Optional[str] = None,
+        video: Optional[bytes] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> AsyncIterator[str]:
         """Async iterator of the answer's tokens, in generation order.
 
@@ -1517,7 +1566,8 @@ class LlamaCppRuntimeManager:
         """
         serving, level, body = self._chat_request(
             model_name, prompt, sampling_params, image, reference_image,
-            system_prompt, stream=True)
+            system_prompt, stream=True, video=video,
+            reasoning_effort=reasoning_effort)
         read_limit = constants.ENGINE_STREAM_READ_TIMEOUT_S
         yielded = False
         broken = "the engine's stream ended before its end marker"
@@ -1655,11 +1705,17 @@ class LlamaCppRuntimeManager:
         sampling_params: Optional[Mapping[str, Any]],
         image: Optional[bytes], reference_image: Optional[bytes],
         system_prompt: Optional[str], stream: bool,
+        video: Optional[bytes] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> Tuple[_Serving, str, Dict[str, Any]]:
         """The ``READY`` model, the reasoning effort and the body of one
-        chat request. Nothing is sent when it raises."""
+        chat request. Nothing is sent when it raises. The effort is
+        ``reasoning_effort`` when the request names one, and the device's
+        level otherwise. A ``video`` is passed on as it is, whether or not
+        the model has a vision projector."""
         serving = self._serving(model_name)
-        level = self._reasoning_level()
+        level = (reasoning_effort if reasoning_effort is not None
+                 else self._reasoning_level())
         if image is not None and serving.spec.mmproj_file is None:
             logger.warning(
                 "llama.cpp model %s has no vision projector; the image of "
@@ -1670,7 +1726,8 @@ class LlamaCppRuntimeManager:
             body = chat.build_chat_request(
                 model_name, prompt, sampling_params, image, reference_image,
                 system_prompt, level=level,
-                caps=serving.process.capabilities, stream=stream)
+                caps=serving.process.capabilities, stream=stream,
+                video=video)
         except GenerationError as error:
             logger.warning(
                 "llama.cpp model %s: %s; nothing was sent to the engine",

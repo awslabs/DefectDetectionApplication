@@ -19,8 +19,9 @@ engine sent as data.
 
 * :func:`build_chat_request`: the body of ``POST /v1/chat/completions`` for
   a prompt, with an image or with an image and a reference image, in the
-  content order the vLLM runtime uses, and with the chat-template arguments
-  of a reasoning effort (:func:`reasoning_arguments`).
+  content order the vLLM runtime uses, or with a video after the prompt,
+  and with the chat-template arguments of a reasoning effort
+  (:func:`reasoning_arguments`).
 * :func:`parse_chat_response`: the answer of a non-streaming response. The
   answer is ``choices[0].message.content`` and never the reasoning; the
   reasoning text comes back beside it.
@@ -175,6 +176,13 @@ def image_part(data: bytes) -> Dict[str, Any]:
             image_media_type(data), base64.b64encode(data).decode("ascii"))}}
 
 
+def video_part(data: bytes) -> Dict[str, Any]:
+    """The content part that carries a video: the bytes of the file in
+    base64. The engine reads what the file is from its content."""
+    return {"type": "input_video", "input_video": {
+        "data": base64.b64encode(data).decode("ascii")}}
+
+
 def text_part(text: str) -> Dict[str, Any]:
     return {"type": "text", "text": text}
 
@@ -189,13 +197,17 @@ def build_chat_request(
     level: str = DEFAULT_REASONING_EFFORT,
     caps: Any = None,
     stream: bool = False,
+    video: Optional[bytes] = None,
 ) -> Dict[str, Any]:
     """The body of the chat request for one generation.
 
     The user content is the prompt alone; with an image, the image and
     then the prompt; with a reference image as well, the labelled input
     image, the labelled reference image and then the prompt. A reference
-    image without an image is not sent. A system message comes first, and
+    image without an image is not sent. With a ``video`` the content is
+    the prompt as a text part and then the video. The device API sends no
+    video together with an image; for a caller that does, the video
+    follows the content of the images. A system message comes first, and
     only for a non-empty ``system_prompt``. Of ``sampling_params``, the
     ``max_tokens``, ``temperature`` and ``top_p`` that are given are passed
     on.
@@ -218,6 +230,10 @@ def build_chat_request(
             text_part(INPUT_IMAGE_LABEL), image_part(image),
             text_part(REFERENCE_IMAGE_LABEL), image_part(reference_image),
             text_part(prompt)]
+    if video is not None:
+        if image is None:
+            content = [text_part(prompt)]
+        content.append(video_part(video))
     messages: List[Dict[str, Any]] = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
