@@ -46,6 +46,17 @@ non-streaming handler calls in place of ``generate_with_breakdown`` and
 whose reasoning text becomes the ``reasoning_text`` response field. A
 runtime without them, which the vLLM manager is, is served exactly as
 before.
+
+A request can carry two more optional fields, ``video`` and
+``reasoning_effort`` (llamacpp-engine-support Requirements 4.17, 9.1).
+Each has an optional method on that surface, ``video_supported`` and
+``reasoning_supported``, and the llama.cpp runtime manager has both. A
+request that carries one of the fields is generated only when the
+runtime has the field's method and the method returns true for the
+model. Otherwise it is answered 422 with a finding on the field, so a
+video is never dropped and a level never ignored. The vLLM manager has
+neither method and never receives the fields, and a request without
+them is validated, invoked and answered exactly as before.
 """
 
 # System Modules
@@ -78,6 +89,13 @@ logger = logging.getLogger(__name__)
 # Documented default values applied to omitted generation parameters
 # (Requirement 5.8).
 GENERATION_DEFAULTS = {"max_tokens": 256, "temperature": 0.7, "top_p": 1.0}
+
+# The values an optional ``reasoning_effort`` field can have
+# (llamacpp-engine-support Requirement 4.17). They are the levels of
+# ``llamacpp_runtime.constants.REASONING_EFFORT_LEVELS``, written out
+# here because this module does not import that package; a test holds
+# the two equal.
+REASONING_EFFORT_VALUES = ("off", "low", "high", "xhigh")
 
 
 def _is_int(value: Any) -> bool:
@@ -141,6 +159,79 @@ def _validate_image_field(
     return decoded
 
 
+def _validate_video_field(
+    body: Dict[str, Any],
+    findings: List[Dict[str, str]],
+) -> Optional[bytes]:
+    """Validate the optional base64 ``video`` field of a generate request
+    (llamacpp-engine-support Requirement 9.2).
+
+    The rules are those of :func:`_validate_image_field` with the
+    field's own maximum: the field must be a string of valid base64
+    decoding to 1..MAX_VIDEO_BYTES bytes. Returns the decoded bytes when
+    the field is present and valid; ``None`` when the field is absent or
+    invalid — an invalid value appends one finding naming ``video``.
+    """
+    if "video" not in body:
+        return None
+    value = body["video"]
+    if not isinstance(value, str):
+        findings.append({
+            "field": "video",
+            "reason": "video must be a base64-encoded string",
+        })
+        return None
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except (ValueError, TypeError):
+        findings.append({
+            "field": "video",
+            "reason": "video is not valid base64",
+        })
+        return None
+    max_video_bytes = get_max_video_bytes()
+    if len(decoded) == 0:
+        findings.append({
+            "field": "video",
+            "reason": "video decodes to zero bytes",
+        })
+        return None
+    if len(decoded) > max_video_bytes:
+        findings.append({
+            "field": "video",
+            "reason": "video decodes to {} bytes, exceeding "
+                      "the maximum of {} bytes".format(
+                          len(decoded), max_video_bytes),
+        })
+        return None
+    return decoded
+
+
+def _validate_reasoning_effort_field(
+    body: Dict[str, Any],
+    findings: List[Dict[str, str]],
+) -> Optional[str]:
+    """Validate the optional ``reasoning_effort`` field of a generate
+    request (llamacpp-engine-support Requirement 4.17).
+
+    The field must be exactly one of the strings of
+    :data:`REASONING_EFFORT_VALUES`. Returns the value when the field is
+    present and valid; ``None`` when the field is absent or invalid — an
+    invalid value appends one finding naming ``reasoning_effort``.
+    """
+    if "reasoning_effort" not in body:
+        return None
+    value = body["reasoning_effort"]
+    if not isinstance(value, str) or value not in REASONING_EFFORT_VALUES:
+        findings.append({
+            "field": "reasoning_effort",
+            "reason": "reasoning_effort must be one of {}".format(
+                ", ".join(REASONING_EFFORT_VALUES)),
+        })
+        return None
+    return value
+
+
 def normalize_generation_request(
     model_name: Any,
     body: Dict[str, Any],
@@ -170,6 +261,13 @@ def normalize_generation_request(
         (json-trigger-metadata-pipeline Requirement 8.6); JSON null and
         the empty string are treated as absent, not findings
         (Requirement 8.8)
+      - supplied video not a string, not valid base64, decoding to zero
+        bytes, or decoding to more than the configured maximum video
+        size (llamacpp-engine-support Requirement 9.2), or supplied in
+        a request that also has an image or reference_image field
+        (Requirement 9.3)
+      - supplied reasoning_effort not exactly one of the strings off,
+        low, high and xhigh (llamacpp-engine-support Requirement 4.17)
 
     Omitted generation parameters are never findings: their defaults are
     applied and the request is processed (Requirement 5.8). An omitted
@@ -180,6 +278,13 @@ def normalize_generation_request(
     ``reference_image`` leaves the result identical to pre-feature
     behavior and a valid one is stored as
     ``effective["reference_image_bytes"]`` (Requirements 5.2, 5.3).
+
+    An omitted ``video`` and an omitted ``reasoning_effort`` each leave
+    the result identical to the one the same body had before the field
+    existed. A valid ``video`` is decoded once here and stored as
+    ``effective["video_bytes"]``, and a valid ``reasoning_effort`` is
+    stored as ``effective["reasoning_effort"]``
+    (llamacpp-engine-support Requirements 4.17, 9.1, 9.7).
 
     Callers distinguish the outcomes with isinstance(result, list).
     """
@@ -257,6 +362,22 @@ def normalize_generation_request(
                       "primary image",
         })
 
+    # A video is sent without an image (llamacpp-engine-support
+    # Requirement 9.3): a valid video whose request also has an image
+    # or a reference_image field, whatever that field holds, is a
+    # finding on video. An invalid video has its own finding already,
+    # so the field never gets two.
+    video_bytes = _validate_video_field(body, findings)
+    if video_bytes is not None and (
+            "image" in body or "reference_image" in body):
+        findings.append({
+            "field": "video",
+            "reason": "video cannot be sent together with image or "
+                      "reference_image",
+        })
+
+    reasoning_effort = _validate_reasoning_effort_field(body, findings)
+
     # A supplied system_prompt must be a string
     # (json-trigger-metadata-pipeline Requirement 8.6). A JSON null
     # arrives as Python None and is treated as absent, and an empty
@@ -284,6 +405,10 @@ def normalize_generation_request(
         effective["reference_image_bytes"] = reference_image_bytes
     if isinstance(system_prompt, str) and system_prompt:
         effective["system_prompt"] = system_prompt
+    if video_bytes is not None:
+        effective["video_bytes"] = video_bytes
+    if reasoning_effort is not None:
+        effective["reasoning_effort"] = reasoning_effort
     return effective
 
 
@@ -303,6 +428,10 @@ DEFAULT_TEXT_GEN_TIMEOUT_SECONDS = 120.0
 #: Default maximum decoded size of an ``image`` payload
 #: (edge-vlm-image-inference Requirement 3.5): 16 MiB.
 DEFAULT_MAX_IMAGE_BYTES = 16 * 1024 * 1024
+
+#: Default maximum decoded size of a ``video`` payload
+#: (llamacpp-engine-support Requirement 9.2): 32 MiB.
+DEFAULT_MAX_VIDEO_BYTES = 32 * 1024 * 1024
 
 #: max_tokens upper bound applied when the model's max_model_len is not
 #: known to the manager (e.g. the model is not loaded — such requests are
@@ -354,6 +483,22 @@ def get_max_image_bytes() -> int:
             pass
         logger.warning("Ignoring invalid TEXT_GEN_MAX_IMAGE_BYTES=%r", raw)
     return DEFAULT_MAX_IMAGE_BYTES
+
+
+def get_max_video_bytes() -> int:
+    """The maximum decoded ``video`` payload size in bytes:
+    ``TEXT_GEN_MAX_VIDEO_BYTES`` when set to a parseable positive
+    integer, else the default of 32 MiB."""
+    raw = os.environ.get("TEXT_GEN_MAX_VIDEO_BYTES")
+    if raw is not None:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+        logger.warning("Ignoring invalid TEXT_GEN_MAX_VIDEO_BYTES=%r", raw)
+    return DEFAULT_MAX_VIDEO_BYTES
 
 
 # ---------------------------------------------------------------------------
@@ -467,6 +612,20 @@ def _status_content(model_name: str, status: Any) -> Dict[str, Any]:
     return content
 
 
+def _stream_state_reason(model_name: str, status: Any) -> str:
+    """The reason of a stream's error event for a model that left READY
+    during the stream: ``model <name> is <state>``, followed by
+    ``: <reason>`` when the status has a reason. The state and the
+    reason are those of the 409 body (:func:`_status_content`), and
+    nothing is taken from an exception's text (llamacpp-engine-support
+    Requirement 4.9)."""
+    content = _status_content(model_name, status)
+    reason = "model {} is {}".format(model_name, content["state"])
+    if "reason" in content:
+        reason += ": {}".format(content["reason"])
+    return reason
+
+
 def _not_ready_response(
     runtime: Any, model_name: str
 ) -> Optional[JSONResponse]:
@@ -494,6 +653,56 @@ def _validate(
     if isinstance(result, list):
         return JSONResponse(status_code=422, content={"findings": result})
     return result
+
+
+def _field_supported(runtime: Any, method_name: str, model_name: str) -> bool:
+    """Whether the runtime says that the model takes a request field
+    that only some runtimes and models take: the runtime has a callable
+    ``method_name`` and it returns a true value for the model. A runtime
+    without the method, which the vLLM manager is, takes no such field.
+    A call that raises counts as a refusal, so that the request is
+    answered with a finding and never with a 500."""
+    supported = getattr(runtime, method_name, None)
+    if not callable(supported):
+        return False
+    try:
+        return bool(supported(model_name))
+    except Exception:  # noqa: BLE001 - a refusal, never a 500
+        return False
+
+
+def _unsupported_field_response(
+    runtime: Any, model_name: str, effective: Dict[str, Any]
+) -> Optional[JSONResponse]:
+    """The 422 response that ends a request whose ``video`` or
+    ``reasoning_effort`` the serving runtime or model cannot take, or
+    None when the request may go on (llamacpp-engine-support
+    Requirements 4.17, 9.4).
+
+    ``video`` needs a runtime whose ``video_supported`` is true for the
+    model, and ``reasoning_effort`` one whose ``reasoning_supported``
+    is. The findings come in the form of :func:`_validate`, the one on
+    ``video`` first. Such a request is refused whole: it is not
+    generated from what is left of it without the field. A request with
+    neither field is not looked at, and no method of the runtime is
+    called for it.
+    """
+    findings: List[Dict[str, str]] = []
+    if "video_bytes" in effective and not _field_supported(
+            runtime, "video_supported", model_name):
+        findings.append({
+            "field": "video",
+            "reason": "video input is not supported by this model",
+        })
+    if "reasoning_effort" in effective and not _field_supported(
+            runtime, "reasoning_supported", model_name):
+        findings.append({
+            "field": "reasoning_effort",
+            "reason": "reasoning_effort is not supported by this model",
+        })
+    if findings:
+        return JSONResponse(status_code=422, content={"findings": findings})
+    return None
 
 
 async def _control_token_response(
@@ -560,7 +769,11 @@ def _generate_kwargs(effective: Dict[str, Any]) -> Dict[str, Any]:
     dict so the runtime invocation stays byte-identical to pre-feature
     behavior — and fakes without an ``image``/``reference_image``/
     ``system_prompt`` parameter keep working for tests that do not
-    exercise those fields (Requirements 3.3, 5.3)."""
+    exercise those fields (Requirements 3.3, 5.3). ``video=`` and
+    ``reasoning_effort=`` are added the same way, each only when the
+    normalized request carries the field, so a request without them
+    invokes the runtime as before (llamacpp-engine-support
+    Requirements 4.17, 9.5, 9.7)."""
     kwargs: Dict[str, Any] = {}
     image_bytes = effective.get("image_bytes")
     if image_bytes is not None:
@@ -571,7 +784,20 @@ def _generate_kwargs(effective: Dict[str, Any]) -> Dict[str, Any]:
     system_prompt = effective.get("system_prompt")
     if system_prompt is not None:
         kwargs["system_prompt"] = system_prompt
+    video_bytes = effective.get("video_bytes")
+    if video_bytes is not None:
+        kwargs["video"] = video_bytes
+    reasoning_effort = effective.get("reasoning_effort")
+    if reasoning_effort is not None:
+        kwargs["reasoning_effort"] = reasoning_effort
     return kwargs
+
+
+#: The generate arguments that add ``image_used`` to a non-streaming
+#: response: the ones a request could carry before ``video`` and
+#: ``reasoning_effort`` existed. Those two never add the key
+#: (llamacpp-engine-support Requirements 4.17, 9.5, 9.7).
+_IMAGE_USED_ARGUMENTS = ("image", "reference_image", "system_prompt")
 
 
 def _image_used(runtime: Any, model_name: str) -> bool:
@@ -641,6 +867,16 @@ async def generate_text(
     (llamacpp-engine-support Requirements 4.6, 4.12). A runtime without
     these methods, which the vLLM manager is, takes the path above
     unchanged.
+
+    A request with ``video`` or ``reasoning_effort`` is refused with 422
+    after the READY check, and before the control-token check, unless
+    the runtime says that the model takes the field
+    (:func:`_unsupported_field_response`). An accepted request with a
+    video answers ``video_used: true`` and has no ``image_used`` key. A
+    request without a video has ``image_used`` exactly when it carries
+    ``image``, ``reference_image`` or ``system_prompt``, as before, so
+    one whose only optional argument is ``reasoning_effort`` gains no
+    key (llamacpp-engine-support Requirements 4.17, 9.4, 9.5, 9.7).
     """
     effective = _validate(runtime, model_name, body)
     if isinstance(effective, JSONResponse):
@@ -649,6 +885,10 @@ async def generate_text(
     not_ready = _not_ready_response(runtime, model_name)
     if not_ready is not None:
         return not_ready
+
+    unsupported = _unsupported_field_response(runtime, model_name, effective)
+    if unsupported is not None:
+        return unsupported
 
     refused = await _control_token_response(runtime, model_name, effective)
     if refused is not None:
@@ -700,11 +940,18 @@ async def generate_text(
                     timeout=remaining,
                 )
             response = {"model_name": model_name, "generated_text": text}
-            if generate_kwargs:
+            if "video" in generate_kwargs:
+                # The video went to the model with the prompt. A video
+                # request carries no image, so it has no image_used
+                # (llamacpp-engine-support Requirement 9.5).
+                response["video_used"] = True
+            elif any(name in generate_kwargs
+                     for name in _IMAGE_USED_ARGUMENTS):
                 # Image-carrying requests report whether the model
                 # consumed the image (edge-vlm-image-inference
                 # Requirement 3.6); text-only responses stay
-                # byte-identical (no new keys).
+                # byte-identical (no new keys). A reasoning_effort
+                # alone is such a text-only request.
                 response["image_used"] = _image_used(runtime, model_name)
             if breakdown is not None:
                 # Single additive metrics field; requests served without
@@ -777,6 +1024,23 @@ async def generate_text_stream(
     check before the stream starts, as in :func:`generate_text`, so a
     refused request keeps its 422, 409 or 502 answer and no stream is
     opened (llamacpp-engine-support Requirement 4.6).
+
+    A request with ``video`` or ``reasoning_effort`` is refused with 422
+    before the stream starts, as in :func:`generate_text`, unless the
+    runtime says that the model takes the field. The stream of an
+    accepted request has the events above and no others: a stream has
+    no response body, so nothing in it carries ``video_used`` or
+    ``image_used`` (llamacpp-engine-support Requirements 4.17, 9.4,
+    9.5).
+
+    When a runtime with ``validate_request_text`` raises
+    ``ModelUnavailableError`` in the stream, as the llama.cpp manager
+    does when its engine exits, the error event's reason names the
+    model's state and its reason, as the 409 of :func:`generate_text`
+    does, and the log line is a WARNING without a traceback
+    (llamacpp-engine-support Requirement 4.9). Every other error, and
+    every error of a runtime without that method, which the vLLM
+    manager is, gives the event and the log lines it gave before.
     """
     effective = _validate(runtime, model_name, body)
     if isinstance(effective, JSONResponse):
@@ -785,6 +1049,10 @@ async def generate_text_stream(
     not_ready = _not_ready_response(runtime, model_name)
     if not_ready is not None:
         return not_ready
+
+    unsupported = _unsupported_field_response(runtime, model_name, effective)
+    if unsupported is not None:
+        return unsupported
 
     refused = await _control_token_response(runtime, model_name, effective)
     if refused is not None:
@@ -801,6 +1069,17 @@ async def generate_text_stream(
             ):
                 yield _sse_event({"token": token})
         except Exception as err:  # noqa: BLE001 - one in-stream error event
+            if isinstance(err, ModelUnavailableError) and callable(
+                    getattr(runtime, "validate_request_text", None)):
+                # The model left READY during the stream, as it does
+                # when its engine exits: the event says so, with the
+                # model's state and reason, and nothing went wrong in
+                # this process that a traceback could explain
+                # (llamacpp-engine-support Requirement 4.9).
+                reason = _stream_state_reason(model_name, err.status)
+                logger.warning("Streaming generation stopped: %s", reason)
+                yield _sse_event({"error": {"reason": reason}})
+                return
             logger.error(
                 "Streaming generation failed for model '%s': %s",
                 model_name, err,

@@ -728,6 +728,14 @@ The columns are the image target, the llama.cpp release tag, the 40-character co
 
 A later layer stops the build unless `ffmpeg` and `ffprobe` are on `PATH`, because the engine's video input runs them.
 
+The `ffmpeg` of the image's packages is release 4.4.2 on Ubuntu 22.04, and its `ffprobe` rejects the query the engine sends for a video. So the image also builds a newer FFmpeg for the engine alone. The last layer before the application code runs `src/backend/llamacpp_ffmpeg/install_ffmpeg_for_llamacpp.sh`, which builds `ffmpeg` and `ffprobe` from the official [FFmpeg](https://github.com/FFmpeg/FFmpeg) repository with no source changes and installs those two programs, and nothing else, in `/opt/dda/llama.cpp/ffmpeg/bin`. The engine process gets that directory first on its `PATH`. The system's `ffmpeg` is not replaced, so GStreamer and everything else in the image use it as before. The file `ffmpeg.manifest` beside the script pins the build, with one row per image target:
+
+```
+x86_64_nvidia n6.1.7 64f08760e20e4b48b5278f1cc1f8829f3c198f5c
+```
+
+The columns are the image target, the FFmpeg release tag, and the 40-character commit of that release. The build fetches the tag and stops unless it resolves to the manifest commit. It takes `nasm` from the image's package repositories for the build and removes it again when the build is done. The script's `apt-get` calls keep their package lists in a directory of its own, which it removes as well, so the layer holds none of them and the image's own lists stay as they were. The layer therefore adds no system package to the image, whose list (section 4.9) does not name `nasm`. The script configures FFmpeg without documentation, `ffplay` and debug symbols. FFmpeg is built without network support (`--disable-network`), because the engine gives the two programs their input on a pipe and they need nothing else. FFmpeg's own libraries are linked into the two programs, so they need no library path. One more gate, `ffmpeg`, stops the image build unless both installed programs run, report the manifest's release and list no network protocol in the output of `-protocols`, and a build that passes it prints `llama.cpp gate ffmpeg passed`. The script appends two lines, `FFMPEG_TAG` and `FFMPEG_COMMIT`, to the `BUILD_INFO` file described below. FFmpeg is built with neither `--enable-gpl` nor `--enable-nonfree`, so the two programs are under the LGPL, version 2.1 or later. To change the FFmpeg version, change that one manifest row, then run the on-hardware validation on a build of it before you roll it out. A manual image build with `--build-arg LLAMACPP_ENABLE=0` skips this layer together with the engine's.
+
 `/opt/dda/llama.cpp/BUILD_INFO` records the tag, the commit, the architecture list and the `MTMD_VIDEO` value read from the build cache, the CUDA toolkit version, and the compiler version. To read it from a built image:
 
 ```bash

@@ -16,7 +16,7 @@ directory.
 
 **Feature: llamacpp-engine-support, Property 26: Owner and mode repair**
 
-**Validates: Requirements 17.2, 17.10**
+**Validates: Requirements 6.4, 17.2, 17.10**
 
 Two halves.
 
@@ -33,7 +33,11 @@ Two halves.
   it sets right what the table says, removes what the table says, makes
   the directories that are missing, and stops at the first entry the
   table refuses. It changes nothing else, inside the directory or outside
-  it.
+  it. Beside a model file a tree can have the file's marker, the record
+  of its verification, as a regular file or as a symbolic link that leads
+  out of the directory. The repair removes it exactly when it sets the
+  file's owner or mode, before it changes the file, and removes no other
+  marker.
 
 The trees are real: every directory, file, link and FIFO is made on the
 file system, and the repair opens, lists and removes them there. Only the
@@ -55,7 +59,7 @@ import stat
 import tempfile
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from llamacpp_fakes import TreeOwners
@@ -180,7 +184,7 @@ def test_the_answer_for_an_entry_is_the_one_of_the_table(
         role, kind, owner, group, mode, links, backend, engine):
     """**Feature: llamacpp-engine-support, Property 26: Owner and mode repair**
 
-    **Validates: Requirements 17.2, 17.10**
+    **Validates: Requirements 6.4, 17.2, 17.10**
 
     For any entry of the runtime's directory, given by its role, kind,
     owner, group, mode and link count, and any backend's and engine's
@@ -302,6 +306,10 @@ MODEL_PATHS = (("org--m", "r1", "m.gguf"), ("org--m", "r1", "p.gguf"),
 TARGETS = ("outside-directory", "outside-file", "the-root", "the-store",
            "nowhere")
 
+#: What the name of a model file's marker adds to the file's name, as the
+#: weights step writes it.
+MARKER_SUFFIX = ".dda-verified.json"
+
 PAIRS = (
     ((0, 0), (ENGINE_UID, ENGINE_GID)),
     ((0, 0), (ENGINE_UID, ENGINE_GID)),
@@ -354,6 +362,23 @@ def entries(draw, role, kinds, backend, engine, depth=0):
     return entry
 
 
+@st.composite
+def markers(draw):
+    """What is at the name of a model file's marker: a regular file, a
+    symbolic link that leads out of the runtime's directory, or nothing.
+    It has any owner and mode: they are not the repair's to read."""
+    kind = draw(st.sampled_from(("file", "link", None)))
+    if kind is None:
+        return None
+    has = (draw(st.sampled_from(UIDS)), draw(st.sampled_from(GIDS)),
+           draw(modes))
+    if kind == "file":
+        return {"kind": "file", "has": has}
+    return {"kind": "link", "has": has[:2] + (0o777,),
+            "target": draw(st.sampled_from(
+                ("outside-file", "outside-directory")))}
+
+
 def inside_paths(entry, path):
     """The paths of the entries inside a state or cache directory, each
     with its kind."""
@@ -403,6 +428,10 @@ def trees(draw):
                                       "dir", None), backend, engine))
                 if found is not None:
                     directory["children"][names[-1]] = found
+                # The file's marker. It can be there without its file.
+                marker = draw(markers())
+                if marker is not None:
+                    directory["children"][names[-1] + MARKER_SUFFIX] = marker
                 # Beside the file, and not the repair's to look at.
                 directory["children"].setdefault("unrelated", draw(entries(
                     ROLE_INSIDE, ("file", "link", "linked"), backend,
@@ -428,6 +457,47 @@ def trees(draw):
             "link": ("stat", "unlink"), "fifo": ("stat", "unlink")}[kind]))
         tree["vanish"] = (path, at)
     return tree
+
+
+def marked(marker, kind, has, pair=PAIRS[0]):
+    """The description of a runtime directory in which every entry is
+    right but the model file ``m.gguf``, an entry of ``kind`` that has
+    ``has``, with ``marker`` at the name of its marker. ``kind`` is
+    ``None`` for a file that is missing. These are the trees that every
+    run of the property has, beside the drawn ones."""
+    backend, engine = pair
+
+    def right(role, children):
+        return {"kind": "dir", "children": children,
+                "has": right_for(role, "dir", backend, engine)}
+
+    revision = right(ROLE_MODEL_DIRECTORY, {})
+    if kind is not None:
+        found = {"kind": kind, "has": has}
+        if kind == "link":
+            found["target"] = "outside-file"
+        elif kind == "dir":
+            found["children"] = {}
+        revision["children"]["m.gguf"] = found
+    if marker is not None:
+        revision["children"]["m.gguf" + MARKER_SUFFIX] = marker
+    return {
+        "backend": backend, "engine": engine, "files": [MODEL_PATHS[0]],
+        "root": right(ROLE_ROOT, {
+            "weights": right(ROLE_STORE, {
+                "org--m": right(ROLE_MODEL_DIRECTORY, {"r1": revision})}),
+            "run": right(ROLE_STATE, {}),
+            "cuda_cache": right(ROLE_CUDA_CACHE, {})}),
+        "vanish": None}
+
+
+#: Markers of the trees that every run has: a regular file of the
+#: backend's, as the weights step writes it, and links of another user's
+#: that lead to a file and to a directory outside the runtime's directory.
+A_MARKER = {"kind": "file", "has": (0, 0, 0o644)}
+A_LINK = {"kind": "link", "has": (2001, 2002, 0o777),
+          "target": "outside-file"}
+A_LINK_TO_A_DIRECTORY = dict(A_LINK, target="outside-directory")
 
 
 class Refused(Exception):
@@ -482,7 +552,8 @@ class Expected:
             else:
                 found = directory["children"].get(names[-1])
                 if found is not None:
-                    self._settle(found, path + (names[-1],), ROLE_MODEL_FILE)
+                    self._settle(found, path + (names[-1],), ROLE_MODEL_FILE,
+                                 directory)
         if self.model_files_only:
             return
         for name, role in (("run", ROLE_STATE),
@@ -503,9 +574,10 @@ class Expected:
             self._settle(root["children"][name], (name,), role)
         return root["children"][name]
 
-    def _settle(self, entry, path, role):
+    def _settle(self, entry, path, role, directory=None):
         """Do what the table says for one entry. Returns whether the
-        entry is removed."""
+        entry is removed. ``directory`` is the description of the
+        directory that holds a model file."""
         kind, links = FOUND[entry["kind"]]
         owner, group, mode = entry["has"]
         answer = row(role, kind, owner, group, mode, links, self.backend,
@@ -517,9 +589,22 @@ class Expected:
             self.changes.append((path, had, None))
             return True
         if answer[0] == SET:
+            if role == ROLE_MODEL_FILE:
+                self._marker_removed(directory, path)
             entry["has"] = answer[1:]
             self.changes.append((path, had, (kind,) + answer[1:]))
         return False
+
+    def _marker_removed(self, directory, path):
+        """The marker of the model file at ``path``, whose owner and mode
+        the table sets, is removed before the file is changed, whatever
+        is at its name. A file without a marker has none to lose."""
+        name = path[-1] + MARKER_SUFFIX
+        marker = directory["children"].pop(name, None)
+        if marker is not None:
+            self.changes.append((
+                path[:-1] + (name,),
+                (FOUND[marker["kind"]][0],) + tuple(marker["has"]), None))
 
     def _inside(self, directory, path):
         vanish = self.tree["vanish"]
@@ -561,6 +646,9 @@ class Built:
         self._seconds = 0
         self.open_now = set()
         self.touched = []
+        #: For each name the last run removed: the name, and how many
+        #: calls that set an owner or a mode the run had made before.
+        self.unlinked = []
         if tree["root"] is not None:
             self._make(self.root, tree["root"])
         self.files = [os.path.join(self.root, "weights", *names)
@@ -611,6 +699,8 @@ class Built:
         if vanish is not None:
             calls.update(self._vanishing(*vanish))
         calls["stat"] = self._recording(calls["stat"])
+        calls["unlink"] = self._counting(calls.get("unlink", os.unlink))
+        self.unlinked = []
         refused = None
         try:
             changes = repair_runtime_directory(
@@ -646,6 +736,12 @@ class Built:
         def call(name, **options):
             self.touched.append(name)
             return stat_call(name, **options)
+        return call
+
+    def _counting(self, unlink_call):
+        def call(name, **options):
+            self.unlinked.append((name, len(self.owners.recorded)))
+            return unlink_call(name, **options)
         return call
 
     def _vanishing(self, names, at):
@@ -798,12 +894,86 @@ def check_entries_meet_their_rows(built, model_files_only):
             assert owner != engine[0], names
 
 
+def described(tree, path):
+    """The description of the entry at ``path`` of a described tree, or
+    ``None`` when the tree has none there."""
+    entry = tree["root"]
+    for name in path:
+        if entry is None or entry["kind"] != "dir":
+            return None
+        entry = entry["children"].get(name)
+    return entry
+
+
+def check_markers(built, changes):
+    """The marker's half of the property, after the first repair of a
+    built tree, from what that repair returned and from the tree as it is
+    now. A marker is removed exactly when the repair set the owner or the
+    mode of its file: it is gone then, its removal is the change right
+    before the file's, and its name was removed before the first call
+    that changed the file. Every other marker is there with what it had,
+    whatever the answer for its file was, a refusal included."""
+    actual = built.actual()
+    removed_names = []
+    for names in built.tree["files"]:
+        file_path = ("weights",) + tuple(names)
+        marker_path = file_path[:-1] + (file_path[-1] + MARKER_SUFFIX,)
+        marker = described(built.tree, marker_path)
+        set_at = [index for index, (path, had, has) in enumerate(changes)
+                  if path == file_path and had is not None
+                  and has is not None]
+        removed_at = [index for index, (path, _, _) in enumerate(changes)
+                      if path == marker_path]
+        if marker is None:
+            assert removed_at == []
+            assert marker_path not in actual
+        elif not set_at:
+            assert removed_at == []
+            assert actual[marker_path] == (
+                (marker["kind"],) + tuple(marker["has"]))
+        else:
+            assert removed_at == [set_at[0] - 1]
+            assert changes[removed_at[0]][1:] == (
+                (FOUND[marker["kind"]][0],) + tuple(marker["has"]), None)
+            assert marker_path not in actual
+            removed_names.append(marker_path[-1])
+            # The name went before the file's owner or mode was set.
+            inode = os.lstat(built.path(file_path)).st_ino
+            before = dict(built.unlinked)[marker_path[-1]]
+            calls = [index for index, (_, changed, _)
+                     in enumerate(built.owners.recorded) if changed == inode]
+            assert calls and calls[0] >= before
+    # No other marker was removed.
+    assert [name for name, _ in built.unlinked
+            if name.endswith(MARKER_SUFFIX)] == removed_names
+
+
 @settings(deadline=None)
 @given(tree=trees())
+# A marker, as a file and as a link, beside a file that the engine's user
+# owns and beside one that it cannot read: each is set, and with two
+# users only.
+@example(tree=marked(A_MARKER, "file", (ENGINE_UID, ENGINE_GID, 0o644)))
+@example(tree=marked(A_LINK, "file", (2001, 2002, 0o600)))
+@example(tree=marked(A_LINK_TO_A_DIRECTORY, "file", (0, 0, 0o600)))
+@example(tree=marked(A_MARKER, "file", (2001, 2002, 0o600), PAIRS[2]))
+# Beside a file that is left: the backend's, and another user's that the
+# engine's user can read. And beside any file when the two users are one.
+@example(tree=marked(A_MARKER, "file", (0, 0, 0o644)))
+@example(tree=marked(A_LINK, "file", (2001, 2002, 0o664)))
+@example(tree=marked(A_MARKER, "file", (0, 0, 0o600), PAIRS[5]))
+# Beside what is refused: a file with a second name that the engine's
+# user cannot read, a symbolic link and a directory.
+@example(tree=marked(A_MARKER, "linked", (2001, 2002, 0o600)))
+@example(tree=marked(A_LINK, "link", (0, 0, 0o777)))
+@example(tree=marked(A_MARKER, "dir", (0, 0, 0o755)))
+# Without its file, and a file that is set without a marker.
+@example(tree=marked(A_MARKER, None, None))
+@example(tree=marked(None, "file", (ENGINE_UID, ENGINE_GID, 0o600)))
 def test_the_repair_sets_a_tree_right_or_refuses_its_first_bad_entry(tree):
     """**Feature: llamacpp-engine-support, Property 26: Owner and mode repair**
 
-    **Validates: Requirements 17.2, 17.10**
+    **Validates: Requirements 6.4, 17.2, 17.10**
 
     For any tree under a temporary directory that holds directories,
     regular files, files with a second name outside the tree, FIFOs and
@@ -815,7 +985,12 @@ def test_the_repair_sets_a_tree_right_or_refuses_its_first_bad_entry(tree):
     It calls ``fchown`` and ``fchmod`` only on descriptors of entries
     inside the tree, changes the owner or the mode of no entry outside
     the tree and of no file with more than one link, and follows no
-    symbolic link. A second repair of the same tree changes nothing. An
+    symbolic link. It removes the marker of a model file exactly when it
+    sets that file's owner or mode, before it changes the file, and it
+    removes no other marker: a marker beside a file that is left or
+    refused is there afterwards with its owner and mode, and the target
+    of a link at a marker's name keeps its content, its owner and its
+    mode. A second repair of the same tree changes nothing. An
     entry inside the state directory or the CUDA cache directory that is
     removed while the repair runs is skipped and does not fail it. The
     run for the model's files only looks at no entry of those two
@@ -840,17 +1015,21 @@ def test_the_repair_sets_a_tree_right_or_refuses_its_first_bad_entry(tree):
                 assert refused == expected.refused
                 assert changes == expected.changes
                 # The tree is what the table makes of it, and nothing
-                # else in it or beside it changed.
+                # else in it or beside it changed: what a link at a
+                # marker's name led to is beside it.
                 assert built.actual() == flat(expected.tree["root"])
                 assert built._outside() == built.outside
                 built.check_calls()
+                check_markers(built, changes)
                 assert built.open_now == set()
                 if refused is None:
                     check_entries_meet_their_rows(built, model_files_only)
-                    # A second repair makes no call.
+                    # A second repair makes no call and removes nothing.
                     recorded = list(built.owners.recorded)
                     assert built.repair(model_files_only) == ([], None)
                     assert built.owners.recorded == recorded
+                    assert built.unlinked == []
+                    assert built.actual() == flat(expected.tree["root"])
                     assert built.open_now == set()
                 runs.append((built, refused))
 

@@ -15,13 +15,14 @@
 
 **Feature: llamacpp-engine-support, Property 6: Chat request construction**
 
-**Validates: Requirements 4.2, 4.3, 4.4, 4.7, 4.11**
+**Validates: Requirements 4.2, 4.3, 4.4, 4.7, 4.11, 9.5**
 
 For any prompt, sampling parameters, optional system prompt, optional
-image, optional reference image, reasoning effort and template
-capabilities, the request body has the content shape of the request: the
-prompt alone; the image and the prompt; or the labelled input image, the
-labelled reference image and the prompt. It carries the image bytes
+image, optional reference image, optional video, reasoning effort and
+template capabilities, the request body has the content shape of the
+request: the prompt alone; the image and the prompt; the labelled input
+image, the labelled reference image and the prompt; or, with a video, the
+prompt as a text part and the video. It carries the image and video bytes
 unchanged after base64 decoding, has a system message exactly when a system
 prompt is given, and carries the ``chat_template_kwargs`` that
 ``reasoning_arguments`` returns for the level and the capabilities.
@@ -29,8 +30,6 @@ prompt is given, and carries the ``chat_template_kwargs`` that
 For any engine response, the breakdown built from it has
 ``image_tokens_applicable`` equal to whether the request carried an image
 and ``prefill_includes_queueing`` false.
-
-Video is not part of this test: the runtime takes none yet.
 
 Runs under ``--noconftest`` and needs only pytest and Hypothesis.
 
@@ -55,6 +54,7 @@ from llamacpp_runtime.chat import (
     build_chat_request,
     image_media_type,
     reasoning_arguments,
+    video_part,
 )
 from vllm_runtime.generation_metrics import GenerationPhaseBreakdown
 from vllm_runtime.manager import GenerationError
@@ -79,6 +79,17 @@ images = st.one_of(
     st.binary(max_size=64).map(lambda rest: PNG + rest),
     st.binary(min_size=1, max_size=64),
     st.just(b"GIF89a\x01\x00"), st.just(b"\xff\xd8"), st.just(b"\x89PNG"))
+
+#: Encoded videos: the first bytes of an MP4 file and of a WebM file,
+#: and anything else, no bytes at all included. The runtime reads none of
+#: them: what a file is, is the engine's to find out.
+MP4 = b"\x00\x00\x00\x18ftypmp42"
+WEBM = b"\x1aE\xdf\xa3"
+videos = st.one_of(
+    st.binary(max_size=64).map(lambda rest: MP4 + rest),
+    st.binary(max_size=64).map(lambda rest: WEBM + rest),
+    st.binary(max_size=96),
+    st.just(b""), st.just(b"\x00"), st.just(JPEG))
 
 sampling_parameters = st.one_of(
     st.none(),
@@ -116,6 +127,14 @@ def decoded_image(part):
     header, _, data = part["image_url"]["url"].partition(";base64,")
     assert header.startswith("data:")
     return header[len("data:"):], base64.b64decode(data, validate=True)
+
+
+def decoded_video(part):
+    """The bytes a video part carries."""
+    assert set(part) == {"type", "input_video"}
+    assert part["type"] == "input_video"
+    assert set(part["input_video"]) == {"data"}
+    return base64.b64decode(part["input_video"]["data"], validate=True)
 
 
 @settings(deadline=None)
@@ -253,6 +272,107 @@ def test_two_images_are_labelled_and_in_the_order_input_then_reference():
     ]}]
     assert body["stream"] is True
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+# ---------------------------------------------------------------------------
+# A video
+# ---------------------------------------------------------------------------
+
+
+@settings(deadline=None)
+@given(model_name=model_names, prompt=prompts,
+       sampling_params=sampling_parameters, video=videos,
+       image=st.none() | images, reference_image=st.none() | images,
+       system_prompt=system_prompts, level=st.sampled_from(LEVELS),
+       caps=template_capabilities, stream=st.booleans())
+def test_a_video_follows_the_prompts_text_with_its_bytes_unchanged(
+        model_name, prompt, sampling_params, video, image, reference_image,
+        system_prompt, level, caps, stream):
+    """**Feature: llamacpp-engine-support, Property 6: Chat request construction**
+
+    **Validates: Requirements 9.5**
+
+    For any prompt and video, with any sampling parameters, system
+    prompt, reasoning effort and template capabilities: the user content
+    is the prompt as a text part and then the video part, whose data
+    decodes from base64 to the video's bytes unchanged. Everything else
+    of the body is that of the same request without the video, whose
+    content is the prompt alone. A reference image without an image is
+    not sent with a video either. With an image as well, which the device
+    API never sends, nothing of the request without the video is dropped:
+    the video part follows its content. When ``reasoning_arguments``
+    refuses the level, no body is built.
+    """
+    given_params = copy.deepcopy(sampling_params)
+    arguments = (model_name, prompt, sampling_params, image, reference_image,
+                 system_prompt, level, caps, stream)
+    try:
+        reasoning_arguments(level, caps)
+    except ReasoningEffortUnsupported:
+        with pytest.raises(GenerationError) as raised:
+            build_chat_request(*arguments, video=video)
+        assert raised.value.model_name == model_name
+        return
+    without = build_chat_request(*arguments)
+
+    body = build_chat_request(*arguments, video=video)
+
+    # The video changes the user content and nothing else.
+    assert list(body) == list(without)
+    for key in body:
+        if key != "messages":
+            assert body[key] == without[key]
+    assert body["messages"][:-1] == without["messages"][:-1]
+    user = body["messages"][-1]
+    assert set(user) == {"role", "content"} and user["role"] == "user"
+    content = user["content"]
+    if image is None:
+        assert without["messages"][-1]["content"] == prompt
+        text, part = content
+        assert text == {"type": "text", "text": prompt}
+    else:
+        *before, part = content
+        assert before == without["messages"][-1]["content"]
+    assert decoded_video(part) == video
+
+    assert json.loads(json.dumps(body)) == body
+    assert sampling_params == given_params
+
+
+def test_a_video_request_is_the_prompt_and_then_the_video():
+    video = MP4 + b"four colours, one after the other"
+
+    body = build_chat_request(
+        "qwen4-35b-a3b-q4-k-m", "Which colours appear, in order?",
+        {"max_tokens": 64, "temperature": 0}, level="off", video=video)
+
+    assert body == {
+        "model": "qwen4-35b-a3b-q4-k-m",
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "Which colours appear, in order?"},
+            {"type": "input_video", "input_video": {
+                "data": base64.b64encode(video).decode("ascii")}},
+        ]}],
+        "max_tokens": 64, "temperature": 0,
+        "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    assert video_part(b"\x00\x01\x02") == {
+        "type": "input_video", "input_video": {"data": "AAEC"}}
+
+
+def test_the_video_is_the_last_parameter_of_the_request():
+    """The parameters before it keep their places, so a call that names
+    none of them builds the body it built before."""
+    arguments = ("model-a", "What moves?", {"max_tokens": 8}, None, None,
+                 "Be brief.", "low", None, True)
+
+    assert build_chat_request(*arguments, b"a video") == build_chat_request(
+        *arguments, video=b"a video")
+    assert build_chat_request(*arguments, None) == build_chat_request(
+        *arguments)
+    assert build_chat_request(*arguments)["messages"][-1] == {
+        "role": "user", "content": "What moves?"}
 
 
 # ---------------------------------------------------------------------------
