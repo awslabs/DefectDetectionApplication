@@ -3,7 +3,7 @@
 """
 Tests of .github/scripts/check_tracked_credentials.py.
 
-The check fails on a literal in the place of a password, in each of its four
+The check fails on a literal in the place of a password, in each of its five
 forms, and passes on what may stand there: a placeholder, a variable, a read
 from a file or from the environment.
 
@@ -40,6 +40,21 @@ PLACE = "<made-up>"
 # as a variable.
 MADE_UP = ("madeup0000", "made-up-0000", "Made.Up_0000!", "made$up#0000")
 
+# Made-up passwords that begin with a sign behind which a string of program
+# code can end, and one that begins with a blank. Such a password is quoted.
+BEGINS_WITH_A_SIGN = (
+    "+made-up0000",
+    ",made-up0000",
+    ")made-up0000",
+    "]made-up0000",
+    "}made-up0000",
+    ";made-up0000",
+    " made-up0000",
+)
+
+# Made-up passwords that do not have the form of a name of program code.
+NO_NAME = ("made-up-0000", "Made.Up_0000!", "made$up#0000", "0000madeup", "12345678")
+
 # One line for each way of writing each form. (line, form, id)
 FAILS = [
     # 1. The password option of sshpass.
@@ -54,6 +69,7 @@ FAILS = [
         "option-behind-an-option-with-an-argument",
     ),
     ("/usr/bin/sshpass -p <made-up> ssh <user>@<host>", check.SSHPASS_OPTION, "option-of-a-path"),
+    ("sshpass.exe -p <made-up> ssh <user>@<host>", check.SSHPASS_OPTION, "option-of-sshpass-exe"),
     (
         "- SSH: `sshpass -p <made-up> ssh -p <port> <user>@<host>`, sudo as well.",
         check.SSHPASS_OPTION,
@@ -99,6 +115,26 @@ FAILS = [
         check.SSHPASS_OPTION,
         "option-in-an-argument-list-over-lines",
     ),
+    (
+        'spawn("sshpass", ["-p", "<made-up>", "ssh", target]);',
+        check.SSHPASS_OPTION,
+        "option-in-a-list-of-the-options-alone",
+    ),
+    (
+        "execFile('sshpass.exe', ['-v', '-p', '<made-up>', 'ssh', target]);",
+        check.SSHPASS_OPTION,
+        "option-of-sshpass-exe-in-a-list-of-the-options-alone",
+    ),
+    (
+        'command = ["sshpass"] + ["-p", "<made-up>"] + ssh_command',
+        check.SSHPASS_OPTION,
+        "option-in-a-second-list",
+    ),
+    (
+        'command = ["sshpass", "-v"] + ["-p", "<made-up>"]',
+        check.SSHPASS_OPTION,
+        "option-in-a-second-list-behind-a-flag",
+    ),
     # 2. The value of SSHPASS.
     ("SSHPASS=<made-up> sshpass -e ssh -p <port> <user>@<host>", check.SSHPASS_VALUE, "value"),
     ("export SSHPASS='<made-up>'", check.SSHPASS_VALUE, "value-single-quotes"),
@@ -111,10 +147,28 @@ FAILS = [
     ("env SSHPASS=<made-up> sshpass -e scp f <user>@<host>:", check.SSHPASS_VALUE, "value-env"),
     ("docker run -e SSHPASS=<made-up> image", check.SSHPASS_VALUE, "value-docker-run"),
     ("ENV SSHPASS=<made-up>", check.SSHPASS_VALUE, "value-dockerfile"),
+    ("ENV SSHPASS <made-up>", check.SSHPASS_VALUE, "value-dockerfile-older-form"),
     ("Environment=SSHPASS=<made-up>", check.SSHPASS_VALUE, "value-systemd-unit"),
     ("Set SSHPASS=`<made-up>` first.", check.SSHPASS_VALUE, "value-in-a-code-span-of-its-own"),
     ("Set SSHPASS=<made-up>, then run it.", check.SSHPASS_VALUE, "value-in-a-sentence"),
+    ("The variable (SSHPASS=<made-up>) is set.", check.SSHPASS_VALUE, "value-in-brackets"),
+    (
+        "Set the variables FOO=1, SSHPASS=<made-up>, BAR=2 first.",
+        check.SSHPASS_VALUE,
+        "value-between-commas",
+    ),
+    ("    env: [FOO=1, SSHPASS=<made-up>]", check.SSHPASS_VALUE, "value-in-a-yaml-list"),
+    (
+        "The list variables[FOO=1, SSHPASS=<made-up>, BAR=2] is set.",
+        check.SSHPASS_VALUE,
+        "value-in-square-brackets-behind-a-name",
+    ),
     ("SSHPASS:=<made-up>", check.SSHPASS_VALUE, "value-makefile"),
+    ("SSHPASS ?= <made-up>", check.SSHPASS_VALUE, "value-makefile-if-not-set"),
+    ("SSHPASS?=<made-up>", check.SSHPASS_VALUE, "value-makefile-if-not-set-no-blanks"),
+    ("export SSHPASS := <made-up>", check.SSHPASS_VALUE, "value-makefile-export"),
+    ("export SSHPASS = <made-up>", check.SSHPASS_VALUE, "value-makefile-export-recursive"),
+    ("override SSHPASS = <made-up>", check.SSHPASS_VALUE, "value-makefile-override"),
     ("    SSHPASS: <made-up>", check.SSHPASS_VALUE, "value-yaml"),
     ("    SSHPASS: <made-up>  # for the device", check.SSHPASS_VALUE, "value-yaml-with-comment"),
     ('    SSHPASS: "<made-up>"', check.SSHPASS_VALUE, "value-yaml-quoted"),
@@ -122,7 +176,29 @@ FAILS = [
     ('os.environ["SSHPASS"] = "<made-up>"', check.SSHPASS_VALUE, "value-python-environ"),
     ('env = dict(os.environ, SSHPASS="<made-up>")', check.SSHPASS_VALUE, "value-python-keyword"),
     ('SSHPASS = "<made-up>"', check.SSHPASS_VALUE, "value-program-constant"),
+    ('SSHPASS = b"<made-up>"', check.SSHPASS_VALUE, "value-program-constant-with-a-prefix"),
+    ('SSHPASS: str = "<made-up>"', check.SSHPASS_VALUE, "value-declared-with-a-type"),
     ('$env:SSHPASS = "<made-up>"', check.SSHPASS_VALUE, "value-powershell"),
+    ("    'SSHPASS' => '<made-up>',", check.SSHPASS_VALUE, "value-of-a-key-with-an-arrow"),
+    ('os.putenv("SSHPASS", "<made-up>")', check.SSHPASS_VALUE, "value-call-putenv"),
+    ("monkeypatch.setenv('SSHPASS', '<made-up>')", check.SSHPASS_VALUE, "value-call-setenv"),
+    (
+        'os.environ.setdefault("SSHPASS", "<made-up>")',
+        check.SSHPASS_VALUE,
+        "value-call-setdefault",
+    ),
+    ('os.Setenv("SSHPASS", "<made-up>")', check.SSHPASS_VALUE, "value-call-of-go"),
+    (
+        'monkeypatch.setenv(\n    "SSHPASS",\n    "<made-up>",\n)',
+        check.SSHPASS_VALUE,
+        "value-call-over-lines",
+    ),
+    (
+        'password = os.environ.get("SSHPASS", "<made-up>")',
+        check.SSHPASS_VALUE,
+        "value-default-of-a-read",
+    ),
+    ('password = os.getenv("SSHPASS", "<made-up>")', check.SSHPASS_VALUE, "value-default-getenv"),
     # 3. The standard input of sudo -S.
     ("echo <made-up> | sudo -S systemctl restart greengrass", check.SUDO_INPUT, "sudo"),
     ("echo '<made-up>' | sudo -S -p '' true", check.SUDO_INPUT, "sudo-single-quotes"),
@@ -134,6 +210,17 @@ FAILS = [
     ("echo <made-up> | sudo -p '' -S true", check.SUDO_INPUT, "sudo-behind-a-prompt"),
     ("printf '%s\\n' '<made-up>' | sudo -S true", check.SUDO_INPUT, "sudo-printf-argument"),
     ("printf '<made-up>\\n' | sudo -S true", check.SUDO_INPUT, "sudo-printf-format"),
+    ("echo <made-up> |\n    sudo -S true", check.SUDO_INPUT, "sudo-on-the-line-behind-the-pipe"),
+    (
+        "echo <made-up> | \\\n    sudo -S true",
+        check.SUDO_INPUT,
+        "sudo-on-a-continued-line-behind-the-pipe",
+    ),
+    (
+        "echo <made-up> \\\n    | sudo -S true",
+        check.SUDO_INPUT,
+        "sudo-and-the-pipe-on-a-continued-line",
+    ),
     (
         'ssh <user>@<host> "echo <made-up> | sudo -S docker ps"',
         check.SUDO_INPUT,
@@ -171,12 +258,121 @@ FAILS = [
         "chpasswd-printf-argument",
     ),
     (
+        "echo '<user>:<made-up>' |\n    sudo chpasswd",
+        check.PAIR_INPUT,
+        "chpasswd-on-the-line-behind-the-pipe",
+    ),
+    (
         "ssh <user>@<host> \"echo '<user>:<made-up>' | sudo chpasswd\"",
         check.PAIR_INPUT,
         "chpasswd-inside-an-ssh-command",
     ),
     ("sudo chpasswd <<< '<user>:<made-up>'", check.PAIR_INPUT, "chpasswd-here-string"),
     ("chpasswd <<< <user>:<made-up>", check.PAIR_INPUT, "chpasswd-here-string-bare"),
+    # 5. The password of sudo as a note names it.
+    ("  sudo password `<made-up>`.", check.SUDO_NOTE, "note-sudo-password"),
+    (
+        "- SSH: `ssh -p <port> <user>@<host>` (sudo `<made-up>`) is stale.",
+        check.SUDO_NOTE,
+        "note-sudo-in-brackets",
+    ),
+    ("Login as `<user>`, sudo passwd `<made-up>`", check.SUDO_NOTE, "note-sudo-passwd"),
+    ("The sudo pw `<made-up>` is the login's.", check.SUDO_NOTE, "note-sudo-pw"),
+    ("- sudo password: `<made-up>`", check.SUDO_NOTE, "note-sudo-password-with-a-colon"),
+    ("- sudo pw=`<made-up>`", check.SUDO_NOTE, "note-sudo-pw-with-a-sign"),
+    ("Sudo password is `<made-up>`.", check.SUDO_NOTE, "note-sudo-password-is"),
+    ("| device | SUDO PASSWORD `<made-up>` |", check.SUDO_NOTE, "note-sudo-in-capitals"),
+]
+
+# Lines in which the password stands in quotes. Each has to fail with every
+# password of BEGINS_WITH_A_SIGN as well: the quote before the password
+# opens a string, and does not end one of program code. (line, form, id)
+QUOTED = [
+    ("sshpass -p '<made-up>' ssh <user>@<host>", check.SSHPASS_OPTION, "option-single-quotes"),
+    ('sshpass -p "<made-up>" scp f <user>@<host>:', check.SSHPASS_OPTION, "option-double-quotes"),
+    (
+        "- The device's login: `sshpass -p '<made-up>' ssh <user>@<host>`",
+        check.SSHPASS_OPTION,
+        "option-in-a-code-span-behind-an-apostrophe",
+    ),
+    (
+        'sshpass -p "\'<made-up>" ssh <user>@<host>',
+        check.SSHPASS_OPTION,
+        "option-that-begins-with-the-other-quote",
+    ),
+    (
+        "ssh <user>@<host> \"sshpass -p '<made-up>' ssh <user>@<host>\"",
+        check.SSHPASS_OPTION,
+        "option-in-quotes-inside-a-string",
+    ),
+    (
+        'ssh <user>@<host> "sshpass -p "\'<made-up>\'" ssh <user>@<host>"',
+        check.SSHPASS_OPTION,
+        "option-in-quotes-behind-the-end-of-a-string",
+    ),
+    (
+        r'{"command": "sshpass -p \"<made-up>\" ssh <user>@<host>"}',
+        check.SSHPASS_OPTION,
+        "option-in-a-string-of-json",
+    ),
+    (
+        'subprocess.run(["sshpass", "-p", "<made-up>", "ssh", target])',
+        check.SSHPASS_OPTION,
+        "option-in-an-argument-list",
+    ),
+    ("export SSHPASS='<made-up>'", check.SSHPASS_VALUE, "value-single-quotes"),
+    ('SSHPASS="<made-up>" sshpass -e ssh <user>@<host>', check.SSHPASS_VALUE, "value-of-a-command"),
+    ('    SSHPASS: "<made-up>"', check.SSHPASS_VALUE, "value-yaml-quoted"),
+    ('{"SSHPASS": "<made-up>"}', check.SSHPASS_VALUE, "value-json"),
+    ('os.environ["SSHPASS"] = "<made-up>"', check.SSHPASS_VALUE, "value-python-environ"),
+    ('env = dict(os.environ, SSHPASS="<made-up>")', check.SSHPASS_VALUE, "value-python-keyword"),
+    ('SSHPASS = "<made-up>"', check.SSHPASS_VALUE, "value-program-constant"),
+    ('os.putenv("SSHPASS", "<made-up>")', check.SSHPASS_VALUE, "value-call-putenv"),
+    ("echo '<made-up>' | sudo -S true", check.SUDO_INPUT, "sudo-single-quotes"),
+    ("sudo -S true <<< '<made-up>'", check.SUDO_INPUT, "sudo-here-string-quoted"),
+    ('sudo -S true <<< "<made-up>"', check.SUDO_INPUT, "sudo-here-string-double-quotes"),
+    ("echo '<user>:<made-up>' | sudo chpasswd", check.PAIR_INPUT, "chpasswd"),
+    ("sudo chpasswd <<< '<user>:<made-up>'", check.PAIR_INPUT, "chpasswd-here-string"),
+]
+
+# Lines in which a bare word is the value of SSHPASS and can be a name of
+# program code. Each has to fail with every password of NO_NAME: a word that
+# does not have the form of a name is a literal there. (line, form, id)
+BARE = [
+    ("SSHPASS = <made-up>", check.SSHPASS_VALUE, "blanks-around-the-sign"),
+    ("SSHPASS := <made-up>", check.SSHPASS_VALUE, "blanks-around-the-sign-of-a-makefile"),
+    ("SSHPASS= <made-up>", check.SSHPASS_VALUE, "a-blank-behind-the-sign"),
+    ("SSHPASS =<made-up>", check.SSHPASS_VALUE, "a-blank-before-the-sign"),
+    ('"SSHPASS": <made-up>', check.SSHPASS_VALUE, "quoted-key-of-a-yaml-mapping"),
+    ('env = {"SSHPASS": <made-up>}', check.SSHPASS_VALUE, "quoted-key-in-braces"),
+    ('os.environ["SSHPASS"] = <made-up>', check.SSHPASS_VALUE, "quoted-key-of-an-index"),
+    ('    "SSHPASS" => <made-up>,', check.SSHPASS_VALUE, "quoted-key-with-an-arrow"),
+    ("env = dict(os.environ, SSHPASS=<made-up>)", check.SSHPASS_VALUE, "keyword-argument"),
+    ("SSHPASS: str = <made-up>", check.SSHPASS_VALUE, "declared-with-a-type"),
+]
+
+# Lines that fail although no password stands in the place. The check reads
+# them more strictly than a reader would, and the top of the script says how
+# to write each: those spellings are in PASSES. (line, word, form, id)
+STRICT = [
+    ("Use sshpass -p <made-up> a placeholder only.", "with", check.SSHPASS_OPTION, "sentence"),
+    ("SSHPASS: <made-up>", "required", check.SSHPASS_VALUE, "one-word-behind-the-colon"),
+    (
+        "echo <made-up> | sudo -S tee /proc/sys/vm/drop_caches",
+        "3",
+        check.SUDO_INPUT,
+        "text-for-the-command-that-sudo-runs",
+    ),
+    ("Then sudo `<made-up>` the device.", "reboot", check.SUDO_NOTE, "command-behind-sudo"),
+    ("Run it with sudo `<made-up>` first.", "-n", check.SUDO_NOTE, "option-behind-sudo"),
+    (
+        'password = os.environ.get("SSHPASS", "<made-up>")',
+        "unset",
+        check.SSHPASS_VALUE,
+        "default-of-a-read",
+    ),
+    ("SSHPASS = <made-up>", "first+second", check.SSHPASS_VALUE, "expression-without-blanks"),
+    ("SSHPASS = <made-up>;", "process.env.DEVICE_PASSWORD!", check.SSHPASS_VALUE, "assertion"),
 ]
 
 # What the check has to let pass. (line, number of places it sees, id)
@@ -184,13 +380,32 @@ PASSES = [
     # A placeholder, as the notes on main have it.
     ("sshpass -p <password> ssh -p <port> <user>@<host>", 1, "placeholder"),
     ("sshpass -p '<password>' ssh <user>@<host>", 1, "placeholder-quoted"),
+    (
+        r"""command = 'sshpass -p "\'<password>\'" ssh <user>@<host>'""",
+        1,
+        "placeholder-in-escaped-quotes-inside-quotes",
+    ),
     ("sshpass -p \\<password\\> ssh <user>@<host>", 1, "placeholder-escaped-for-markdown"),
     ("sshpass -p <the password of the device> ssh <user>@<host>", 1, "placeholder-of-words"),
     ("SSHPASS=<password> sshpass -e ssh -p <port> <user>@<host>", 1, "placeholder-value"),
     ("    SSHPASS: <password>", 1, "placeholder-yaml"),
+    ("SSHPASS = <password>", 1, "placeholder-with-blanks-around-the-sign"),
+    ("SSHPASS = <the password of the device>", 1, "placeholder-of-words-behind-blanks"),
+    ("SSHPASS = ...", 1, "points-with-blanks-around-the-sign"),
+    ("SSHPASS: str = ...", 1, "points-behind-a-type"),
+    ("SSHPASS ?= <password>", 1, "placeholder-makefile"),
+    ("ENV SSHPASS <password>", 1, "placeholder-dockerfile-older-form"),
+    ('os.putenv("SSHPASS", "<password>")', 1, "placeholder-call"),
     ("echo <password> | sudo -S true", 1, "placeholder-sudo"),
     ("echo '<user>:<password>' | sudo chpasswd", 1, "placeholder-chpasswd"),
+    ("  sudo password `<password>`.", 1, "placeholder-note-sudo-password"),
+    (
+        "`ssh -p <port> <user>@<host>` (sudo `<password>`) now lands on another device",
+        1,
+        "placeholder-note-sudo-in-brackets",
+    ),
     ("sshpass -p '***' ssh <user>@<host>", 1, "masked-as-a-log-writes-it"),
+    ("sudo password `***`", 1, "masked-in-a-note"),
     # A variable.
     ('sshpass -p "$DEVICE_PASSWORD" ssh <user>@<host>', 1, "variable"),
     ("sshpass -p $DEVICE_PASSWORD ssh <user>@<host>", 1, "variable-bare"),
@@ -206,8 +421,13 @@ PASSES = [
     ('\tsshpass -p "$$DEVICE_PASSWORD" ssh <user>@<host>', 1, "variable-of-a-makefile-recipe"),
     ("\tsshpass -p $(DEVICE_PASSWORD) ssh <user>@<host>", 1, "variable-of-a-makefile"),
     ('export SSHPASS="$DEVICE_PASSWORD"', 1, "variable-value"),
+    ("export SSHPASS := $(DEVICE_PASSWORD)", 1, "variable-value-makefile-export"),
+    ("SSHPASS ?= $(shell cat $(PASSWORD_FILE))", 1, "read-value-makefile"),
+    ("SSHPASS ?=", 1, "variable-emptied-makefile"),
+    ("ENV SSHPASS $DEVICE_PASSWORD", 1, "variable-dockerfile-older-form"),
     ("    SSHPASS: ${{ secrets.DEVICE_PASSWORD }}", 1, "secret-of-a-workflow"),
     ('echo "$DEVICE_PASSWORD" | sudo -S true', 1, "variable-sudo"),
+    ('echo "$DEVICE_PASSWORD" |\n    sudo -S true', 1, "variable-sudo-on-the-next-line"),
     ("printf '%s\\n' \"$DEVICE_PASSWORD\" | sudo -S true", 1, "variable-sudo-printf"),
     ('sudo -S true <<< "$DEVICE_PASSWORD"', 1, "variable-sudo-here-string"),
     ('echo "$LOGIN:$NEW_PASSWORD" | sudo chpasswd', 1, "variable-chpasswd"),
@@ -218,6 +438,7 @@ PASSES = [
     ),
     ('printf \'%s:%s\\n\' "$LOGIN" "$NEW_PASSWORD" | sudo chpasswd', 1, "variable-printf"),
     ('sudo chpasswd <<< "$LOGIN:$NEW_PASSWORD"', 1, "variable-chpasswd-here-string"),
+    ("sudo password `$DEVICE_PASSWORD`", 1, "variable-note-sudo-password"),
     # A variable of program code.
     ('subprocess.run(["sshpass", "-p", password, "ssh", target])', 1, "code-argument-list"),
     (
@@ -230,14 +451,56 @@ PASSES = [
         1,
         "code-argument-list-over-lines",
     ),
+    ('spawn("sshpass", ["-p", password, "ssh", target]);', 1, "code-list-of-the-options-alone"),
+    ('command = ["sshpass"] + ["-p", password] + ssh_command', 1, "code-second-list"),
+    ('spawn("sshpass", options);', 0, "code-options-in-a-name"),
     ('command = f"sshpass -p {shlex.quote(password)} ssh {target}"', 1, "code-f-string"),
     ('command = "sshpass -p {} ssh {}".format(password, target)', 1, "code-format"),
     ('command = "sshpass -p %s ssh %s" % (password, target)', 1, "code-percent"),
     ('command = "sshpass -p " + shlex.quote(password) + " ssh"', 1, "code-concatenation"),
     ("command = 'sshpass -p \"' + password + '\" ssh'", 1, "code-concatenation-in-quotes"),
+    (
+        'command = "sshpass -p \\"" + password + "\\" ssh"',
+        1,
+        "code-concatenation-in-escaped-quotes",
+    ),
+    (
+        'command = "sshpass -p \'" + password + "\' ssh"',
+        1,
+        "code-concatenation-in-single-quotes",
+    ),
+    (
+        'python3 -c \'import os; os.system("sshpass -p " + pw + " ssh <user>@<host>")\'',
+        1,
+        "code-concatenation-inside-a-string-of-a-shell",
+    ),
+    ('Do not write "sshpass -p " and a literal behind it.', 1, "code-string-named-in-a-sentence"),
+    (
+        'command = "result=`sshpass -p {} ssh <user>@<host>`".format(password)',
+        1,
+        "code-format-in-a-string-with-a-backquote",
+    ),
     ('os.environ["SSHPASS"] = password', 1, "code-environ"),
+    ('Use `os.environ["SSHPASS"] = password` in the test.', 1, "code-environ-in-a-code-span"),
+    ('exec("SSHPASS = password")', 1, "code-name-at-the-end-of-a-string"),
     ('env = {**os.environ, "SSHPASS": os.environ["DEVICE_PASSWORD"]}', 1, "code-mapping"),
+    ('env = {"SSHPASS": password}', 1, "code-mapping-name"),
+    ('    "SSHPASS": password,', 1, "code-mapping-over-lines"),
+    ("    \"SSHPASS\" => ENV['DEVICE_PASSWORD'],", 1, "code-mapping-with-an-arrow"),
     ('SSHPASS = os.environ["DEVICE_PASSWORD"]', 1, "code-constant-from-the-environment"),
+    ('SSHPASS = os.environ.get("DEVICE_PASSWORD", "")', 1, "code-constant-from-a-call"),
+    ("SSHPASS = password", 1, "code-constant-from-a-name"),
+    ("SSHPASS = password;", 1, "code-constant-with-a-semicolon"),
+    ("SSHPASS = None", 1, "code-constant-none"),
+    ("SSHPASS =  # filled in by the caller", 1, "code-constant-with-a-comment-alone"),
+    ('SSHPASS = f"{password}"', 1, "code-constant-from-an-f-string"),
+    ("SSHPASS = (", 1, "code-constant-over-lines"),
+    ("SSHPASS = first + second", 1, "code-expression-with-blanks"),
+    ("SSHPASS = (first+second)", 1, "code-expression-in-brackets"),
+    ("$env:SSHPASS = $env:DEVICE_PASSWORD", 1, "code-powershell"),
+    ("SSHPASS := *password", 1, "code-go-pointer"),
+    ('SSHPASS: str = os.environ["DEVICE_PASSWORD"]', 1, "code-declared-with-a-type"),
+    ('SSHPASS: str = ""', 1, "code-declared-with-a-type-and-emptied"),
     ("env = dict(os.environ, SSHPASS=password)", 1, "code-keyword-argument"),
     ("env.update(SSHPASS=read_password(store))", 1, "code-keyword-argument-of-a-call"),
     (
@@ -248,6 +511,34 @@ PASSES = [
         1,
         "code-keyword-argument-over-lines",
     ),
+    (
+        """env = dict(
+    os.environ,
+    SSHPASS=password
+)""",
+        1,
+        "code-keyword-argument-at-the-end-of-its-line",
+    ),
+    (
+        """env = dict(
+    os.environ,
+    SSHPASS=os.environ.get(
+        "DEVICE_PASSWORD"
+    ),
+)""",
+        1,
+        "code-keyword-argument-with-a-call-over-lines",
+    ),
+    ("def run(command, SSHPASS=None):", 1, "code-keyword-argument-declared"),
+    ('os.putenv("SSHPASS", password)', 1, "code-call-putenv"),
+    ('monkeypatch.setenv("SSHPASS", f"{password}")', 1, "code-call-setenv-f-string"),
+    ('os.environ.setdefault("SSHPASS", read_password(store))', 1, "code-call-setdefault"),
+    ('os.Setenv("SSHPASS", *password)', 1, "code-call-of-go"),
+    ('password = os.environ.get("SSHPASS", None)', 1, "code-read-with-none"),
+    ('password = os.environ.get("SSHPASS", "")', 1, "code-read-with-an-empty-default"),
+    ('password = os.environ.get("SSHPASS")', 0, "code-read-without-a-default"),
+    ('os.unsetenv("SSHPASS")', 0, "code-call-that-unsets"),
+    ('NAMES = ["SSHPASS", "PASSWORD", "TOKEN"]', 0, "code-list-of-names"),
     ('print("export SSHPASS=", value)', 1, "code-string-that-ends-at-the-place"),
     (
         r"""subprocess.run("printf '%s\\n' \"$DEVICE_PASSWORD\" | sudo -S true", shell=True)""",
@@ -284,51 +575,146 @@ PASSES = [
         "the-option-at-the-end-of-a-long-code-span",
     ),
     ("- `SSHPASS`: the variable that `sshpass -e` reads", 0, "the-variable-named-in-a-note"),
+    ("- `SSHPASS`: required", 0, "the-variable-in-a-code-span-and-one-word"),
     ("SSHPASS: the variable that sshpass -e reads", 0, "a-sentence-behind-a-colon"),
+    ("SSHPASS: required for the login", 0, "more-than-one-word-behind-a-colon"),
+    ("    SSHPASS: null", 1, "the-null-of-yaml"),
+    ("    SSHPASS: ~", 1, "the-null-of-yaml-as-a-tilde"),
+    ("    SSHPASS: str", 1, "a-field-declared-with-a-type"),
+    ("    SSHPASS: string;", 1, "a-field-declared-in-an-interface"),
+    ("    SSHPASS: Optional[str]", 1, "a-field-declared-as-optional"),
     ('[ -n "$SSHPASS" ] || exit 1', 0, "the-variable-tested"),
     ('if [ "$SSHPASS" = "expected" ]; then', 0, "the-variable-compared"),
     ('if os.environ["SSHPASS"] == "expected":', 0, "the-variable-compared-in-code"),
+    ('if ENV["SSHPASS"] =~ /expected/', 0, "the-variable-matched-in-code"),
+    ('if SSHPASS != "expected":', 0, "the-variable-compared-for-a-difference"),
     ('SSHPASS="${SSHPASS:?set SSHPASS first}"', 1, "the-variable-that-must-be-set"),
     ("export SSHPASS=", 1, "the-variable-emptied"),
     ("echo 3 | sudo tee /proc/sys/vm/drop_caches", 0, "text-piped-to-sudo-without-S"),
     ("echo ready; sudo -S true", 0, "echo-that-is-not-piped"),
     ("echo ready || sudo -S true", 0, "echo-before-an-or"),
     ("echo ready | sudo -s", 0, "sudo-with-a-small-s"),
+    ("echo ready |\n    cat", 0, "echo-piped-to-another-command-on-the-next-line"),
+    ("Then `sudo reboot` the device.", 0, "sudo-inside-the-code-span-of-its-command"),
+    ("Run `sudo` `reboot` then.", 0, "sudo-in-a-code-span-of-its-own"),
+    ("Passwordless sudo: `yes` on this device.", 0, "a-word-behind-sudo-and-a-colon"),
+    ("sudo `pwd`/install.sh", 0, "a-command-in-backquotes-behind-sudo"),
+    ("The pseudo `value` and the non-sudo `value` are no sudo.", 0, "a-word-that-ends-in-sudo"),
+    ("sudo `which docker` ps", 0, "a-command-with-an-argument-in-backquotes-behind-sudo"),
 ]
+
+# What the check leaves unread on purpose, as the limits at the top of the
+# script say. Each line holds a made-up password, or a made-up route and
+# login name, and the check names none. A change that starts to read one of
+# them has to move its line to FAILS.
+# (line, number of places it sees, id)
+UNREAD = [
+    ("The password of the device is madeup0000.", 0, "a-sentence"),
+    ("The sudo password of the device is `madeup0000`.", 0, "a-sentence-with-a-code-span"),
+    ("Login `made-up-login` / `madeup0000` on the device.", 0, "two-code-spans"),
+    ("ssh://made-up-login:madeup0000@device.example.invalid", 0, "a-url"),
+    ("mysql --user=made-up-login --password=madeup0000", 0, "the-option-of-another-program"),
+    ("DEVICE_PASSWORD=madeup0000", 0, "a-variable-of-another-name"),
+    ("ssh -p 99999 made-up-login@device.example.invalid", 0, "a-route-and-a-login-name"),
+    ("sshpass -p $madeup0000 ssh <user>@<host>", 1, "the-form-of-a-variable"),
+    ("sshpass -p <madeup0000> ssh <user>@<host>", 1, "the-form-of-a-placeholder"),
+    ("SSHPASS = madeup0000", 1, "a-bare-word-behind-blanks-around-the-sign"),
+    ("SSHPASS := madeup0000", 1, "a-bare-word-behind-the-sign-of-a-makefile-and-of-go"),
+    ('"SSHPASS": madeup0000', 1, "a-bare-word-behind-a-quoted-key"),
+    ("env = dict(os.environ, SSHPASS=madeup0000)", 1, "a-bare-word-as-a-keyword-argument"),
+    ("SSHPASS = (madeup0000)", 1, "a-bare-word-in-brackets"),
+    ("    env: {SSHPASS: madeup0000, OTHER: value}", 0, "a-mapping-in-braces"),
+    (
+        "The users' login: sshpass -p ')made-up0000' ssh <user>@<host>",
+        1,
+        "a-quoted-sign-behind-an-unpaired-quote",
+    ),
+    ("echo madeup0000 | tr -d '\\r' | sudo -S true", 0, "a-further-command-in-the-pipe"),
+    ("echo madeup0000 2>/dev/null | sudo -S true", 0, "a-redirection-before-the-pipe"),
+    ("sudo -S true <<EOF\nmadeup0000\nEOF", 0, "a-here-document-of-sudo"),
+    (
+        "sudo chpasswd <<EOF\nmade-up-login:madeup0000\nEOF",
+        0,
+        "a-here-document-of-chpasswd",
+    ),
+    (
+        'command = ["sshpass"]\ncommand += ["-p", "madeup0000"]',
+        0,
+        "options-added-in-a-later-statement",
+    ),
+    ('environment.put("SSHPASS", "madeup0000")', 0, "a-call-of-another-name"),
+    ('reset_env("SSHPASS", "madeup0000")', 0, "a-call-whose-name-ends-like-a-known-one"),
+    ("- name: SSHPASS\n  value: madeup0000", 0, "a-name-and-its-value-on-two-lines"),
+    ('SSHPASS: str | None = "madeup0000"', 0, "a-declaration-whose-type-has-blanks"),
+]
+
+
+def cases(lines):
+    return [pytest.param(*case[:-1], id=case[-1]) for case in lines]
 
 
 def literals(text):
     return sorted((site.line, site.form) for site in check.sites(text) if site.literal)
 
 
-@pytest.mark.parametrize("made_up", MADE_UP)
-@pytest.mark.parametrize("line, form", [pytest.param(*case[:2], id=case[2]) for case in FAILS])
-def test_a_made_up_password_fails_in_each_form(line, form, made_up):
+def fails_with(line, form, made_up):
     before = "A line before.\n"
     text = before + line.replace(PLACE, made_up) + "\nA line after.\n"
     # The finding names the line on which the password stands.
     lines_before = (before + line[: line.index(PLACE)]).count("\n")
-    assert literals(text) == [(lines_before + 1, form)]
+    return literals(text) == [(lines_before + 1, form)]
 
 
-@pytest.mark.parametrize("line, form", [pytest.param(*case[:2], id=case[2]) for case in FAILS])
+@pytest.mark.parametrize("made_up", MADE_UP)
+@pytest.mark.parametrize("line, form", cases(FAILS))
+def test_a_made_up_password_fails_in_each_form(line, form, made_up):
+    assert fails_with(line, form, made_up)
+
+
+@pytest.mark.parametrize("made_up", BEGINS_WITH_A_SIGN)
+@pytest.mark.parametrize("line, form", cases(QUOTED))
+def test_a_quoted_password_that_begins_with_a_sign_fails(line, form, made_up):
+    assert fails_with(line, form, made_up)
+
+
+@pytest.mark.parametrize("made_up", NO_NAME)
+@pytest.mark.parametrize("line, form", cases(BARE))
+def test_a_bare_word_that_is_no_name_fails_as_the_value_of_sshpass(line, form, made_up):
+    assert fails_with(line, form, made_up)
+
+
+@pytest.mark.parametrize("line, word, form", cases(STRICT))
+def test_a_word_in_the_place_fails_although_it_is_no_password(line, word, form):
+    assert fails_with(line, form, word)
+
+
+@pytest.mark.parametrize("line, form", cases(FAILS + QUOTED + BARE))
 def test_the_same_line_passes_with_a_placeholder(line, form):
     assert PLACE in line
     assert [(site.form, site.literal) for site in check.sites(line)] == [(form, False)]
 
 
+@pytest.mark.parametrize("line, _word, form", cases(STRICT))
+def test_a_strict_line_passes_with_a_placeholder(line, _word, form):
+    assert PLACE in line
+    assert [(site.form, site.literal) for site in check.sites(line)] == [(form, False)]
+
+
 def test_each_form_has_a_failing_line():
-    forms = {
-        check.SSHPASS_OPTION,
-        check.SSHPASS_VALUE,
-        check.SUDO_INPUT,
-        check.PAIR_INPUT,
-    }
-    assert {form for _line, form, _id in FAILS} == forms
+    assert len(check.FORMS) == 5
+    assert {form for _line, form, _id in FAILS} == set(check.FORMS)
 
 
-@pytest.mark.parametrize("line, places", [pytest.param(*case[:2], id=case[2]) for case in PASSES])
+@pytest.mark.parametrize("line, places", cases(PASSES))
 def test_what_may_stand_in_the_place_passes(line, places):
+    found = list(check.sites(line))
+    assert [site for site in found if site.literal] == []
+    assert len(found) == places
+
+
+@pytest.mark.parametrize("line, places", cases(UNREAD))
+def test_what_the_limits_name_is_not_read(line, places):
+    assert "madeup0000" in line or "made-up" in line
     found = list(check.sites(line))
     assert [site for site in found if site.literal] == []
     assert len(found) == places
@@ -337,6 +723,23 @@ def test_what_may_stand_in_the_place_passes(line, places):
 @pytest.mark.parametrize("word", ["PASSWORD", "password", "changeme", "xxxxxxxx", "REDACTED"])
 def test_a_word_that_looks_like_a_stand_in_fails(word):
     assert literals("sshpass -p %s ssh <user>@<host>" % word) == [(1, check.SSHPASS_OPTION)]
+    assert literals("sudo password `%s`" % word) == [(1, check.SUDO_NOTE)]
+    assert literals("SSHPASS ?= %s" % word) == [(1, check.SSHPASS_VALUE)]
+
+
+@pytest.mark.parametrize("made_up", ["made=up0000", "bWFkZS11cA==", "str=madeup0000"])
+def test_a_yaml_value_that_holds_a_sign_is_no_declaration_with_a_type(made_up):
+    # The line is put together here, because it fails as it stands.
+    assert literals("    SSHPASS: %s" % made_up) == [(1, check.SSHPASS_VALUE)]
+
+
+def test_a_string_that_ends_behind_a_backquote_is_read_as_a_quoted_value():
+    # Strict, as the top of the script says: the quotes of a line are read
+    # from the last backquote on, so that an apostrophe before a code span
+    # does not turn the quote of a password into the end of a string.
+    line = 'command = "result=%ssshpass -p " + password + " ssh <user>@<host>%s"'
+    assert literals(line % ("", "")) == []
+    assert literals(line % ("`", "`")) == [(1, check.SSHPASS_OPTION)]
 
 
 def test_every_place_of_a_text_is_found():
@@ -369,12 +772,20 @@ class Repository:
         self.git("init", "-q")
 
     def git(self, *arguments):
+        """Run git and return what it prints."""
         identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
         settings = ["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"]
-        command = ["git", *identity, *settings, *arguments]
-        subprocess.run(command, cwd=self.directory, env=self.environment, check=True)
+        done = subprocess.run(
+            ["git", *identity, *settings, *arguments],
+            cwd=self.directory,
+            env=self.environment,
+            stdout=subprocess.PIPE,
+            universal_newlines=True,
+            check=True,
+        )
+        return done.stdout.strip()
 
-    def commit(self, files):
+    def write(self, files):
         for name, content in files.items():
             path = self.directory / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -383,6 +794,9 @@ class Repository:
             else:
                 path.write_text(content, encoding="utf-8")
         self.git("add", "--all")
+
+    def commit(self, files):
+        self.write(files)
         self.git("commit", "-q", "-m", "files")
 
     def check(self, *arguments, actions=False):
@@ -421,13 +835,30 @@ def test_a_commit_with_a_made_up_password_fails_and_the_password_is_not_printed(
     assert made_up not in result.stdout + result.stderr
 
 
+def test_a_failure_says_what_to_do_beyond_the_named_place(repository):
+    # The note repeats the password in a sentence, which the check does not
+    # see. Only the place in the command is named.
+    note = (
+        "- SSH: `sshpass -p <made-up> ssh <user>@<host>`.\n"
+        "  The same word is the one for sudo: <made-up>\n"
+    )
+    repository.commit({"notes.md": note.replace(PLACE, MADE_UP[1])})
+    result = repository.check()
+    assert result.returncode == 1
+    assert "1 place, in 1 of 1 tracked file of 'HEAD'" in result.stdout
+    assert "search each of these files for the same value" in result.stdout
+    assert "Take it out of the commit that holds it, not in a later commit" in result.stdout
+    assert "says how to write the line so that it passes" in result.stdout
+    assert MADE_UP[1] not in result.stdout + result.stderr
+
+
 def test_a_commit_of_placeholders_variables_and_reads_passes(repository):
     repository.commit({"notes.md": "".join(line + "\n" for line, _places, _id in PASSES)})
     result = repository.check()
     assert result.returncode == 0, result.stdout
     places = sum(places for _line, places, _id in PASSES)
     assert "No password is written out in the 1 tracked file of 'HEAD'" in result.stdout
-    assert "%d places of the four forms, none with a literal" % places in result.stdout
+    assert "%d places of the five forms, none with a literal" % places in result.stdout
 
 
 def test_each_form_fails_a_commit(repository):
@@ -452,6 +883,8 @@ def test_the_commit_is_read_and_not_the_working_tree(repository):
     )
     repository.commit({"notes.md": "sshpass -p <password> ssh <user>@<host>\n"})
     (repository.directory / "notes.md").write_text("Rewritten, and not committed.\n")
+    # One run judges one tree: the later commit passes, and nothing names
+    # the literal that the commit before it holds.
     assert repository.check().returncode == 0
     assert repository.check("HEAD").returncode == 0
     earlier = repository.check("HEAD~1")
@@ -460,12 +893,34 @@ def test_the_commit_is_read_and_not_the_working_tree(repository):
     assert "tracked file of 'HEAD~1'" in earlier.stdout
 
 
+def test_the_staged_files_are_judged_before_a_commit_holds_them(repository):
+    repository.commit({"notes.md": "Nothing of the kind.\n"})
+    repository.write(
+        {"notes.md": "sshpass -p <made-up> ssh <user>@<host>\n".replace(PLACE, MADE_UP[0])}
+    )
+    assert repository.check().returncode == 0
+    tree = repository.git("write-tree")
+    staged = repository.check(tree)
+    assert staged.returncode == 1
+    assert "'notes.md':1: a literal after `sshpass -p`" in staged.stdout
+    assert "1 place, in 1 of 1 tracked file of '%s'" % tree in staged.stdout
+
+
 def test_a_file_that_git_takes_for_binary_is_read(repository):
     line = "export SSHPASS=<made-up>\n".replace(PLACE, MADE_UP[0]).encode()
     repository.commit({"dump.bin": b"\x00\x01\xff\xfe\n" + line, "empty": b""})
     result = repository.check()
     assert result.returncode == 1
     assert "'dump.bin':2: a literal as the value of `SSHPASS`" in result.stdout
+
+
+def test_a_file_in_utf_16_is_not_read(repository):
+    # A limit: the words of the forms are looked for in ASCII letters.
+    line = "sshpass -p <made-up> ssh <user>@<host>\n".replace(PLACE, MADE_UP[0])
+    repository.commit({"notes.txt": line.encode("utf-16")})
+    result = repository.check()
+    assert result.returncode == 0
+    assert "0 places of the five forms" in result.stdout
 
 
 def test_a_file_at_two_paths_is_reported_at_both(repository):
@@ -478,11 +933,14 @@ def test_a_file_at_two_paths_is_reported_at_both(repository):
 
 
 def test_list_also_prints_the_places_that_pass(repository):
-    repository.commit({"notes.md": "\nsshpass -p <password> ssh <user>@<host>\n"})
+    repository.commit(
+        {"notes.md": "\nsshpass -p <password> ssh <user>@<host>\n(sudo `<password>`)\n"}
+    )
     assert "notes.md" not in repository.check().stdout
     result = repository.check("--list")
     assert result.returncode == 0
     assert "'notes.md':2: passes, no literal after `sshpass -p`" in result.stdout
+    assert "'notes.md':3: passes, no literal in a code span after `sudo`" in result.stdout
 
 
 def test_a_finding_is_an_error_annotation_in_actions(repository):
@@ -502,3 +960,13 @@ def test_a_tree_that_cannot_be_read_ends_with_status_2(repository):
     result = repository.check("no-such-revision")
     assert result.returncode == 2
     assert "cannot list the tree of 'no-such-revision'" in result.stderr
+
+
+def test_an_object_that_cannot_be_read_ends_with_status_2(repository):
+    repository.commit({"notes.md": "Nothing of the kind.\n"})
+    blob = repository.git("rev-parse", "HEAD:notes.md")
+    (repository.directory / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    result = repository.check()
+    assert result.returncode == 2
+    assert "cannot read the object %s" % blob in result.stderr
+    assert "No password is written out" not in result.stdout

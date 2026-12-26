@@ -446,23 +446,28 @@ jobs:
             test/backend-test/workflow_engine/test_text_template_rule_matches_device.py
 
       # The tracked credentials check, which no build runs: no tracked file
-      # holds a login's password written out in a command or an assignment.
-      # A password gets into a file most easily as part of a command that
-      # was run and then written down.
+      # holds a login's password written out in a command, in an assignment
+      # or in a note behind `sudo`. A password gets into a file most easily
+      # as part of a command that was run and then written down.
       # .github/scripts/check_tracked_credentials.py reads every file of the
-      # commit and fails on a literal in one of four forms: behind the
+      # commit and fails on a literal in one of five forms: behind the
       # password option of sshpass, as the value of SSHPASS, on the standard
-      # input of `sudo -S` and on the standard input of chpasswd. A
-      # placeholder such as <password>, a variable, and a read from a file or
-      # from the environment pass. The top of the script lists the forms,
-      # what passes and what the check does not see: a password in a sentence
-      # or in a URL, a host name, a login name. The rule for those is in
+      # input of `sudo -S`, on the standard input of chpasswd, and as one
+      # word in a code span behind `sudo` in a note. A placeholder such as
+      # <password>, a variable, and a read from a file or from the
+      # environment pass. The top of the script lists the forms, what
+      # passes, how to write a line that fails without holding a password,
+      # and what the check does not see: a password in a sentence or in a
+      # URL, a host name, a login name. The rule for those is in
       # .kiro/steering/builds.md ("Device access in tracked files").
       #
       # The check knows forms and no value. A finding names the file, the
       # line and the form, and never the text that stands there. For a pull
       # request the commit is the merge of the pull request with its base
       # branch, so the check judges the files as the merge would leave them.
+      # It does not judge the commits of the pull request one by one: a
+      # literal that one commit adds and a later one takes out is on GitHub
+      # and is not named here.
       #
       # A password that this step finds has been pushed already. It counts as
       # known and has to be changed where it is used: taking it out of the
@@ -479,10 +484,11 @@ jobs:
 
       # The tests of the tracked credentials check, by file:
       # .github/scripts/tests/test_check_tracked_credentials.py. They put a
-      # made-up password into each way of writing the four forms, and the
+      # made-up password into each way of writing the five forms, and the
       # check has to fail on each. It has to pass on what may stand in the
       # place: a placeholder, a variable, and a read from a file or from the
-      # environment. The last tests of the file run the script as the step
+      # environment. Further lines state what the check leaves unread on
+      # purpose. The last tests of the file run the script as the step
       # above does, on the commits of a repository that they make in a
       # temporary directory, and need git for that.
       #
