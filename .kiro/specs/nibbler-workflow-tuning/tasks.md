@@ -7,7 +7,7 @@ The tasks follow the design in dependency order: the shared rule, its fingerprin
 Two rules hold for the whole plan.
 
 - **One release.** Task 2 makes the Portal list a Nibbler node as tunable. Until task 7 is in, `start_score_run` in `edge-cv-portal/backend/functions/workflow_tuning.py` would send such a node down the Bedrock path. Tasks 2, 7 and 8 are deployed to a Portal together, never task 2 alone.
-- **Additive.** A workflow without a `nibbler_inference` node, and every `bedrock_inference` and `llm_inference` node, behaves as before. No existing test file is edited, except the pins that move. Each is named in its task as "Moved pin": the class `TestNotATunableNode` of the layer (task 2.3), the eligibility test with its fixture (task 2.4), the frontend's eligibility test (task 2.5), the golden of the executor (task 3.4), one added test of the executor wiring (task 3.5), `NOT_TUNABLE_MESSAGE` of the Portal backend (task 7.4), and five texts of the frontend (task 8.1).
+- **Additive.** A workflow without a `nibbler_inference` node, and every `bedrock_inference` and `llm_inference` node, behaves as before. No existing test file is edited, except the pins that move. Each is named in its task as "Moved pin": the class `TestNotATunableNode` of the layer (task 2.3), the eligibility test with its fixture and the fixture derived from it (task 2.4), the frontend's eligibility test (task 2.5), the golden of the executor (task 3.4), one added test of the executor wiring (task 3.5), `NOT_TUNABLE_MESSAGE` of the Portal backend (task 7.4), and five texts of the frontend (task 8.1).
 
 The shared package `workflow_core` is authored under `edge-cv-portal/backend/layers/workflow_core/python/workflow_core` only; `src/backend/workflow_engine/vendor/re_vendor.sh` writes the vendored copy. New Python has to run on Python 3.9 to 3.12. No dependency is added. Tests use obvious dummy values for an API key, and the stand-in `test/backend-test/workflow_engine/nibbler_stand_in.py` for a Nibbler server. No file of the change holds a device's address, host name, port, login name or password; a note that records a command uses placeholders, as `.kiro/steering/builds.md` asks.
 
@@ -23,27 +23,28 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - The owner confirmed the seven picks on 2026-12-26 with the words "rec all". The section "Decisions of the owner" of the requirements document records each answer, who gave it and what it changed. Answers 1, 2 and 5 differ from what the first version of this spec was written to; the requirements, the design and the tasks below are rewritten for them.
     - _Requirements: 4.5, 5.12, 6.6, 2.5, 2.11, 7.1, 9.2_
 
-- [ ] 2. Shared rule, fingerprint and frontend port
-  - [ ] 2.1 Teach the rule the third node type
+- [x] 2. Shared rule, fingerprint and frontend port
+  - [x] 2.1 Teach the rule the third node type
     - In `edge-cv-portal/backend/layers/workflow_core/python/workflow_core/anomaly_invocation.py`: add `NODE_TYPE_NIBBLER_INFERENCE = "nibbler_inference"` beside the two type ids, make `INSPECTION_NODE_TYPES` the tuple of the three, and let the `llm_inference` branch of `is_anomaly_mode` take the new type. Bring the docstring of `is_anomaly_mode` up to date. `is_tunable_node` is not edited.
     - In `edge-cv-portal/backend/layers/workflow_core/python/workflow_core/nibbler_invocation.py`: import the constant from `.anomaly_invocation` in place of the local definition, keep it importable from the module, and correct the docstring paragraph that says the node is not an Inspection_Node. Leave `is_nibbler_anomaly_mode` as it is.
     - _Requirements: 1.1, 1.2, 1.4, 1.5_
-  - [ ] 2.2 Re-vendor the package
+  - [x] 2.2 Re-vendor the package
     - Run `src/backend/workflow_engine/vendor/re_vendor.sh`; `diff -r edge-cv-portal/backend/layers/workflow_core/python/workflow_core src/backend/workflow_engine/vendor/workflow_core -x __pycache__` prints nothing.
     - _Requirements: 1.7_
-  - [ ] 2.3 Write the property test of the rule and move the layer pins
+  - [x] 2.3 Write the property test of the rule and move the layer pins
     - **Property 1: One tunable classification, three node types**
     - **Validates: Requirements 1.1, 1.2, 1.3, 1.4, 1.5**
     - A new file `edge-cv-portal/backend/layers/workflow_core/tests/test_nibbler_tunable_rule.py`: Hypothesis over `anomaly_mode` and `answer_format` values; `is_tunable_node("nibbler_inference", v, f)` equals `is_nibbler_anomaly_mode(v)` and `is_anomaly_mode("nibbler_inference", v)`; the answers for the two existing types equal a copy of the pre-feature rule kept in the test.
     - Moved pin: the class `TestNotATunableNode` of `edge-cv-portal/backend/layers/workflow_core/tests/test_nibbler_invocation.py` pins "not tunable". Its three tests state the new answers: tunable in anomaly mode, `answer_format` ignored, three entries in `INSPECTION_NODE_TYPES`. `TestPureModule` stays and passes.
-  - [ ] 2.4 Extend the published case table
+  - [x] 2.4 Extend the published case table
     - Moved pin: in `edge-cv-portal/backend/tests/test_property_anomaly_invocation_eligibility.py`, a row for `nibbler_inference` in the case table after the `llm_inference` row, the Nibbler branch in the restatement, and three Inspection_Node types in the contract text and in the guards. Regenerate `edge-cv-portal/backend/tests/fixtures/anomaly_tuning_eligibility_cases.json` with the file's own switch `DDA_WRITE_ELIGIBILITY_FIXTURE=1`. The diff of the fixture shows added cases, `inspectionNodeTypes` and the contract text, and no changed case.
+    - Moved pin: `edge-cv-portal/backend/tests/fixtures/inspection_tuning_cases.json` is derived from that table by `edge-cv-portal/backend/tests/test_property_tuning_inspection_format.py`, which crosses each case with seven `answer_format` values. Regenerate it too, with that file's switch `DDA_WRITE_INSPECTION_TUNING_FIXTURE=1`. Its diff shows added cases only: for a Nibbler node every `answer_format` value has the expectation of the eligibility table. The test file is not edited.
     - _Requirements: 1.3, 1.6_
-  - [ ] 2.5 Port the rule to the frontend
+  - [x] 2.5 Port the rule to the frontend
     - In `edge-cv-portal/frontend/src/pages/workflow-tuning/eligibility.ts`: `NODE_TYPE_NIBBLER_INFERENCE`, the third entry of `INSPECTION_NODE_TYPES`, the `isAnomalyMode` branch, a new exported helper `isDeviceScoredNodeType(nodeType)`, and the header comment.
     - Moved pin: `edge-cv-portal/frontend/src/pages/workflow-tuning/eligibility.property.test.ts` reads the regenerated fixture. Its restatement, its guards and the expected `inspectionNodeTypes` take the third type, and it gains a check of the helper. Its lookup of the literals `true` and `false` is made safe against the drawn string `__proto__`, which made the test fail now and then before this feature.
     - _Requirements: 1.5, 1.6, 1.8_
-  - [ ] 2.6 Add the fingerprint of the Prompt_Set
+  - [x] 2.6 Add the fingerprint of the Prompt_Set
     - **Property 13: One fingerprint for one request** (the function)
     - **Property 11: Nothing changes for the other node types** (the layer)
     - **Validates: Requirements 4.4, 6.3, 9.3**

@@ -16,9 +16,10 @@ reads the answer the same way:
 What it holds: the defaults and limits of the node's settings; the
 resolvers of the settings that have a rule (the address, the token
 budget, the thinking level, the timeout, the API key file and the key);
-the request (:class:`NibblerInvocation`,
-:func:`build_nibbler_invocation`); the answer
-(:func:`parse_nibbler_response`) and the reason of an HTTP error
+the fingerprint of the node's Prompt_Set
+(:func:`nibbler_prompt_fingerprint`); the request
+(:class:`NibblerInvocation`, :func:`build_nibbler_invocation`); the
+answer (:func:`parse_nibbler_response`) and the reason of an HTTP error
 (:func:`nibbler_http_error`).
 
 What stays with the caller: rendering the prompt template, reading the
@@ -30,9 +31,15 @@ from this package other than :mod:`.anomaly_invocation`. A caller that
 reports the notices about substituted settings passes a ``notice_sink``;
 a caller that wants pictures downscaled passes a ``downscaler``.
 
-The node is not an Inspection_Node: ``anomaly_invocation.is_anomaly_mode``,
-``is_tunable_node`` and ``INSPECTION_NODE_TYPES`` do not know this node
-type, so the Portal's tuning pages do not list it.
+In anomaly mode the node is an Inspection_Node and a Tunable_Node:
+``anomaly_invocation.is_anomaly_mode`` and ``is_tunable_node`` answer for
+this node type what :func:`is_nibbler_anomaly_mode` answers, and
+``INSPECTION_NODE_TYPES`` holds it. The type id is defined in
+:mod:`.anomaly_invocation`, because the import goes one way only, and
+stays importable from this module. The fingerprint of the node's
+Prompt_Set is :func:`nibbler_prompt_fingerprint`, not
+``anomaly_invocation.prompt_fingerprint``: it has a fourth field, the
+thinking level.
 """
 
 import base64
@@ -56,7 +63,9 @@ from .anomaly_invocation import (
     BEDROCK_JSON_INSTRUCTION,
     LLM_INPUT_PORT,
     LLM_REFERENCE_PORT,
+    NODE_TYPE_NIBBLER_INFERENCE,
     coerce_parameter_value,
+    fingerprint_payload,
     normalize_system_prompt,
     resolve_max_image_dimension,
     resolve_output_token_budget,
@@ -68,8 +77,10 @@ from .anomaly_invocation import (
 # The node type, its defaults and its limits
 # ---------------------------------------------------------------------------
 
-#: The node type id, which is also the name of its executor binding.
-NODE_TYPE_NIBBLER_INFERENCE = "nibbler_inference"
+# ``NODE_TYPE_NIBBLER_INFERENCE``, the node type id and the name of its
+# executor binding, is defined in ``anomaly_invocation`` (the tuning rule
+# needs it there) and imported above. It stays importable from this
+# module: the packaging Lambda and the device processor take it from here.
 
 #: Address of the server's OpenAI-style API when the node names none:
 #: Nibbler's own default for Qwen4-35B-A3B. Mistral 5 Nano is served on
@@ -284,6 +295,34 @@ def resolve_nibbler_reasoning_effort(raw: Any) -> Tuple[str, Optional[str]]:
             NIBBLER_DEFAULT_REASONING_EFFORT)
     )
     return NIBBLER_DEFAULT_REASONING_EFFORT, notice
+
+
+def nibbler_prompt_fingerprint(prompt_set: Mapping[str, Any]) -> str:
+    """The fingerprint of a Nibbler node's Prompt_Set: the prompt
+    (``prompt`` or ``prompt_template``, ``prompt`` first), ``system_prompt``,
+    ``max_tokens`` and ``reasoning_effort``, each as a request carries it.
+
+    An absent or unusable ``max_tokens`` is the node's default budget, an
+    absent or unusable ``reasoning_effort`` is the default thinking level,
+    and a blank ``system_prompt`` is none. So a caller that holds the raw
+    definition, one that holds a compiled binding's parameters (the
+    catalog defaults laid under the node's values) and one that holds a
+    registration's raw parameters get one fingerprint for one request,
+    whatever a definition leaves out. Nothing else about the node
+    (address, model, key file, pictures) takes part.
+    """
+    prompt = prompt_set.get("prompt")
+    if prompt is None:
+        prompt = prompt_set.get("prompt_template")
+    return fingerprint_payload({
+        "prompt": str(prompt or ""),
+        "system_prompt": normalize_system_prompt(
+            prompt_set.get("system_prompt")),
+        "max_tokens": resolve_nibbler_max_tokens(
+            prompt_set.get("max_tokens"))[0],
+        "reasoning_effort": resolve_nibbler_reasoning_effort(
+            prompt_set.get("reasoning_effort"))[0],
+    })
 
 
 def resolve_nibbler_timeout(

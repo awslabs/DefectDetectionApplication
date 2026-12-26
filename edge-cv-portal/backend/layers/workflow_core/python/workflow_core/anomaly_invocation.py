@@ -55,12 +55,19 @@ from typing import (
 # Node types and the Anomaly_Mode / Tunable_Node rule (Requirement 1.5)
 # ---------------------------------------------------------------------------
 
-#: The two Inspection_Node types.
+#: The three Inspection_Node types. A ``nibbler_inference`` node is the
+#: client of a Nibbler server; its request is built and its answer is read
+#: in :mod:`.nibbler_invocation`, which imports its type id from here.
 NODE_TYPE_BEDROCK_INFERENCE = "bedrock_inference"
 NODE_TYPE_LLM_INFERENCE = "llm_inference"
+NODE_TYPE_NIBBLER_INFERENCE = "nibbler_inference"
 
 #: Inspection_Node types, in catalog order.
-INSPECTION_NODE_TYPES = (NODE_TYPE_BEDROCK_INFERENCE, NODE_TYPE_LLM_INFERENCE)
+INSPECTION_NODE_TYPES = (
+    NODE_TYPE_BEDROCK_INFERENCE,
+    NODE_TYPE_LLM_INFERENCE,
+    NODE_TYPE_NIBBLER_INFERENCE,
+)
 
 
 def coerce_parameter_value(value: Any) -> Any:
@@ -97,15 +104,17 @@ def is_anomaly_mode(node_type: Any, anomaly_mode: Any) -> bool:
       any other value is coerced and taken for its truth
       (``output_bindings``: ``True if coerced is None else
       bool(coerced)``).
-    - ``llm_inference``: Anomaly_Mode only when the coerced value is
-      truthy — absent/``None``/false keeps the freeform path
-      (``bool(coerce(...))``).
+    - ``llm_inference`` and ``nibbler_inference``: Anomaly_Mode only when
+      the coerced value is truthy — absent/``None``/false keeps the
+      freeform path (``bool(coerce(...))``). For a ``nibbler_inference``
+      node this is ``nibbler_invocation.is_nibbler_anomaly_mode``, the
+      rule its processor reads.
     - any other node type: never.
     """
     coerced = coerce_parameter_value(anomaly_mode)
     if node_type == NODE_TYPE_BEDROCK_INFERENCE:
         return True if coerced is None else bool(coerced)
-    if node_type == NODE_TYPE_LLM_INFERENCE:
+    if node_type in (NODE_TYPE_LLM_INFERENCE, NODE_TYPE_NIBBLER_INFERENCE):
         return bool(coerced)
     return False
 
@@ -1836,6 +1845,17 @@ def prompt_fingerprint(prompt_set: Mapping[str, Any]) -> str:
         payload, sort_keys=True, separators=(",", ":"), default=str)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return PROMPT_FINGERPRINT_PREFIX + digest
+
+
+def fingerprint_payload(payload: Mapping[str, Any]) -> str:
+    """``"sha256:<hex>"`` over the canonical JSON of ``payload`` (sorted
+    keys, compact separators, ``default=str``): the digest
+    :func:`prompt_fingerprint` computes, for a caller that has normalized
+    its own fields."""
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), default=str)
+    return PROMPT_FINGERPRINT_PREFIX + hashlib.sha256(
+        canonical.encode("utf-8")).hexdigest()
 
 
 # ---------------------------------------------------------------------------

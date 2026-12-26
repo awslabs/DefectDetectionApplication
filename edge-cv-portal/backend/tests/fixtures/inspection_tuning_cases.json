@@ -980,6 +980,470 @@
       }
     },
     {
+      "id": "nibbler_inference#absent",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "absent",
+      "anomalyModePresent": false,
+      "anomalyMode": null,
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#null",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "null",
+      "anomalyModePresent": true,
+      "anomalyMode": null,
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#true",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "true",
+      "anomalyModePresent": true,
+      "anomalyMode": true,
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#false",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "false",
+      "anomalyModePresent": true,
+      "anomalyMode": false,
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#str-true",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-true",
+      "anomalyModePresent": true,
+      "anomalyMode": "true",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-false",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-false",
+      "anomalyModePresent": true,
+      "anomalyMode": "false",
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#str-True",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-True",
+      "anomalyModePresent": true,
+      "anomalyMode": "True",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-FALSE",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-FALSE",
+      "anomalyModePresent": true,
+      "anomalyMode": "FALSE",
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#str-TrUe",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-TrUe",
+      "anomalyModePresent": true,
+      "anomalyMode": "TrUe",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-pad-true",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-pad-true",
+      "anomalyModePresent": true,
+      "anomalyMode": " true ",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-pad-false",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-pad-false",
+      "anomalyModePresent": true,
+      "anomalyMode": "  false  ",
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#str-1",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-1",
+      "anomalyModePresent": true,
+      "anomalyMode": "1",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-0",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-0",
+      "anomalyModePresent": true,
+      "anomalyMode": "0",
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#str-minus-1",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-minus-1",
+      "anomalyModePresent": true,
+      "anomalyMode": "-1",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-0.0",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-0.0",
+      "anomalyModePresent": true,
+      "anomalyMode": "0.0",
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#str-1.5",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-1.5",
+      "anomalyModePresent": true,
+      "anomalyMode": "1.5",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-empty",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-empty",
+      "anomalyModePresent": true,
+      "anomalyMode": "",
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#str-space",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-space",
+      "anomalyModePresent": true,
+      "anomalyMode": " ",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-yes",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-yes",
+      "anomalyModePresent": true,
+      "anomalyMode": "yes",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-no",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-no",
+      "anomalyModePresent": true,
+      "anomalyMode": "no",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-off",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-off",
+      "anomalyModePresent": true,
+      "anomalyMode": "off",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-null",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-null",
+      "anomalyModePresent": true,
+      "anomalyMode": "null",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#str-None",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "str-None",
+      "anomalyModePresent": true,
+      "anomalyMode": "None",
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#int-0",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "int-0",
+      "anomalyModePresent": true,
+      "anomalyMode": 0,
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#int-1",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "int-1",
+      "anomalyModePresent": true,
+      "anomalyMode": 1,
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#int-minus-1",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "int-minus-1",
+      "anomalyModePresent": true,
+      "anomalyMode": -1,
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#float-0.0",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "float-0.0",
+      "anomalyModePresent": true,
+      "anomalyMode": 0.0,
+      "expectedTunable": {
+        "absent": false,
+        "inspection": false,
+        "legacy": false,
+        "Inspection": false,
+        "space-inspection": false,
+        "empty": false,
+        "null": false
+      }
+    },
+    {
+      "id": "nibbler_inference#float-1.0",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "float-1.0",
+      "anomalyModePresent": true,
+      "anomalyMode": 1.0,
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
+      "id": "nibbler_inference#float-0.5",
+      "nodeType": "nibbler_inference",
+      "anomalyModeId": "float-0.5",
+      "anomalyModePresent": true,
+      "anomalyMode": 0.5,
+      "expectedTunable": {
+        "absent": true,
+        "inspection": true,
+        "legacy": true,
+        "Inspection": true,
+        "space-inspection": true,
+        "empty": true,
+        "null": true
+      }
+    },
+    {
       "id": "model_inference#absent",
       "nodeType": "model_inference",
       "anomalyModeId": "absent",
