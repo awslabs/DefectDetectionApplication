@@ -1133,6 +1133,26 @@ tests, which send both requests to a stand-in for the runtime server on a
 loopback socket while the proxy variables name a second stand-in
 (`test/backend-test/dda_triton/test_vllm_prep_proxy_variables.py`).
 
+**A proxy for the LocalServer containers is another setting.**
+`networkProxy` does not reach them: `docker compose` hands none of the
+nucleus's proxy variables on to a container. Docker's client configuration
+does (`proxies` in the `config.json` of the user that runs `docker compose`;
+[Use a proxy server with the Docker CLI](https://docs.docker.com/engine/cli/proxy/)).
+With `httpProxy` set there, both containers' health checks and some of the
+backend's requests to services on the device, such as the load of a vLLM
+model after a backend restart, go to the proxy. With `httpsProxy` and no
+`httpProxy`, none of them does. `noProxy: localhost,127.0.0.1` beside
+`httpProxy` exempts the backend's requests and its health check, and not
+the health check of the web UI container (the `frontend` service), which no
+`noProxy` exempts. So with `httpProxy` set, the `docker compose up --wait`
+of LocalServer's Startup fails: on the `amd64Nvidia` and `arm64Nvidia`
+targets LocalServer does not start, and on the other targets it starts with
+that container reported as unhealthy. This was shown on 2026-12-26 in
+containers on a development host, without a nucleus and with stand-ins for
+the services and for a proxy that answered with an error or not at all, and
+on no device. Read in the code and not run: with token authentication the
+backend's health check uses HTTPS, and `httpsProxy` then applies to it.
+
 ## 24. RF-DETR-Seg (instance and semantic modes)
 
 (Spec: `rfdetr-seg-support`.) RF-DETR-Seg is the segmentation member of the
