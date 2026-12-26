@@ -115,21 +115,21 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - Run `python3.9 -m pytest test/backend-test/csi_nvargus_optional/test_preservation_csi_surface.py -q -p no:cacheprovider --noconftest` and `PYTHONPATH=src/backend:test/backend-test python3.9 -m pytest test/backend-test/test_py310_compat.py -q -p no:cacheprovider`.
   - Ask the owner when a failure is not explained by this plan.
 
-- [ ] 7. Portal backend
-  - [ ] 7.1 Prompt setting, model and device mode
+- [x] 7. Portal backend
+  - [x] 7.1 Prompt setting, model and device mode
     - In `edge-cv-portal/backend/functions/workflow_tuning.py`: the imports; `DEVICE_SCORED_NODE_TYPES`; `prompt_key_for` returns `prompt_template` for both device-scored types; `node_model` returns the stripped `model` or `NIBBLER_DEFAULT_MODEL` for a Nibbler node; `start_score_run` chooses `MODE_DEVICE` for both device-scored types. `build_job_manifest` is not edited.
     - _Requirements: 3.1, 3.2, 3.3, 4.1, 7.2, 7.6_
-  - [ ] 7.2 The fourth candidate field
+  - [x] 7.2 The fourth candidate field
     - For a Nibbler node only: `prompt_set_of_node`, `put_baseline_candidate` and `candidate_summary` carry `reasoningEffort`; `node_view` adds `reasoningEfforts` and `defaultMaxTokens`; `validate_prompt_set` uses 1024 for an empty `maxTokens` and reads, defaults and checks the thinking level (`INVALID_REASONING_EFFORT`); `create_candidate` and `update_candidate` store it; `candidate_fingerprint` uses `nibbler_prompt_fingerprint`; `invocation_parameters` lays the level over as `reasoning_effort`, which is how the manifest gets it; `patch_prompt_set` writes `reasoning_effort` only when the level changes; and the new helper `add_reasoning_effort` at the three places that build a Prompt_Set from a Candidate.
     - _Requirements: 3.3, 4.2, 4.3, 4.4, 4.5, 4.10, 8.1, 8.2, 8.3, 8.4, 8.5_
-  - [ ] 7.3 Preview and warnings
+  - [x] 7.3 Preview and warnings
     - `build_preview`: the Nibbler branch with `build_nibbler_invocation`, the parameters without `base_url`, the unrendered template and the placeholder picture; it returns the thinking level too. `preview_candidate`: the warning `reasoning_effort_shares_max_tokens` when the previewed level is not `off` and the previewed `maxTokens` is below 1024.
     - _Requirements: 4.6, 4.7, 4.8, 4.9_
-  - [ ] 7.4 Messages
+  - [x] 7.4 Messages
     - The three `NODE_NOT_TUNABLE` messages end with `tuning needs a Bedrock node in anomaly mode or inspection format, or a VLM node or a Nibbler node in anomaly mode`. The module docstring names the Nibbler node where it describes apply and the device path.
     - Moved pin: `NOT_TUNABLE_MESSAGE` of `edge-cv-portal/backend/tests/test_property_tuning_inspection_format.py` takes the new ending.
     - _Requirements: 7.5_
-  - [ ] 7.5 Write the Portal backend tests and the parity fixture
+  - [x] 7.5 Write the Portal backend tests and the parity fixture
     - **Property 8: The key appears nowhere** (Portal side)
     - **Property 10: Applying changes exactly four settings**
     - **Property 11: Nothing changes for the other node types**

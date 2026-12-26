@@ -1,0 +1,294 @@
+{
+  "feature": "nibbler-workflow-tuning",
+  "generatedBy": "edge-cv-portal/backend/tests/test_tuning_nibbler.py",
+  "regenerateWith": "DDA_WRITE_NIBBLER_TUNING_PARITY_FIXTURE=1 python -m pytest tests/test_tuning_nibbler.py",
+  "consumedBy": [
+    "edge-cv-portal/backend/tests/test_tuning_nibbler.py",
+    "test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py"
+  ],
+  "cases": [
+    {
+      "name": "every_setting",
+      "node": {
+        "id": "nibbler_1",
+        "type": "nibbler_inference",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "parameters": {
+          "base_url": "http://127.0.0.1:8085/v1",
+          "model": "mistral-5-nano",
+          "api_key_file": "/aws_dda/nibbler/api_key",
+          "prompt_template": "Inspect part {part_id}. Is a defect visible?",
+          "system_prompt": "You are a meticulous visual quality inspector.",
+          "anomaly_mode": true,
+          "send_images": true,
+          "max_image_dimension": 1024,
+          "reasoning_effort": "low",
+          "max_tokens": 2048,
+          "temperature": 0.2,
+          "top_p": 0.9,
+          "timeout_s": 20
+        }
+      },
+      "candidates": [
+        {
+          "name": "thinking_off",
+          "promptSet": {
+            "prompt": "Compare part {part_id} with the reference. Is it whole?",
+            "systemPrompt": "Answer strictly as an inspector.",
+            "maxTokens": 512,
+            "reasoningEffort": "off"
+          },
+          "fingerprint": "sha256:bf82e91e43c2080951883d9072612f1814e6bc3788c54557cdcd57c37cb2784c",
+          "manifest": {
+            "schemaVersion": 1,
+            "jobId": "job-parity",
+            "sessionId": "session-parity",
+            "runId": "run-parity",
+            "workflowId": "workflow-parity",
+            "nodeId": "nibbler_1",
+            "nodeType": "nibbler_inference",
+            "nodeParameters": {
+              "base_url": "http://127.0.0.1:8085/v1",
+              "model": "mistral-5-nano",
+              "api_key_file": "/aws_dda/nibbler/api_key",
+              "prompt_template": "Compare part {part_id} with the reference. Is it whole?",
+              "system_prompt": "Answer strictly as an inspector.",
+              "anomaly_mode": true,
+              "send_images": true,
+              "max_image_dimension": 1024,
+              "reasoning_effort": "off",
+              "max_tokens": 512,
+              "temperature": 0.2,
+              "top_p": 0.9,
+              "timeout_s": 20
+            },
+            "promptSet": {
+              "prompt": "Compare part {part_id} with the reference. Is it whole?",
+              "systemPrompt": "Answer strictly as an inspector.",
+              "maxTokens": 512,
+              "reasoningEffort": "off",
+              "system_prompt": "Answer strictly as an inspector.",
+              "max_tokens": 512
+            },
+            "repeats": 2,
+            "samples": [
+              {
+                "sampleId": "device-1/exec-0001",
+                "inputKey": "workflow-tuning/samples/workflow-parity/nibbler_1/device-1/exec-0001.input.jpg",
+                "label": "OK",
+                "referenceKey": "workflow-tuning/samples/workflow-parity/nibbler_1/device-1/exec-0001.reference.jpg",
+                "metadataSnippet": {
+                  "part_id": "A-17"
+                }
+              },
+              {
+                "sampleId": "device-1/exec-0002",
+                "inputKey": "workflow-tuning/samples/workflow-parity/nibbler_1/device-1/exec-0002.input.jpg",
+                "label": "NOK",
+                "metadataSnippet": {
+                  "part_id": "B-04"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "thinking_xhigh",
+          "promptSet": {
+            "prompt": "Compare part {part_id} with the reference. Is it whole?",
+            "systemPrompt": "",
+            "maxTokens": 4096,
+            "reasoningEffort": "xhigh"
+          },
+          "fingerprint": "sha256:7dc718932dd16c1f77130a3a877323bb41444dbfc14e473d977518bdb6ecab1c",
+          "manifest": {
+            "schemaVersion": 1,
+            "jobId": "job-parity",
+            "sessionId": "session-parity",
+            "runId": "run-parity",
+            "workflowId": "workflow-parity",
+            "nodeId": "nibbler_1",
+            "nodeType": "nibbler_inference",
+            "nodeParameters": {
+              "base_url": "http://127.0.0.1:8085/v1",
+              "model": "mistral-5-nano",
+              "api_key_file": "/aws_dda/nibbler/api_key",
+              "prompt_template": "Compare part {part_id} with the reference. Is it whole?",
+              "system_prompt": "",
+              "anomaly_mode": true,
+              "send_images": true,
+              "max_image_dimension": 1024,
+              "reasoning_effort": "xhigh",
+              "max_tokens": 4096,
+              "temperature": 0.2,
+              "top_p": 0.9,
+              "timeout_s": 20
+            },
+            "promptSet": {
+              "prompt": "Compare part {part_id} with the reference. Is it whole?",
+              "systemPrompt": "",
+              "maxTokens": 4096,
+              "reasoningEffort": "xhigh",
+              "system_prompt": "",
+              "max_tokens": 4096
+            },
+            "repeats": 2,
+            "samples": [
+              {
+                "sampleId": "device-1/exec-0001",
+                "inputKey": "workflow-tuning/samples/workflow-parity/nibbler_1/device-1/exec-0001.input.jpg",
+                "label": "OK",
+                "referenceKey": "workflow-tuning/samples/workflow-parity/nibbler_1/device-1/exec-0001.reference.jpg",
+                "metadataSnippet": {
+                  "part_id": "A-17"
+                }
+              },
+              {
+                "sampleId": "device-1/exec-0002",
+                "inputKey": "workflow-tuning/samples/workflow-parity/nibbler_1/device-1/exec-0002.input.jpg",
+                "label": "NOK",
+                "metadataSnippet": {
+                  "part_id": "B-04"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "required_settings_only",
+      "node": {
+        "id": "nibbler_2",
+        "type": "nibbler_inference",
+        "position": {
+          "x": 0,
+          "y": 200
+        },
+        "parameters": {
+          "base_url": "http://127.0.0.1:8085/v1",
+          "model": "qwen4-35b-a3b-nibbler",
+          "prompt_template": "Is a defect visible on part {part_id}?",
+          "anomaly_mode": true
+        }
+      },
+      "candidates": [
+        {
+          "name": "defaults_named",
+          "promptSet": {
+            "prompt": "Is a defect visible on part {part_id}?",
+            "systemPrompt": "",
+            "maxTokens": 1024,
+            "reasoningEffort": "high"
+          },
+          "fingerprint": "sha256:a03c2d8415cbf80b712859cb75007457457b083a6bab9b12cafc8439fc03b88b",
+          "manifest": {
+            "schemaVersion": 1,
+            "jobId": "job-parity",
+            "sessionId": "session-parity",
+            "runId": "run-parity",
+            "workflowId": "workflow-parity",
+            "nodeId": "nibbler_2",
+            "nodeType": "nibbler_inference",
+            "nodeParameters": {
+              "base_url": "http://127.0.0.1:8085/v1",
+              "model": "qwen4-35b-a3b-nibbler",
+              "prompt_template": "Is a defect visible on part {part_id}?",
+              "anomaly_mode": true,
+              "system_prompt": "",
+              "max_tokens": 1024,
+              "reasoning_effort": "high"
+            },
+            "promptSet": {
+              "prompt": "Is a defect visible on part {part_id}?",
+              "systemPrompt": "",
+              "maxTokens": 1024,
+              "reasoningEffort": "high",
+              "system_prompt": "",
+              "max_tokens": 1024
+            },
+            "repeats": 2,
+            "samples": [
+              {
+                "sampleId": "device-1/exec-0001",
+                "inputKey": "workflow-tuning/samples/workflow-parity/nibbler_2/device-1/exec-0001.input.jpg",
+                "label": "OK",
+                "referenceKey": "workflow-tuning/samples/workflow-parity/nibbler_2/device-1/exec-0001.reference.jpg",
+                "metadataSnippet": {
+                  "part_id": "A-17"
+                }
+              },
+              {
+                "sampleId": "device-1/exec-0002",
+                "inputKey": "workflow-tuning/samples/workflow-parity/nibbler_2/device-1/exec-0002.input.jpg",
+                "label": "NOK",
+                "metadataSnippet": {
+                  "part_id": "B-04"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "thinking_low",
+          "promptSet": {
+            "prompt": "Compare part {part_id} with the reference. Is it whole?",
+            "systemPrompt": "Answer strictly as an inspector.",
+            "maxTokens": 256,
+            "reasoningEffort": "low"
+          },
+          "fingerprint": "sha256:179f57a45b8144401da28197eba463636df0f42a92fb203b67da2677f20e46cf",
+          "manifest": {
+            "schemaVersion": 1,
+            "jobId": "job-parity",
+            "sessionId": "session-parity",
+            "runId": "run-parity",
+            "workflowId": "workflow-parity",
+            "nodeId": "nibbler_2",
+            "nodeType": "nibbler_inference",
+            "nodeParameters": {
+              "base_url": "http://127.0.0.1:8085/v1",
+              "model": "qwen4-35b-a3b-nibbler",
+              "prompt_template": "Compare part {part_id} with the reference. Is it whole?",
+              "anomaly_mode": true,
+              "system_prompt": "Answer strictly as an inspector.",
+              "max_tokens": 256,
+              "reasoning_effort": "low"
+            },
+            "promptSet": {
+              "prompt": "Compare part {part_id} with the reference. Is it whole?",
+              "systemPrompt": "Answer strictly as an inspector.",
+              "maxTokens": 256,
+              "reasoningEffort": "low",
+              "system_prompt": "Answer strictly as an inspector.",
+              "max_tokens": 256
+            },
+            "repeats": 2,
+            "samples": [
+              {
+                "sampleId": "device-1/exec-0001",
+                "inputKey": "workflow-tuning/samples/workflow-parity/nibbler_2/device-1/exec-0001.input.jpg",
+                "label": "OK",
+                "referenceKey": "workflow-tuning/samples/workflow-parity/nibbler_2/device-1/exec-0001.reference.jpg",
+                "metadataSnippet": {
+                  "part_id": "A-17"
+                }
+              },
+              {
+                "sampleId": "device-1/exec-0002",
+                "inputKey": "workflow-tuning/samples/workflow-parity/nibbler_2/device-1/exec-0002.input.jpg",
+                "label": "NOK",
+                "metadataSnippet": {
+                  "part_id": "B-04"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
