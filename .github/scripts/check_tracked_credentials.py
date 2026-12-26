@@ -37,15 +37,23 @@ The five forms. <password> marks the place that is judged:
      sshpass.exe, and as the elements "sshpass", "-p", "<password>" of an
      argument list in program code. The options may stand in a list of
      their own, as in spawn("sshpass", ["-p", "<password>"]) and
-     ["sshpass"] + ["-p", "<password>"]. Only the options of sshpass itself
-     are read: in `sshpass -e ssh -p <port>` the -p belongs to ssh and
-     names a port.
+     ["sshpass"] + ["-p", "<password>"]. A string of such a list may stand
+     in backquotes, the word sshpass too. The list may also be the value of
+     the next key, as a configuration names a command and its arguments:
+     {"command": "sshpass", "args": ["-p", "<password>"]}. The key follows
+     a comma or stands on the next line, and `:`, `=`, `=>` or a blank
+     gives it the list, as CMD has its list behind ENTRYPOINT in a
+     Dockerfile. Only the options of sshpass itself are read: in
+     `sshpass -e ssh -p <port>` the -p belongs to ssh and names a port.
   2. The value of SSHPASS, the variable that `sshpass -e` reads:
      - `SSHPASS=<password>` in a shell command, an environment file, a
        systemd unit or a Dockerfile, and `ENV SSHPASS <password>`;
      - `SSHPASS ?= <password>` and `export SSHPASS := <password>` in a
        Makefile;
-     - `SSHPASS: <password>` in a YAML or JSON mapping;
+     - `SSHPASS: <password>` in a YAML or JSON mapping, where one word
+       stands behind the colon. What ends a sentence behind that word is
+       not read with it: a point, a bracket, a quote, and the end of a
+       code span in which the line stands;
      - a string in program code: `os.environ["SSHPASS"] = "<password>"`,
        `"SSHPASS" => "<password>"`, `SSHPASS = "<password>"`,
        `SSHPASS: str = "<password>"` and
@@ -63,7 +71,8 @@ The five forms. <password> marks the place that is judged:
   4. The same for chpasswd, which sets the password of a login:
      `echo '<user>:<password>' | sudo chpasswd` and
      `sudo chpasswd <<< '<user>:<password>'`. The text behind the first
-     colon is judged.
+     colon is judged. A colon inside a variable is not that colon, as in
+     "${LOGIN:-<user>}:<password>".
   5. The password of sudo as a note names it: the word sudo, also with
      `password`, `passwd` or `pw` behind it, and then one word in a code
      span of its own, as in "sudo password `<password>`" and
@@ -87,12 +96,17 @@ any blank. So a line may end behind `sshpass`, behind one of its options
 and behind its -p, and in a note behind `sudo` and behind the word
 `password`. A finding names the line on which the password stands.
 
+Blanks. A no-break space, and any other blank of Unicode, is read as a
+blank: a note that was copied from a rendered page holds one where the
+command has a blank.
+
 What may stand in the place, and passes:
 
   - A placeholder in angle brackets: <password>.
   - A variable or a field that a shell, a template or a program fills in:
-    "$DEVICE_PASSWORD", ${DEVICE_PASSWORD}, {password}, {{ password }},
-    ${{ secrets.DEVICE_PASSWORD }}, %s, %DEVICE_PASSWORD%.
+    "$DEVICE_PASSWORD", ${DEVICE_PASSWORD}, $env:DEVICE_PASSWORD,
+    {password}, {{ password }}, ${{ secrets.DEVICE_PASSWORD }},
+    #{password}, %s, %(password)s, %DEVICE_PASSWORD%.
   - In program code an expression that is not a quoted string: as an
     element of an argument list, as the argument of a call, as the value of
     a quoted key or of a name with blanks around the sign, and as a keyword
@@ -138,14 +152,20 @@ Limits. The check does not know what a text means, so it does not see:
     the paragraph above lets it pass: `SSHPASS = <word>` in an INI file
     reads like an assignment of program code;
   - the value of SSHPASS in a mapping that is written in braces with a
-    further entry behind it, `{SSHPASS: <password>, ...}`: several words
-    behind a colon read as a sentence;
+    further entry behind it, `{SSHPASS: <password>, ...}`, and a value
+    behind `SSHPASS:` that further words follow on its line, also where a
+    code span stands around the value alone or ends behind it: several
+    words behind a colon read as a sentence;
   - a quoted value that begins with one of `+ , ) ] } ;` or with a blank,
     where a quote of the same kind stands unpaired before it, on its line
     and behind the last backquote, as an apostrophe does: it reads as the
     end of a string of program code;
   - a value of several words in backquotes: it reads as a command, also
     where it is a string of program code;
+  - an argument list, a call or a quoted key of program code inside a
+    string in which a backslash stands before each quote, as a notebook
+    holds its code in strings of JSON. A command line in such a string is
+    read, with its quotes;
   - a default that program code gives SSHPASS in another way than as the
     argument of one of the calls listed above: behind an operator, as in
     os.environ.get("SSHPASS") or "<password>" and
@@ -162,7 +182,9 @@ Limits. The check does not know what a text means, so it does not see:
   - the spellings of the forms that are not listed above, among them a pipe
     with a further command or a redirection between echo and sudo, a
     here-document, options that are added to an argument list in a later
-    statement, an argument list of YAML with one element on each line, a
+    statement, the options in the list of a key that is not the next one
+    behind the command, or that stands before it, an argument list of YAML
+    with one element on each line or with elements that have no quotes, a
     call of another name, a declaration whose type has blanks, and a name
     and its value on two lines, as `name: SSHPASS` and `value: <password>`;
   - the value of a variable of any other name than SSHPASS;
@@ -183,12 +205,20 @@ No line and no file can be exempted from the check:
     is the first word of the next line where the option ends its line,
     also the `#` of a comment or the `-` of a list that begins that line.
     Put the option into a code span of its own: `sshpass -p`.
+  - Quoted words or code spans with commas between them, of which the
+    first ends in sshpass and the next is -p, are taken for an argument
+    list, and the one behind them for the password. Name the option in one
+    code span, as above.
+  - A variable in a spelling that "What may stand in the place" does not
+    list is taken for a literal, as `$PASSWORDS[0]` and `!DEVICE_PASSWORD!`
+    are. Write it in a listed spelling, as `${PASSWORDS[0]}`, or give its
+    value to a variable of that kind first.
   - A line that begins with -p, behind a line that ends in the word
     sshpass, is taken for the password option, as the removed line of a
     patch can be. Put another word at the end of the line before.
-  - One word behind `SSHPASS:` is taken for the value. In a list of
-    variables, put the name into a code span, or write more than one word
-    behind the colon.
+  - One word behind `SSHPASS:` is taken for the value, also inside a code
+    span that holds both. In a list of variables, put the name alone into
+    a code span, or write more than one word behind the colon.
   - What echo or printf pipes into `sudo -S` is taken for the password,
     also when it is meant for the command that sudo runs. `sudo -S` reads
     its password from that input. Leave out the -S, as in
@@ -248,8 +278,10 @@ FILLED_IN = re.compile(
     | \$?\{\{[^{}\n]*\}\}           # {{ password }}, ${{ secrets.NAME }}
     | \$+\{[^{}\n]*\}               # ${NAME}, and $${NAME} in a Makefile
     | \$+\([^()\n]*\)               # $(command)
+    | \$(?i:env):[A-Za-z_][A-Za-z0-9_]*  # $env:NAME in PowerShell
     | \$+[A-Za-z_][A-Za-z0-9_]*     # $NAME
     | \$[0-9@*#?!$-]                # $1
+    | \#\{[^{}\n]*\}                # #{password} in Ruby
     | \{[^{}\n]*\}                  # {password}, {}
     | %\([^()\n]*\)[sr]             # %(password)s
     | %[sqvrd]                      # %s
@@ -274,6 +306,11 @@ LINE_BREAK = r"\r?\n[ \t>]*"
 # included, and one line break of a wrapped note.
 BLANKS = re.compile(r"(?:[ \t]|\\\r?\n)+(?:%s)?|%s" % (LINE_BREAK, LINE_BREAK))
 
+# A blank of another kind than the blank and the tab, as the no-break space
+# that a note has where it was copied from a rendered page. It ends a word
+# like any blank, so it is read as one. Line breaks stay as they are.
+OTHER_BLANK = re.compile(r"[^\S \t\r\n]")
+
 # The quote that may open a word. Backslashes stand before it where the
 # command is itself inside a string: "sshpass -p \"$DEVICE_PASSWORD\" ssh".
 OPENING = re.compile(r"\\*(?P<quote>[\"']?)")
@@ -286,8 +323,9 @@ CODE_FOLLOWS = re.compile(r"[ \t]*[+,)\]};]|[ \t]+|\r?$", re.MULTILINE)
 QUOTE = re.compile(r"\\.|[\"']", re.DOTALL)
 
 # The parts of a word that are taken whole, with the blanks and brackets
-# inside them: a placeholder, a command, and a variable or a field in braces.
-WHOLE = r"\\?<[^<>\n|]+>|\$\([^()\n]*\)|\$?\{\{[^{}\n]*\}\}|\$?\{[^{}\n]*\}"
+# inside them: a placeholder, a command, a variable or a field in braces, and
+# a field with a name in brackets, as in %(password)s.
+WHOLE = r"\\?<[^<>\n|]+>|\$\([^()\n]*\)|\$?\{\{[^{}\n]*\}\}|\$?\{[^{}\n]*\}|%\([^()\n]*\)[sr]"
 
 # A word of a shell command that has no quotes.
 WORD = re.compile(r"(?:%s|[^\s\"'`|;&()<>])*" % WHOLE)
@@ -297,27 +335,46 @@ SSHPASS_FLAGS = "ehvV"  # options of sshpass without an argument
 SSHPASS_ARGUMENTS = "dfP"  # -d number, -f file, -P prompt
 
 # Behind the word sshpass: it is an element of an argument list in program
-# code, as in ["sshpass", "-p", password, "ssh"].
-LIST_FOLLOWS = re.compile(r"[\"']\s*(?:,|\]\s*\+)")
+# code, as in ["sshpass", "-p", password, "ssh"]. The word may stand in
+# backquotes, as a template literal of TypeScript and a raw string of Go.
+LIST_FOLLOWS = re.compile(r"[\"'`]\s*(?:,|\]\s*\+)")
 
-# The next element of such a list: a quoted string, or an expression up to
-# the next comma or closing bracket. Before it stands a comma, also with the
-# bracket that opens a list of the options alone, as in
-# spawn("sshpass", ["-p", password]), or the `] + [` between two lists.
-# One word in backquotes is a string as well, as a template literal of
-# TypeScript and a raw string of Go. Several words in backquotes are a
-# command, and so an expression.
-ELEMENT = re.compile(
-    r"""
-    \s*(?:,|\]\s*\+)\s*(?:[\[(]\s*)?
+# An element of such a list: a quoted string, or an expression up to the
+# next comma or closing bracket. One word in backquotes is a string as well.
+# Several words in backquotes are a command, and so an expression.
+AN_ELEMENT = r"""
     (?: [A-Za-z]{0,2}(?P<quote>["'`])
-        (?P<string>(?<=`)[^`\s]{1,%d}|(?<!`)[^\n]{0,%d}?)(?P=quote)
-      | (?P<expression>[^\s,"'\])][^,\n\])]{0,%d})
+        (?P<string>(?<=`)[^`\s]{1,%(reach)d}|(?<!`)[^\n]{0,%(reach)d}?)(?P=quote)
+      | (?P<expression>[^\s,"'\])][^,\n\])]{0,%(reach)d})
     )
     """
-    % (REACH, REACH, REACH),
+
+# The next element of the list. Before it stands a comma, also with the
+# bracket that opens a list of the options alone, as in
+# spawn("sshpass", ["-p", password]), or the `] + [` between two lists.
+ELEMENT = re.compile(
+    r"\s*(?:,|\]\s*\+)\s*(?:[\[(]\s*)?" + AN_ELEMENT % {"reach": REACH}, re.VERBOSE
+)
+
+# Behind the word sshpass: its entry of a configuration ends, with a comma or
+# with its line, and the next entry holds the options in a list of its own,
+# as in {"command": "sshpass", "args": ["-p", "<password>"]}. The key of that
+# entry may have quotes, and `:`, `=`, `=>` or a blank gives it its value,
+# the last as CMD follows ENTRYPOINT in a Dockerfile. The match ends where
+# that value begins.
+ARGUMENTS_FOLLOW = re.compile(
+    r"""
+    ["'`]?[ \t]*(?:\][ \t]*)?           # the value of the command ends,
+    (?:,\s*|\r?\n\s*)                   # and its entry
+    ["'`]?[A-Za-z_][\w.-]*["'`]?        # the key of the next entry
+    (?:[ \t]*[:=]>?[ \t]*|[ \t]+)       # is given its value
+    """,
     re.VERBOSE,
 )
+
+# The value of that key where it is a list or a tuple of the options: its
+# bracket and its first element.
+FIRST_ELEMENT = re.compile(r"[\[(]\s*" + AN_ELEMENT % {"reach": REACH}, re.VERBOSE)
 
 # SSHPASS as the name that is given a value. Not $SSHPASS and ${SSHPASS},
 # which use the value, and not `==` and `=~`, which compare it. `=>` gives a
@@ -337,6 +394,10 @@ SSHPASS_ASSIGNED = re.compile(
 # Makefile, as in `export SSHPASS := <value>`. A shell has no blanks there,
 # and program code has no such word directly before a name.
 MAKEFILE_BEFORE = re.compile(r"(?<![\w-])(?:export|override)[ \t]+$")
+
+# Behind the value of `SSHPASS:`, what ends the sentence or the brackets in
+# which a note names the line.
+SENTENCE_ENDS = ".;:)\"'"
 
 # Behind `SSHPASS:`, a type and a sign: the name is declared with a type and
 # given a value, as in `SSHPASS: str = ...`. A blank stands before the sign:
@@ -418,6 +479,9 @@ SUDO_LONG_ARGUMENTS = frozenset(
 )
 # chpasswd, which reads pairs of a login and its new password.
 PAIR_COMMAND = re.compile(r"(?<![\w-])chpasswd(?![\w-])")
+
+# A variable that holds a colon of its own, where it stands in such a pair.
+WITH_A_COLON = re.compile(r"\$\{[^{}\n]*\}|\$(?i:env):")
 
 # A here-string, up to the word behind it, and the operators that end the
 # command before it.
@@ -566,15 +630,16 @@ def argument_of_p(text, position):
             position = word_at(text, blanks.end() if blanks else position + 1)[1]
 
 
-def argument_of_p_in_list(text, position):
+def argument_of_p_in_list(text, position, first=ELEMENT):
     """Judge the password in an argument list such as "sshpass", "-p", ...
 
-    `position` is behind the quote that closes "sshpass". Return where the
-    value stands and whether it is a literal, or None when the list has no
-    -p before the command that sshpass runs.
+    `position` is behind the quote that closes "sshpass". With FIRST_ELEMENT
+    as `first` it is the bracket of a list that holds the options alone.
+    Return where the value stands and whether it is a literal, or None when
+    the list has no -p before the command that sshpass runs.
     """
+    element = first.match(text, position)
     while True:
-        element = ELEMENT.match(text, position)
         if not element or not (element.group("string") or "").startswith("-"):
             return None
         letters = element.group("string")[1:].lstrip(SSHPASS_FLAGS)
@@ -595,6 +660,7 @@ def argument_of_p_in_list(text, position):
             if not argument:
                 return None
             position = argument.end()
+        element = ELEMENT.match(text, position)
 
 
 def in_a_call(text, position):
@@ -659,10 +725,19 @@ def value_of_sshpass(text, assignment):
         line_end = text.find("\n", position, position + REACH)
         rest = text[position : line_end if line_end != -1 else position + REACH]
         rest = re.split(r"\s#", rest)[0].strip()
-        if re.fullmatch(r"`[^`]+`", rest):
+        # The point, the bracket or the quote of a sentence behind the value
+        # is not the value, as in "(Set SSHPASS: <password>.)".
+        value = rest.rstrip(SENTENCE_ENDS)
+        if "`" not in value.rstrip("`"):
+            # Neither is the end of a code span in which the line stands, as
+            # in "- `SSHPASS: <password>`".
+            value = value.rstrip("`").rstrip(SENTENCE_ENDS)
+        elif re.fullmatch(r"`[^`]+`", value):
             # The code span of a note around the value alone.
-            rest = rest[1:-1]
-        if not is_literal(rest) or NO_VALUE.fullmatch(rest):
+            rest = value = value[1:-1]
+        if not is_literal(rest) or NO_VALUE.fullmatch(value):
+            return False
+        if value != rest and not is_literal(value):
             return False
         return None if re.search(r"\s", rest) or rest.endswith(",") else True
     if (
@@ -721,8 +796,13 @@ def reads_standard_input(text, position):
 
 
 def behind_colon(word):
-    """Return the password of `login:password`, as chpasswd reads a line."""
-    return word.partition(":")[2] if ":" in word else word
+    """Return the password of `login:password`, as chpasswd reads a line.
+
+    The colon inside a variable does not end the login, as in
+    ${LOGIN:-<user>} and $env:LOGIN.
+    """
+    colon = WITH_A_COLON.sub(lambda variable: "$" * len(variable.group()), word).find(":")
+    return word[colon + 1 :] if colon != -1 else word
 
 
 def places(text):
@@ -732,7 +812,13 @@ def places(text):
     stands there.
     """
     for command in SSHPASS_COMMAND.finditer(text):
-        if LIST_FOLLOWS.match(text, command.end()):
+        under_a_key = ARGUMENTS_FOLLOW.match(text, command.end())
+        if under_a_key:
+            # The options stand in the list of the next entry.
+            found = argument_of_p_in_list(text, under_a_key.end(), FIRST_ELEMENT)
+            if found:
+                yield found[0], SSHPASS_OPTION, found[1]
+        elif LIST_FOLLOWS.match(text, command.end()):
             found = argument_of_p_in_list(text, command.end() + 1)
             if found:
                 yield found[0], SSHPASS_OPTION, found[1]
@@ -798,6 +884,7 @@ def places(text):
 
 def sites(text):
     """Return a Site for each line and form of `text` that has one of the forms."""
+    text = OTHER_BLANK.sub(" ", text)
     found, line, counted = {}, 1, 0
     for position, form, literal in sorted(set(places(text))):
         line += text.count("\n", counted, position)

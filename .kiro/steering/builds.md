@@ -235,13 +235,25 @@ of them. So:
   older than the placeholder that `main` has in that line. Take `main` into
   the branch, and do not edit the line by hand. The commits that you made
   before that, and have not pushed yet, still hold the old line, so the
-  loop fails on them. That finding is not the commit's own: the commit did
-  not change the line, and the check names as many places in the same
-  files on the commit before it, `<commit>~1`. Leave such a commit as it
-  is: the line was pushed before it was made. Run the check on each of
-  those commits by itself instead. A commit that names more places than
-  the commit before it holds a value of its own, and the last commit of
-  the push has to pass.
+  loop fails on them. Run the check on each of those commits by itself
+  instead. For each place that it names, the commit's own difference says
+  whether the commit wrote the line. This lists the lines that the commit
+  wrote in the file, and prints no text of them:
+  ```
+  git diff --no-color -U0 <commit>~1 <commit> -- <file> | grep -o '^@@ [-+,0-9 ]*@@'
+  ```
+  Each line of the output ends in `+<first>,<count> @@`, or in
+  `+<first> @@` where the count is one: the commit wrote `<count>` lines
+  from line `<first>` on. If the named line is one of them, the finding is
+  the commit's own, and step 2 above holds for it, also when the check
+  names as many places on the commit before it, `<commit>~1`. A commit
+  that writes a new value over the old one names the same number. If the
+  named line is not one of them, or nothing is printed, the commit did not
+  write it: the line was pushed before the commit was made, so leave the
+  commit as it is. The number of places is a first look only: a commit
+  that names more places than the commit before it holds a value of its
+  own, and the same number says nothing. The last commit of the push has
+  to pass.
 - **The check knows forms, not values.** It does not see a password in a
   sentence, in a URL or in the option of another program, and it sees no
   host name, address, port or login name at all. Keeping those out is this

@@ -41,6 +41,14 @@ _spec.loader.exec_module(check)
 # Where a line of FAILS takes the made-up password.
 PLACE = "<made-up>"
 
+# A no-break space, as a note holds it where it was copied from a rendered
+# page. It is written as an escape and joined to the line of a test, so that
+# every blank in this file is one that an editor shows.
+NBSP = "\u00a0"
+
+# Another blank of Unicode, a narrow no-break space.
+NARROW = "\u202f"
+
 # Passwords that no device has: one word, as a name in program code is
 # one, a word with hyphens, one with signs, and one with a part that reads
 # as a variable.
@@ -194,6 +202,86 @@ FAILS = [
         check.SSHPASS_OPTION,
         "option-behind-a-blank-and-a-line-break",
     ),
+    # 1, where a configuration names the command and its options as two
+    # entries: the options are a list, the value of the next key.
+    (
+        '{"command": "sshpass", "args": ["-p", "<made-up>", "ssh", "<user>@<host>"]}',
+        check.SSHPASS_OPTION,
+        "option-in-the-list-of-the-next-key",
+    ),
+    (
+        """      "command": "sshpass",
+      "args": [
+        "-v",
+        "-p",
+        "<made-up>",
+        "ssh"
+      ],""",
+        check.SSHPASS_OPTION,
+        "option-in-the-list-of-the-next-key-over-lines",
+    ),
+    (
+        """command: sshpass
+args: ["-p", "<made-up>", "ssh"]""",
+        check.SSHPASS_OPTION,
+        "option-in-the-list-of-the-next-key-of-yaml",
+    ),
+    (
+        """        command: ["sshpass"]
+        args: ['-p<made-up>', 'ssh', '<user>@<host>']""",
+        check.SSHPASS_OPTION,
+        "option-in-the-list-behind-a-list-of-the-command",
+    ),
+    (
+        """command = "sshpass"
+args = ["-p", "<made-up>"]""",
+        check.SSHPASS_OPTION,
+        "option-in-the-list-of-the-next-key-of-toml",
+    ),
+    (
+        'run_tool(command="sshpass", args=("-p", "<made-up>", "ssh", target))',
+        check.SSHPASS_OPTION,
+        "option-in-the-tuple-of-the-next-keyword",
+    ),
+    (
+        "    'command' => 'sshpass', 'args' => ['-p', '<made-up>'],",
+        check.SSHPASS_OPTION,
+        "option-in-the-list-of-the-next-key-with-an-arrow",
+    ),
+    (
+        """ENTRYPOINT ["sshpass"]
+CMD ["-p", "<made-up>", "ssh", "<user>@<host>"]""",
+        check.SSHPASS_OPTION,
+        "option-in-the-list-of-the-next-instruction-of-a-dockerfile",
+    ),
+    # 1, where the word sshpass stands in backquotes, as a template literal of
+    # TypeScript and a raw string of Go.
+    (
+        "spawn(`sshpass`, [`-p`, `<made-up>`, `ssh`]);",
+        check.SSHPASS_OPTION,
+        "option-behind-sshpass-in-backquotes",
+    ),
+    (
+        "exec.Command(`sshpass`, `-p`, `<made-up>`, `ssh`, target)",
+        check.SSHPASS_OPTION,
+        "option-in-an-argument-list-of-raw-strings",
+    ),
+    # 1, with a no-break space in the place of a blank.
+    (
+        "sshpass -p" + NBSP + "<made-up> ssh <user>@<host>",
+        check.SSHPASS_OPTION,
+        "option-behind-a-no-break-space",
+    ),
+    (
+        "Log in with sshpass" + NBSP + "-p <made-up> ssh <user>@<host>",
+        check.SSHPASS_OPTION,
+        "option-behind-sshpass-and-a-no-break-space",
+    ),
+    (
+        "sshpass -p" + NARROW + "<made-up> ssh <user>@<host>",
+        check.SSHPASS_OPTION,
+        "option-behind-another-blank-of-unicode",
+    ),
     # 2. The value of SSHPASS.
     ("SSHPASS=<made-up> sshpass -e ssh -p <port> <user>@<host>", check.SSHPASS_VALUE, "value"),
     ("export SSHPASS='<made-up>'", check.SSHPASS_VALUE, "value-single-quotes"),
@@ -263,6 +351,13 @@ FAILS = [
     ('os.Setenv("SSHPASS", `<made-up>`)', check.SSHPASS_VALUE, "value-call-with-a-raw-string"),
     ("Set SSHPASS = `<made-up>` first.", check.SSHPASS_VALUE, "value-in-a-code-span-behind-blanks"),
     ("- SSHPASS: `<made-up>`", check.SSHPASS_VALUE, "value-yaml-in-a-code-span"),
+    ("- `SSHPASS: <made-up>`", check.SSHPASS_VALUE, "value-yaml-inside-a-code-span"),
+    (
+        "(Set `SSHPASS: <made-up>`.)",
+        check.SSHPASS_VALUE,
+        "value-yaml-inside-a-code-span-in-brackets",
+    ),
+    ("Set SSHPASS: <made-up>.", check.SSHPASS_VALUE, "value-yaml-at-the-end-of-a-sentence"),
     (
         ': "${SSHPASS:=<made-up>}"',
         check.SSHPASS_VALUE,
@@ -322,6 +417,16 @@ FAILS = [
     ),
     ("sudo -S true <<< <made-up>", check.SUDO_INPUT, "sudo-here-string"),
     ("sudo -S true <<< '<made-up>'", check.SUDO_INPUT, "sudo-here-string-quoted"),
+    (
+        "echo" + NBSP + "<made-up> | sudo -S true",
+        check.SUDO_INPUT,
+        "sudo-behind-echo-and-a-no-break-space",
+    ),
+    (
+        "sudo -S true <<<" + NBSP + "<made-up>",
+        check.SUDO_INPUT,
+        "sudo-here-string-behind-a-no-break-space",
+    ),
     # 4. The standard input of chpasswd.
     ("echo '<user>:<made-up>' | sudo chpasswd", check.PAIR_INPUT, "chpasswd"),
     ('echo "<user>:<made-up>" | chpasswd', check.PAIR_INPUT, "chpasswd-without-sudo"),
@@ -388,6 +493,11 @@ FAILS = [
         check.SUDO_NOTE,
         "note-behind-a-blank-and-a-line-break",
     ),
+    (
+        "sudo" + NBSP + "password" + NBSP + "`<made-up>`",
+        check.SUDO_NOTE,
+        "note-with-no-break-spaces",
+    ),
 ]
 
 # Lines in which the password stands in quotes. Each has to fail with every
@@ -427,6 +537,11 @@ QUOTED = [
         "option-in-an-argument-list",
     ),
     (
+        '{"command": "sshpass", "args": ["-p", "<made-up>", "ssh"]}',
+        check.SSHPASS_OPTION,
+        "option-in-the-list-of-the-next-key",
+    ),
+    (
         """- The device's login: `sshpass -p
   '<made-up>' ssh <user>@<host>`""",
         check.SSHPASS_OPTION,
@@ -455,6 +570,7 @@ BARE = [
     ("SSHPASS := <made-up>", check.SSHPASS_VALUE, "blanks-around-the-sign-of-a-makefile"),
     ("SSHPASS= <made-up>", check.SSHPASS_VALUE, "a-blank-behind-the-sign"),
     ("SSHPASS =<made-up>", check.SSHPASS_VALUE, "a-blank-before-the-sign"),
+    ("SSHPASS=" + NBSP + "<made-up>", check.SSHPASS_VALUE, "a-no-break-space-behind-the-sign"),
     ('"SSHPASS": <made-up>', check.SSHPASS_VALUE, "quoted-key-of-a-yaml-mapping"),
     ('env = {"SSHPASS": <made-up>}', check.SSHPASS_VALUE, "quoted-key-in-braces"),
     ('os.environ["SSHPASS"] = <made-up>', check.SSHPASS_VALUE, "quoted-key-of-an-index"),
@@ -469,6 +585,24 @@ BARE = [
 STRICT = [
     ("Use sshpass -p <made-up> a placeholder only.", "with", check.SSHPASS_OPTION, "sentence"),
     ("SSHPASS: <made-up>", "required", check.SSHPASS_VALUE, "one-word-behind-the-colon"),
+    (
+        "- `SSHPASS: <made-up>`",
+        "required",
+        check.SSHPASS_VALUE,
+        "one-word-behind-the-colon-inside-a-code-span",
+    ),
+    (
+        "sshpass -p <made-up> ssh <user>@<host>",
+        "$PASSWORDS[0]",
+        check.SSHPASS_OPTION,
+        "variable-in-a-spelling-that-is-not-listed",
+    ),
+    (
+        "The words `sshpass`, `-p`, `<made-up>` follow one another.",
+        "ssh",
+        check.SSHPASS_OPTION,
+        "code-spans-that-read-as-an-argument-list",
+    ),
     (
         "echo <made-up> | sudo -S tee /proc/sys/vm/drop_caches",
         "3",
@@ -553,6 +687,27 @@ PASSES = [
         1,
         "placeholder-note-sudo-in-brackets",
     ),
+    ("Set SSHPASS: <password>.", 1, "placeholder-yaml-at-the-end-of-a-sentence"),
+    ("(SSHPASS: `<password>`)", 1, "placeholder-yaml-in-a-code-span-in-brackets"),
+    ("(Set SSHPASS: <password>).", 1, "placeholder-yaml-before-a-bracket-and-a-point"),
+    ('The note says "(Set SSHPASS: <password>.)".', 1, "placeholder-yaml-in-a-quoted-sentence"),
+    (
+        "The note says '(Set SSHPASS: <password>.)'.",
+        1,
+        "placeholder-yaml-in-a-sentence-in-single-quotes",
+    ),
+    ("    SSHPASS: <password>;", 1, "placeholder-yaml-before-a-semicolon"),
+    ("    SSHPASS: <password>,", 0, "placeholder-in-a-line-of-code-that-ends-in-a-comma"),
+    ("The entry is SSHPASS: <password>:", 1, "placeholder-yaml-before-a-colon"),
+    ("- `SSHPASS: <password>;`", 1, "placeholder-yaml-and-a-semicolon-inside-a-code-span"),
+    ("- `SSHPASS: <password>`", 1, "placeholder-yaml-inside-a-code-span"),
+    ("(Set `SSHPASS: <password>`.)", 1, "placeholder-yaml-inside-a-code-span-in-brackets"),
+    ("``SSHPASS: <password>``", 1, "placeholder-yaml-inside-a-code-span-of-two-backquotes"),
+    (
+        "sshpass -p" + NBSP + "<password> ssh <user>@<host>",
+        1,
+        "placeholder-behind-a-no-break-space",
+    ),
     ("sshpass -p '***' ssh <user>@<host>", 1, "masked-as-a-log-writes-it"),
     ("sudo password `***`", 1, "masked-in-a-note"),
     # A variable.
@@ -600,6 +755,28 @@ PASSES = [
         1,
         "variable-note-over-two-lines",
     ),
+    ("sshpass.exe -p $env:DEVICE_PASSWORD ssh <user>@<host>", 1, "variable-of-powershell"),
+    (
+        'sshpass.exe -p "$Env:DEVICE_PASSWORD" ssh <user>@<host>',
+        1,
+        "variable-of-powershell-with-a-capital",
+    ),
+    ("$env:SSHPASS=$env:DEVICE_PASSWORD", 1, "variable-value-of-powershell-without-blanks"),
+    ("echo $env:DEVICE_PASSWORD | sudo -S true", 1, "variable-sudo-of-powershell"),
+    ('echo "$env:LOGIN:$env:NEW_PASSWORD" | sudo chpasswd', 1, "variable-chpasswd-of-powershell"),
+    (
+        'echo "${LOGIN:-made-up-login}:$NEW_PASSWORD" | sudo chpasswd',
+        1,
+        "variable-chpasswd-behind-a-login-with-a-default",
+    ),
+    (
+        'sudo chpasswd <<< "${LOGIN:-made-up-login}:$NEW_PASSWORD"',
+        1,
+        "variable-chpasswd-here-string-behind-a-login-with-a-default",
+    ),
+    ("sudo password `$env:DEVICE_PASSWORD`", 1, "variable-note-of-powershell"),
+    ("SSHPASS = %(device_password)s", 1, "variable-of-an-ini-file"),
+    ("- `SSHPASS: ${{ secrets.DEVICE_PASSWORD }}`", 1, "secret-of-a-workflow-inside-a-code-span"),
     (': "${SSHPASS:=}"', 1, "variable-with-an-empty-default-of-its-own"),
     ('PASSWORD="${SSHPASS:-$DEVICE_PASSWORD}"', 1, "variable-as-the-default-of-the-variable"),
     ('PASSWORD="${SSHPASS:-${DEVICE_PASSWORD}}"', 1, "variable-in-braces-as-the-default"),
@@ -619,6 +796,23 @@ PASSES = [
     ('command = ["sshpass"] + ["-p", password] + ssh_command', 1, "code-second-list"),
     ('spawn("sshpass", options);', 0, "code-options-in-a-name"),
     (
+        '{"command": "sshpass", "args": ["-p", "${DEVICE_PASSWORD}", "ssh", "<user>@<host>"]}',
+        1,
+        "code-list-of-the-next-key",
+    ),
+    (
+        'run_tool(command="sshpass", args=["-p", password, "ssh", target])',
+        1,
+        "code-list-of-a-keyword",
+    ),
+    (
+        '{"command": "sshpass", "args": ["-e", "ssh", "-p", "99999"]}',
+        0,
+        "code-list-without-the-option",
+    ),
+    ('{"command": "sshpass", "args": options}', 0, "code-options-in-a-name-under-a-key"),
+    ("spawn(`sshpass`, [`-p`, `${password}`, `ssh`]);", 1, "code-sshpass-in-backquotes"),
+    (
         'spawn("sshpass", ["-p", `${password}`, "ssh", target]);',
         1,
         "code-template-literal-in-a-list",
@@ -633,6 +827,11 @@ PASSES = [
     ('command = f"sshpass -p {shlex.quote(password)} ssh {target}"', 1, "code-f-string"),
     ('command = "sshpass -p {} ssh {}".format(password, target)', 1, "code-format"),
     ('command = "sshpass -p %s ssh %s" % (password, target)', 1, "code-percent"),
+    ('command = "sshpass -p %(password)s ssh %(target)s" % values', 1, "code-percent-with-a-name"),
+    ('line = "SSHPASS=%(password)s sshpass -e ssh" % values', 1, "code-percent-with-a-name-value"),
+    ('command = "echo %(password)s | sudo -S true" % values', 1, "code-percent-with-a-name-sudo"),
+    ('system("sshpass -p #{password} ssh #{target}")', 1, "code-interpolation-of-ruby"),
+    ('ENV["SSHPASS"] = "#{password}"', 1, "code-interpolation-of-ruby-as-the-value"),
     ('command = "sshpass -p " + shlex.quote(password) + " ssh"', 1, "code-concatenation"),
     ("command = 'sshpass -p \"' + password + '\" ssh'", 1, "code-concatenation-in-quotes"),
     (
@@ -727,6 +926,7 @@ PASSES = [
     ('sshpass -p `cat "$PASSWORD_FILE"` ssh <user>@<host>', 1, "read-in-backquotes"),
     ('export SSHPASS="$(cat "$PASSWORD_FILE")"', 1, "read-value"),
     ('SSHPASS=$(pass show "$ENTRY") sshpass -e ssh <user>@<host>', 1, "read-of-a-store"),
+    ("    SSHPASS: $(read_password)", 1, "read-value-yaml"),
     ('PASSWORD="${SSHPASS:-$(cat "$PASSWORD_FILE")}"', 1, "read-as-the-default-of-the-variable"),
     # No place at all: the password comes from a file or from the environment.
     # 99999 is no port. It shows that the word behind the -p of ssh is not read.
@@ -746,6 +946,12 @@ PASSES = [
     ("sudo apt-get install -y sshpass", 0, "the-package"),
     ("Use `sshpass -p` with a placeholder only.", 1, "the-option-named-in-a-code-span"),
     ("The forms `sshpass -p`/`SSHPASS=` are read.", 2, "two-forms-named-in-code-spans"),
+    ("The words `sshpass`, `-p` and `SSHPASS=` are read.", 1, "three-words-named-in-code-spans"),
+    ("The key `SSHPASS: ` takes the secret.", 0, "the-key-named-in-a-code-span"),
+    ("The forms `SSHPASS: `/`SSHPASS=` are read.", 1, "two-keys-named-in-code-spans"),
+    ("It is written as `SSHPASS: `.", 1, "the-key-named-in-a-code-span-at-the-end-of-a-line"),
+    ("SSHPASS: the variable that `sshpass -e` reads", 0, "a-sentence-with-a-code-span"),
+    ("SSHPASS: see `README.md`", 0, "a-word-and-a-code-span-behind-a-colon"),
     (
         "`" + "true && " * 60 + "sshpass -p`/`SSHPASS=` are the forms of it.",
         2,
@@ -885,6 +1091,47 @@ UNREAD = [
   - madeup0000""",
         0,
         "an-argument-list-of-yaml-with-one-element-on-each-line",
+    ),
+    (
+        '{"command": "sshpass", "type": "stdio", "args": ["-p", "madeup0000"]}',
+        0,
+        "a-further-entry-between-the-command-and-its-options",
+    ),
+    (
+        '{"args": ["-p", "madeup0000", "ssh"], "command": "sshpass"}',
+        0,
+        "the-options-in-the-entry-before-the-command",
+    ),
+    (
+        """command: sshpass
+args: [-p, madeup0000, ssh]""",
+        0,
+        "an-argument-list-of-yaml-without-quotes",
+    ),
+    (
+        "SSHPASS: `madeup0000` is the one for the login.",
+        0,
+        "a-code-span-behind-the-colon-and-further-words",
+    ),
+    (
+        "Set `SSHPASS: madeup0000` under `env` first.",
+        0,
+        "a-code-span-that-ends-behind-the-value-and-further-words",
+    ),
+    (
+        r'"source": ["subprocess.run([\"sshpass\", \"-p\", \"madeup0000\", \"ssh\", target])\n"]',
+        0,
+        "an-argument-list-in-a-string-with-escaped-quotes",
+    ),
+    (
+        r'"source": ["os.environ[\"SSHPASS\"] = \"madeup0000\"\n"]',
+        0,
+        "a-quoted-key-in-a-string-with-escaped-quotes",
+    ),
+    (
+        r'"source": ["os.putenv(\"SSHPASS\", \"madeup0000\")\n"]',
+        0,
+        "a-call-in-a-string-with-escaped-quotes",
     ),
     ('environment.put("SSHPASS", "madeup0000")', 0, "a-call-of-another-name"),
     ('reset_env("SSHPASS", "madeup0000")', 0, "a-call-whose-name-ends-like-a-known-one"),
