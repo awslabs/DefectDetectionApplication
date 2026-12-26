@@ -855,6 +855,18 @@ def log_load_failure(model_name: str, status_code, body_text: str, engine_args=N
     logging.debug("VllmLoadModel: raw load-failure response body: {}".format(body_text))
 
 
+def post_to_runtime(url, timeout):
+    """POST ``url`` with no body and return the answer.
+
+    The request goes to the runtime on this device, so it is sent without
+    the proxy settings of the environment: a session with ``trust_env`` off
+    reads none of them.
+    """
+    with requests.Session() as session:
+        session.trust_env = False
+        return session.post(url, timeout=timeout)
+
+
 def request_load(model_name: str, engine_args=None) -> str:
     """Request the companion runtime to load the staged model through the
     Triton model-control endpoint (Requirement 4.8). Retries transient
@@ -947,7 +959,7 @@ def _request_load_attempt(model_name: str, engine_args=None):
             )
         )
         try:
-            response = requests.post(url, timeout=LOAD_REQUEST_TIMEOUT_SECONDS)
+            response = post_to_runtime(url, timeout=LOAD_REQUEST_TIMEOUT_SECONDS)
         except requests.RequestException as err:
             logging.error("VllmLoadModel: load request failed: {}".format(err))
             if attempt <= len(LOAD_RETRY_BACKOFF_SECONDS):
@@ -984,7 +996,7 @@ def request_unload(model_name: str) -> bool:
         VLLM_RUNTIME_HOST, port, model_name
     )
     try:
-        response = requests.post(url, timeout=UNLOAD_REQUEST_TIMEOUT_SECONDS)
+        response = post_to_runtime(url, timeout=UNLOAD_REQUEST_TIMEOUT_SECONDS)
     except requests.RequestException as err:
         logging.error("VllmUnloadModel: unload request failed: {}".format(err))
         return False

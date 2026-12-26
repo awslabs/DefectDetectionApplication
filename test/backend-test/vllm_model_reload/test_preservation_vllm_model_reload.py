@@ -106,7 +106,15 @@ _CONSTANTS_PATH = (
 #: script. The value is the one
 #: ``test/backend-test/vllm_hf_cache/goldens/code_baseline.sha256.golden.json``
 #: holds for the same file.
-PREP_SHA256 = "c2a02e7577e900bfc7395ac1f7cfbfd8c04c2d62bae359cf4d7f911f125595e1"
+#:
+#: RE-RECORDED 2026-12-26, from
+#: ``c2a02e7577e900bfc7395ac1f7cfbfd8c04c2d62bae359cf4d7f911f125595e1`` (the
+#: 2026-12-14 value), by the change that makes the script send its load and
+#: its unload request without the proxy settings of the environment
+#: (``post_to_runtime``). The request's URL and limit, the exit code of each
+#: load classification and the staging are as they were. The golden of
+#: ``vllm_hf_cache`` holds the new value too.
+PREP_SHA256 = "cca65850c38d176a3a3e7778f7ee6868cad5199a54be223c99698dcb43dfcd23"
 
 #: Decision 2 tombstone marker name (design File 3, lands at task 3.3).
 #: On the unfixed tree no unload writes it; after the fix it is the ONLY

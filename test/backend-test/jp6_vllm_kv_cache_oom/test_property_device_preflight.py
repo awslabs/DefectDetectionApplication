@@ -597,7 +597,7 @@ def test_property_refusal_is_classified_before_the_kv_markers(
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(mp, "wait_for_server", lambda *a, **k: True)
-        patch.setattr(mp.requests, "post", scripted_post)
+        patch.setattr(mp, "post_to_runtime", scripted_post)
         outcome = mp.request_load(DEFAULT_MODEL_NAME,
                                   {"gpu_memory_utilization": 0.4,
                                    "max_model_len": 4096})
@@ -623,7 +623,7 @@ def test_kv_oom_body_without_the_marker_still_recovers_once():
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(mp, "wait_for_server", lambda *a, **k: True)
-        patch.setattr(mp.requests, "post", scripted_post)
+        patch.setattr(mp, "post_to_runtime", scripted_post)
         outcome = mp.request_load(DEFAULT_MODEL_NAME,
                                   {"gpu_memory_utilization": 0.4})
 
@@ -670,7 +670,7 @@ def test_property_prepare_exits_zero_and_logs_the_full_diagnostic(tmp_path,
             patch.setattr(mp, "stage_repository",
                           lambda *a, **k: str(tmp_path / "staged"))
             patch.setattr(mp, "wait_for_server", lambda *a, **k: True)
-            patch.setattr(mp.requests, "post", scripted_post)
+            patch.setattr(mp, "post_to_runtime", scripted_post)
             exit_code = mp.prepare(_args(unarchived_repo_path=str(repo),
                                          model_name=DEFAULT_MODEL_NAME))
     finally:

@@ -841,6 +841,18 @@ def answer_reason(response):
         _clipped(text, _BODY_MAX_CHARS))
 
 
+def post_to_runtime(url, timeout):
+    """POST ``url`` with no body and return the answer.
+
+    The request goes to the Control_Server on this device, so it is sent
+    without the proxy settings of the environment: a session with
+    ``trust_env`` off reads none of them.
+    """
+    with requests.Session() as session:
+        session.trust_env = False
+        return session.post(url, timeout=timeout)
+
+
 def request_load(model_name):
     """Ask the Control_Server to load the staged model, and return the
     classification of the outcome (module docstring), which is logged.
@@ -866,7 +878,7 @@ def request_load(model_name):
             "LlamaCppLoadModel: requesting the load of model %s (attempt "
             "%s of %s)", model_name, attempt, attempts)
         try:
-            response = requests.post(
+            response = post_to_runtime(
                 url, timeout=LOAD_REQUEST_TIMEOUT_SECONDS)
         except requests.RequestException as error:
             logger.error(
@@ -917,7 +929,7 @@ def request_unload(model_name):
             model_name)
         return False
     try:
-        response = requests.post(
+        response = post_to_runtime(
             _url(model_name, "unload"),
             timeout=UNLOAD_REQUEST_TIMEOUT_SECONDS)
     except requests.Timeout as error:

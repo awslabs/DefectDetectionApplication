@@ -142,7 +142,7 @@ def _prep_root(monkeypatch, tmp_path):
 
 def _scripted_requests(monkeypatch, responses):
     """Monkeypatch the prep's HTTP layer: ``wait_for_server`` always True,
-    ``requests.post`` serves ``responses`` in order (the last one repeats).
+    ``post_to_runtime`` serves ``responses`` in order (the last one repeats).
     Returns the list of endpoint suffixes hit (``load`` / ``unload``)."""
     endpoints = []
 
@@ -152,7 +152,7 @@ def _scripted_requests(monkeypatch, responses):
         return responses[index]
 
     monkeypatch.setattr(mp, "wait_for_server", lambda *a, **k: True)
-    monkeypatch.setattr(mp.requests, "post", scripted_post)
+    monkeypatch.setattr(mp, "post_to_runtime", scripted_post)
     return endpoints
 
 
@@ -379,7 +379,7 @@ def test_unreachable_runtime_still_exits_one_unchanged(
     build_staged_repo(repo, DEFAULT_MODEL_NAME)
     _prep_root(monkeypatch, tmp_path)
     monkeypatch.setattr(mp, "wait_for_server", lambda *a, **k: False)
-    monkeypatch.setattr(mp.requests, "post", _fail_if_posted)
+    monkeypatch.setattr(mp, "post_to_runtime", _fail_if_posted)
 
     with caplog.at_level(logging.INFO):
         exit_code = mp.prepare(_args(unarchived_repo_path=str(repo),
@@ -699,7 +699,7 @@ _PREPARE_CHILD = textwrap.dedent(
         text = ""
 
 
-    mp.requests.post = lambda url, timeout=None: _Response()
+    mp.post_to_runtime = lambda url, timeout=None: _Response()
     args = mp.parser.parse_args(["--unarchived_repo_path", source,
                                  "--model_name", model,
                                  "--component_name", component])

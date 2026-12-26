@@ -237,7 +237,7 @@ def test_kv_oom_unload_reload_recovery_still_fires_exactly_once(
         urls.append(url)
         return _Response(409, KV_OOM_409_BODY)
 
-    monkeypatch.setattr(mp.requests, "post", scripted_post)
+    monkeypatch.setattr(mp, "post_to_runtime", scripted_post)
 
     with caplog.at_level(logging.ERROR):
         outcome = mp.request_load(
@@ -266,7 +266,7 @@ def test_kv_oom_recovery_success_returns_load_ok(monkeypatch):
             return _Response(409, KV_OOM_409_BODY)
         return _Response(200)
 
-    monkeypatch.setattr(mp.requests, "post", scripted_post)
+    monkeypatch.setattr(mp, "post_to_runtime", scripted_post)
 
     assert mp.request_load(DEFAULT_MODEL_NAME) == mp.LOAD_OK
     assert [url.rsplit("/", 1)[-1] for url in urls] == [
@@ -285,7 +285,7 @@ def test_non_kv_http_error_stays_single_attempt(monkeypatch):
         urls.append(url)
         return _Response(400, '{"error": "unknown model"}')
 
-    monkeypatch.setattr(mp.requests, "post", scripted_post)
+    monkeypatch.setattr(mp, "post_to_runtime", scripted_post)
 
     assert mp.request_load(DEFAULT_MODEL_NAME) == mp.LOAD_HTTP_ERROR
     assert [url.rsplit("/", 1)[-1] for url in urls] == ["load"]
