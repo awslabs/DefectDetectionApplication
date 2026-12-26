@@ -215,7 +215,7 @@ Remaining work, in order:
   - Both `dda-rtsp-verify` UFW rules were deleted (1935, 1936, 8322 and 8554/tcp, and 8000:8001/udp, from 192.168.88.0/24). Nothing listens on those ports any more.
 - Access:
   - The `kiro-rtsp-verify@dda-build-host` key was removed from thor1, the Orin, the MIC-730 and the Dell. It had been added for this spec on 2026-09-28/29.
-  - `aws` was removed from thor1's docker group.
+  - `<user>` was removed from thor1's docker group.
   - A new login with the key is refused ("Permission denied (publickey,password)").
 - Deleted:
   - the temp Cognito user `kiro-rtsp-build-temp` and its last role row (`admin-get-user`: "User does not exist"; 0 role rows);
@@ -229,8 +229,8 @@ Remaining work, in order:
   - `~/dda-mediamtx` on the Dell, to restart the sources;
   - `/tmp/dda-baseline-hd` (another spec's worktree, from 2026-08-24);
 - Security follow-ups for the owner:
-  - thor1's public SSH port (ryan.120v.ac:9997) still accepts passwords.
-  - Rotate the device and camera passwords shared in chat: thor1 and the Orin (`aws`), the MIC-730 (`mic-730ai`), the Dell (`ryvan`) and the Amcrest (`admin`). The Amcrest and the Dell share one password.
+  - thor1's public SSH port (`<host>:<port>`) still accepts passwords.
+  - Rotate the device and camera passwords shared in chat: thor1 and the Orin (`<user>`), the MIC-730 (`mic-730ai`), the Dell (`ryvan`) and the Amcrest (`admin`). The Amcrest and the Dell share one password.
 ## Task Dependency Graph
 
 ```mermaid

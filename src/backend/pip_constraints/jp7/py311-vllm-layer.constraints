@@ -1,0 +1,246 @@
+# Pinned Python packages of the JetPack 7 LocalServer backend image
+# (Dockerfile.jp7): the vLLM layer, the one step that runs install_vllm_gpu.sh.
+#
+# Dockerfile.jp7 gives this file to pip (PIP_CONSTRAINT) on that step and on no
+# other. The steps before it use py311-before-vllm.constraints and the steps
+# after it requirements-py311.txt, which lists what the finished image holds
+# and is what the build's check compares.
+#
+# Why a file of its own: the step installs the build requirements of vLLM,
+# which ask for a newer setuptools than the finished image holds, and then the
+# wheel it has built, with everything the wheel needs. A step after it puts the
+# older setuptools in place. One constraints file cannot hold two versions of a
+# package. This file is requirements-py311.txt with one line changed, and the
+# finished image does NOT hold the version that it names here:
+#   setuptools
+# Every other line here equals its line in requirements-py311.txt and changes
+# together with it. The line of vllm names the part of its version before the
+# `+`, as there: the head of that file says why.
+#
+# The file's name has no "requirements" in it and does not end in .txt or .in,
+# so that GitHub's dependency graph and Dependabot do not read it. It names
+# nothing of the finished image that requirements-py311.txt does not name as
+# well. An alert for that line would be for a version that the image does not
+# ship.
+#
+# The versions are those that the image held at the end of this step, for the
+# image published as version 1.0.62, built on 2026-12-14. How to change one:
+# README.md, section 4.8.
+agent-detector==2.0.0
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
+aiosqlite==0.22.1
+alembic==1.12.1
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anthropic==0.71.0
+anyio==4.16.0
+apache-tvm-ffi==0.1.16
+asgi-correlation-id==4.2.0
+astor==0.8.1
+asyncua==2.0.1
+attrs==26.1.0
+av==17.1.0
+awscrt==0.36.1
+awsiotsdk==1.31.0
+blake3==1.0.12
+boto3==1.44.23
+botocore==1.44.23
+build==1.6.1
+cachetools==8.0.5
+cbor2==6.3.0
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+cloudpickle==3.1.3
+cmake==3.31.10
+coloredlogs==15.0.1
+compressed-tensors==0.12.2
+cryptography==51.0.1
+cuda-bindings==13.5.1
+cuda-pathfinder==1.9.1
+cupy-cuda12x==13.6.0
+deprecated==1.2.14
+depyf==0.20.0
+detect-installer==0.2.1
+dill==0.4.1
+diskcache==5.6.3
+dlr==1.10.0
+dnspython==2.9.2
+docstring-parser==0.18.0
+einops==0.8.2
+email-validator==2.4.0
+fastapi==0.168.0
+fastapi-cli==0.0.34
+fastapi-cloud-cli==0.29.2
+fastar==0.12.0
+fastrlock==0.8.4
+filelock==4.2.4
+flashinfer-python==0.5.2
+flatbuffers==26.12.11
+frozenlist==1.8.0
+fsspec==2026.9.0
+gguf==0.19.0
+googleapis-common-protos==1.76.0
+greenlet==3.5.6
+grpcio==1.71.2
+grpcio-tools==1.71.2
+h11==0.16.0
+hf-xet==1.8.2
+httpcore==1.0.9
+httpcore2==2.18.1
+httptools==0.9.0
+httpx==0.29.0
+httpx2==2.18.1
+huggingface-hub==0.36.2
+humanfriendly==10.1
+idna==3.22
+interegular==0.3.3
+jetson-gpio==2.0.21
+jinja2==3.1.6
+jiter==0.19.0
+jmespath==1.1.0
+joblib==1.6.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+lark==1.2.2
+llguidance==1.3.0
+llvmlite==0.44.0
+lm-format-enforcer==0.11.3
+loguru==0.8.0
+markdown-it-py==4.3.0
+marshmallow==3.26.2
+mdurl==0.1.2
+meson==1.12.1
+mistral-common==1.13.1
+model-hosting-container-standards==0.1.17
+mpmath==1.3.0
+msgpack==1.2.4
+msgspec==0.23.0
+multidict==7.2.1
+networkx==3.6.1
+ninja==1.13.2
+numba==0.61.2
+numpy==1.26.4
+nvidia-cublas==13.0.0.19
+nvidia-cuda-cupti==13.0.48
+nvidia-cuda-nvrtc==13.0.48
+nvidia-cuda-runtime==13.0.48
+nvidia-cudnn-cu13==9.13.0.50
+nvidia-cudnn-frontend==1.35.1
+nvidia-cufft==12.0.0.15
+nvidia-cufile==1.15.0.42
+nvidia-curand==10.4.0.35
+nvidia-cusolver==12.0.3.29
+nvidia-cusparse==12.6.2.49
+nvidia-cusparselt-cu13==0.8.0
+nvidia-cutlass-dsl==4.9.0
+nvidia-cutlass-dsl-libs-base==4.9.0
+nvidia-cutlass-dsl-libs-core==4.9.0
+nvidia-cutlass-dsl-libs-cu12==4.9.0
+nvidia-cutlass-dsl-libs-cu13==4.9.0
+nvidia-ml-py==13.620.70
+nvidia-nccl-cu13==2.27.7
+nvidia-nvjitlink==13.0.39
+nvidia-nvshmem-cu13==3.3.24
+nvidia-nvtx==13.0.39
+onnxruntime-gpu==1.23.2
+openai==3.68.0
+openai-harmony==0.0.8
+opencv-python==4.11.0.86
+opencv-python-headless==4.11.0.86
+opentelemetry-api==1.46.1
+opentelemetry-exporter-http-transport==0.67b1
+opentelemetry-exporter-otlp-common==0.67b1
+opentelemetry-exporter-otlp-proto-common==1.46.1
+opentelemetry-exporter-otlp-proto-http==1.46.1
+opentelemetry-proto==1.46.1
+opentelemetry-sdk==1.46.1
+opentelemetry-semantic-conventions==0.67b1
+outlines-core==0.2.11
+packaging==26.4
+paho-mqtt==2.1.0
+panorama==1.0
+partial-json-parser==0.2.1.1.post7
+pillow==13.0.0
+pip==26.3.1
+prometheus-client==0.26.0
+prometheus-fastapi-instrumentator==8.1.1
+propcache==0.5.4
+protobuf==7.37.0
+psutil==5.9.5
+py-cpuinfo==9.0.0
+py-spy==0.4.4
+pybase64==1.5.3
+pycairo==1.23.0
+pycountry==26.2.16
+pycparser==3.12
+pydantic==2.14.4
+pydantic-core==2.50.5
+pydantic-extra-types==2.11.1
+pydantic-settings==2.16.4
+pygobject==3.42.2
+pyopenssl==26.5.1
+pyproject-hooks==1.3.3
+pyrsistent==0.20.0
+python-dateutil==2.8.2
+python-dotenv==1.2.4
+python-json-logger==4.2.0
+python-multipart==0.0.34
+python-periphery==2.4.1
+pytz==2026.6
+pyyaml==6.0.1
+pyzmq==27.3.0
+ray==2.61.0
+referencing==0.37.0
+regex==2026.12.10
+requests==2.34.2
+rich==15.0.0
+rich-toolkit==0.20.6
+rignore==0.8.1
+rpds-py==2026.9.1
+s3transfer==0.19.3
+safetensors==0.8.0
+scikit-learn==1.1.3
+scipy==1.15.3
+sentencepiece==0.2.3
+sentry-sdk==2.78.0
+setproctitle==1.3.8
+setuptools==80.10.2
+setuptools-scm==10.3.4
+shellingham==1.5.4
+sniffio==1.3.1
+sortedcontainers==2.4.0
+sqlalchemy==2.0.21
+starlette==1.10.0
+structlog==22.1.0
+supervisor==4.3.0
+sympy==1.14.0
+tabulate==0.10.0
+threadpoolctl==3.8.0
+tiktoken==0.14.0
+tokenizers==0.22.2
+torch==2.9.0+cu130
+torchaudio==2.9.0
+torchvision==0.24.0
+tqdm==4.70.1
+transformers==4.57.6
+triton==3.5.0
+truststore==0.10.5
+typer==0.29.3
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+urllib3==2.8.0
+uvicorn==0.23.2
+uvloop==0.24.0
+vcs-versioning==2.6.0
+vllm==0.11.3.dev0
+wait-for2==0.4.1
+watchfiles==1.3.0
+websockets==17.4
+wheel==0.48.0
+wrapt==1.17.3
+xgrammar==0.1.25
+yarl==1.25.1

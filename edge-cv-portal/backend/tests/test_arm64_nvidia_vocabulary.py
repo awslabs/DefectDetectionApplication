@@ -97,8 +97,8 @@ TARGET_ARCHITECTURES = (
 LOCAL_SERVER_PREFIX = "aws.edgeml.dda.LocalServer."
 
 #: Every LocalServer component the build produces, and the arch id the
-#: deployment gate classifies it as. The x86 GPU build is the documented
-#: exception: it is classified as x86_64 (see local_server_component_arch).
+#: deployment gate classifies it as: the id whose workflows depend on the
+#: component (ARCH_TO_LOCAL_SERVER below, read the other way round).
 COMPONENT_SUFFIX_TO_ARCH = {
     "arm64": "arm64_cpu",
     "arm64JP5": "arm64_jp5",
@@ -106,7 +106,7 @@ COMPONENT_SUFFIX_TO_ARCH = {
     "arm64JP7": "arm64_jp7",
     "arm64Nvidia": "arm64_nvidia",
     "amd64": "x86_64",
-    "amd64Nvidia": "x86_64",
+    "amd64Nvidia": "x86_64_nvidia",
 }
 
 #: The LocalServer component each architecture's workflows depend on.

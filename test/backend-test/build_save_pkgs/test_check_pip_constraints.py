@@ -33,7 +33,17 @@ What is pinned:
 * a line that is not ``name==version`` and a name that appears twice give exit
   code 2 and name the line;
 * without ``--site-dir`` the script reads the directory into which pip installs
-  for the interpreter that runs it.
+  for the interpreter that runs it;
+* ``--day-not-compared NAME=VERSION``, for a package that an image build
+  compiles and whose version therefore holds the day of the build (the vLLM
+  wheel of the JetPack 7 image): the package passes on any day and its whole
+  version is printed; it fails when any other part of its version differs,
+  the part before the ``+``, the commit and the CUDA build in the label
+  included; a package that the option does not name fails on its local label
+  as before, and without the option nothing is compared in another way than
+  before; a value that is not NAME=VERSION with the day marked once in the
+  label, a name that the list does not hold, and a list that does not name
+  the package by the part of VERSION before the ``+`` give exit code 2.
 
 Each test makes its own directory with one ``<name>-<version>.dist-info`` per
 package, as pip leaves them. No image, no pip, no network. Runs under
@@ -309,3 +319,194 @@ class TestCommandLine:
         out = capsys.readouterr().out
         assert code == 0, out
         assert out.startswith("{} OK:".format(PREFIX)) and ", {}: 1 package,".format(site) in out
+
+
+#: A version as an image build gives it to a wheel that it compiles from a
+#: source tree it has changed: the next version after the tag, the commit, the
+#: day of the build and the CUDA build.
+BUILT = "0.11.3.dev0+g275de3417.d20261213.cu130"
+BUILT_ON_ANOTHER_DAY = "0.11.3.dev0+g275de3417.d20270102.cu130"
+#: The same with the day marked, as the option takes it, and what a list
+#: holds of it: the part before the ``+``.
+ASKED = "0.11.3.dev0+g275de3417.dYYYYMMDD.cu130"
+LISTED = "0.11.3.dev0"
+OPTION = ("--day-not-compared", "vllm=" + ASKED)
+
+
+def run_with(capsys, list_path, site_dir, *options):
+    """``run`` with options after the directory."""
+    code = check.main([str(list_path), "--site-dir", str(site_dir)] + list(options))
+    lines = capsys.readouterr().out.splitlines()
+    assert lines and all(line.startswith(PREFIX) for line in lines), lines
+    return code, lines
+
+
+class TestTheDayOfABuild:
+    @pytest.mark.parametrize("installed", [BUILT, BUILT_ON_ANOTHER_DAY])
+    def test_a_named_package_passes_on_any_day_and_its_whole_version_is_printed(
+        self, tmp_path, capsys, installed
+    ):
+        site = install(tmp_path / "site", ("numpy", "1.26.4"), ("vllm", installed))
+        listed = write_list(tmp_path / "list.txt", "numpy==1.26.4", "vllm==" + LISTED)
+        code, lines = run_with(capsys, listed, site, *OPTION)
+        assert code == 0, lines
+        assert lines == [
+            "{} OK: Python {}.{}, {}: 2 packages, as listed in {}".format(
+                PREFIX, sys.version_info[0], sys.version_info[1], site, listed
+            ),
+            "{} day of the build not compared: vllm {} (asked for {}, listed {})".format(
+                PREFIX, installed, ASKED, LISTED
+            ),
+        ]
+
+    @pytest.mark.parametrize(
+        "installed",
+        [
+            "0.11.4.dev0+g275de3417.d20261213.cu130",  # another version before the +
+            "0.11.3+g275de3417.d20261213.cu130",
+            "0.11.3.dev0+g0123abcde.d20261213.cu130",  # another commit
+            "0.11.3.dev0+g275de3417.d20261213.cu126",  # another CUDA build
+            "0.11.3.dev0+g275de3417.d20261213",
+            "0.11.3.dev0+g275de3417.cu130",  # no day
+            "0.11.3.dev0+g275de3417.d2026121.cu130",  # a day of seven digits
+            "0.11.3.dev0+g275de3417.d202612134.cu130",
+            "0.11.3.dev0+g275de3417.dYYYYMMDD.cu130",
+            "0.11.3.dev0+g275de3417.d20261213.cu130.more",
+            LISTED,  # no local label at all
+        ],
+    )
+    def test_a_named_package_fails_when_another_part_of_its_version_differs(
+        self, tmp_path, capsys, installed
+    ):
+        site = install(tmp_path / "site", ("numpy", "1.26.4"), ("vllm", installed))
+        listed = write_list(tmp_path / "list.txt", "numpy==1.26.4", "vllm==" + LISTED)
+        code, lines = run_with(capsys, listed, site, *OPTION)
+        assert code == 1, lines
+        assert differences(lines) == [
+            "other version: vllm: installed {}, asked for {} (any day for YYYYMMDD), "
+            "listed {}".format(installed, ASKED, LISTED)
+        ]
+        assert "{} day of the build not compared: vllm {} (asked for {}, listed {})".format(
+            PREFIX, installed, ASKED, LISTED) in lines
+
+    def test_a_package_that_is_not_named_fails_on_its_local_label_as_before(
+        self, tmp_path, capsys
+    ):
+        site = install(
+            tmp_path / "site", ("torch", "2.9.0+cu130"), ("vllm", BUILT_ON_ANOTHER_DAY)
+        )
+        listed = write_list(tmp_path / "list.txt", "torch==2.9.0", "vllm==" + LISTED)
+        code, lines = run_with(capsys, listed, site, *OPTION)
+        assert code == 1
+        assert differences(lines) == ["other version: torch: installed 2.9.0+cu130, listed 2.9.0"]
+
+    def test_without_the_option_the_package_fails_on_its_local_label_as_before(
+        self, tmp_path, capsys
+    ):
+        site = install(tmp_path / "site", ("vllm", BUILT_ON_ANOTHER_DAY))
+        code, lines = run(capsys, write_list(tmp_path / "a.txt", "vllm==" + LISTED), site)
+        assert code == 1
+        assert differences(lines) == [
+            "other version: vllm: installed {}, listed {}".format(BUILT_ON_ANOTHER_DAY, LISTED)
+        ]
+        assert not any("not compared" in line for line in lines)
+        code, lines = run(capsys, write_list(tmp_path / "b.txt", "vllm==" + BUILT), site)
+        assert code == 1
+        assert differences(lines) == [
+            "other version: vllm: installed {}, listed {}".format(BUILT_ON_ANOTHER_DAY, BUILT)
+        ]
+        code, lines = run(
+            capsys, write_list(tmp_path / "c.txt", "vllm==" + BUILT_ON_ANOTHER_DAY), site
+        )
+        assert code == 0 and len(lines) == 1, lines
+
+    def test_the_name_compares_as_pip_compares_it(self, tmp_path, capsys):
+        site = install(tmp_path / "site", ("Example.Package", "1.0+d20261213"))
+        listed = write_list(tmp_path / "list.txt", "example-package==1.0")
+        code, lines = run_with(
+            capsys, listed, site, "--day-not-compared", "Example_Package=1.0+dYYYYMMDD"
+        )
+        assert code == 0, lines
+
+    def test_two_packages_can_be_named(self, tmp_path, capsys):
+        site = install(
+            tmp_path / "site", ("one", "1.0+d20261213"), ("two", "2.0+g1.d20270102")
+        )
+        listed = write_list(tmp_path / "list.txt", "one==1.0", "two==2.0")
+        code, lines = run_with(
+            capsys, listed, site,
+            "--day-not-compared", "one=1.0+dYYYYMMDD",
+            "--day-not-compared", "two=2.0+g1.dYYYYMMDD",
+        )
+        assert code == 0 and len(lines) == 3, lines
+
+    def test_a_named_package_that_is_missing_is_reported_as_before(self, tmp_path, capsys):
+        site = install(tmp_path / "site", ("numpy", "1.26.4"))
+        listed = write_list(tmp_path / "list.txt", "numpy==1.26.4", "vllm==" + LISTED)
+        code, lines = run_with(capsys, listed, site, *OPTION)
+        assert code == 1
+        assert differences(lines) == ["listed but not installed: vllm==" + LISTED]
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "vllm",
+            "vllm=",
+            "=" + ASKED,
+            "vllm=" + LISTED,  # no local label
+            "vllm=0.11.3.dev0+g275de3417.cu130",  # the day is not marked
+            "vllm=" + BUILT,  # a day, not the mark
+            "vllm=0.11.3.dYYYYMMDD+g275de3417.cu130",  # the mark before the +
+            "vllm=0.11.3.dev0+dYYYYMMDD.dYYYYMMDD",  # the mark twice
+        ],
+    )
+    def test_a_value_without_the_day_marked_once_in_the_label_gives_exit_code_2(
+        self, tmp_path, capsys, value
+    ):
+        site = install(tmp_path / "site", ("vllm", BUILT))
+        listed = write_list(tmp_path / "list.txt", "vllm==" + LISTED)
+        code, lines = run_with(capsys, listed, site, "--day-not-compared", value)
+        assert code == 2 and len(lines) == 1, lines
+        assert lines[0].startswith("{} ERROR: --day-not-compared ".format(PREFIX)), lines
+
+    def test_a_name_given_twice_gives_exit_code_2(self, tmp_path, capsys):
+        site = install(tmp_path / "site", ("vllm", BUILT))
+        listed = write_list(tmp_path / "list.txt", "vllm==" + LISTED)
+        code, lines = run_with(capsys, listed, site, *(OPTION + OPTION))
+        assert code == 2 and "names vllm a second time" in lines[0], lines
+
+    def test_a_package_that_the_list_does_not_name_gives_exit_code_2(self, tmp_path, capsys):
+        site = install(tmp_path / "site", ("numpy", "1.26.4"), ("vllm", BUILT))
+        listed = write_list(tmp_path / "list.txt", "numpy==1.26.4")
+        code, lines = run_with(capsys, listed, site, *OPTION)
+        assert code == 2 and len(lines) == 1, lines
+        assert "the list does not name vllm" in lines[0] and "vllm==" + LISTED in lines[0], lines
+
+    @pytest.mark.parametrize("line", ["vllm==" + BUILT, "vllm==0.11.2", "vllm==0.11.3.dev0+cu130"])
+    def test_a_list_that_does_not_name_the_part_before_the_plus_gives_exit_code_2(
+        self, tmp_path, capsys, line
+    ):
+        """pip compares a listed version without a label with the part before
+        the ``+`` of what it installs. A list that names anything else for
+        such a package does not hold what the option says it holds."""
+        site = install(tmp_path / "site", ("vllm", BUILT))
+        code, lines = run_with(capsys, write_list(tmp_path / "list.txt", line), site, *OPTION)
+        assert code == 2 and len(lines) == 1, lines
+        assert "the list names {}, and VERSION begins with {}".format(line, LISTED) in lines[0]
+
+    def test_the_script_runs_with_the_option_as_a_dockerfile_runs_it(self, tmp_path):
+        site = install(tmp_path / "site", ("vllm", BUILT_ON_ANOTHER_DAY))
+        listed = write_list(tmp_path / "list.txt", "vllm==" + LISTED)
+        done = subprocess.run(
+            [sys.executable, SCRIPT, str(listed), "--day-not-compared", "vllm=" + ASKED,
+             "--site-dir", str(site)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert done.stdout.splitlines()[1] == (
+            "{} day of the build not compared: vllm {} (asked for {}, listed {})".format(
+                PREFIX, BUILT_ON_ANOTHER_DAY, ASKED, LISTED)
+        )
+        assert done.stderr == ""
