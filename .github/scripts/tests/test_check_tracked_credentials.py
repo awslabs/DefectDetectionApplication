@@ -13,6 +13,12 @@ placeholder <made-up> and passes as it stands. A test puts a made-up password
 in the placeholder's place, and the line then has to fail. No value of a
 real device stands in this file.
 
+Where a test needs a line break inside a form, most lines hold the line break
+itself, in a string with three quotes, and not the escape of a string. The
+check then reads the line in this file as the test reads it. Behind the
+password option of sshpass, for one, it would take the escape for the first
+letters of a password.
+
 Run from the repository root. The tests need pytest and git:
 
     python3 -m pytest -p no:cacheprovider \
@@ -135,6 +141,59 @@ FAILS = [
         check.SSHPASS_OPTION,
         "option-in-a-second-list-behind-a-flag",
     ),
+    (
+        'spawn("sshpass", ["-p", `<made-up>`, "ssh", target]);',
+        check.SSHPASS_OPTION,
+        "option-in-backquotes-in-an-argument-list",
+    ),
+    (
+        'sshpass -p "${DEVICE_PASSWORD:-<made-up>${SUFFIX}}" ssh <user>@<host>',
+        check.SSHPASS_OPTION,
+        "option-default-with-a-variable-behind-it",
+    ),
+    (
+        r"""sshpass -v \
+    -p <made-up> \
+    ssh <user>@<host>""",
+        check.SSHPASS_OPTION,
+        "option-on-a-continued-line",
+    ),
+    # 1, in a note whose lines are wrapped: one line break between two words.
+    (
+        """- SSH: `sshpass -p
+  <made-up> ssh -p <port> <user>@<host>`""",
+        check.SSHPASS_OPTION,
+        "option-on-the-line-behind-its-letter",
+    ),
+    (
+        """- SSH: `sshpass
+  -p <made-up> ssh -p <port> <user>@<host>`""",
+        check.SSHPASS_OPTION,
+        "option-on-the-line-behind-sshpass",
+    ),
+    (
+        "Log in with sshpass -v\r\n-p <made-up> ssh <user>@<host>, then wait.",
+        check.SSHPASS_OPTION,
+        "option-behind-a-line-break-without-indentation",
+    ),
+    (
+        """- Access: sshpass -p
+  `<made-up>` ssh -p `<port>` `<user>`@`<host>`""",
+        check.SSHPASS_OPTION,
+        "option-in-a-code-span-on-the-next-line",
+    ),
+    (
+        """> SSH: `sshpass -p
+> <made-up> ssh <user>@<host>`""",
+        check.SSHPASS_OPTION,
+        "option-on-the-next-line-of-a-quoted-block",
+    ),
+    (
+        # A blank at the end of the first line, as an editor may leave it.
+        "Log in with sshpass -p" + " \n" + "  <made-up> ssh <user>@<host>, then wait.",
+        check.SSHPASS_OPTION,
+        "option-behind-a-blank-and-a-line-break",
+    ),
     # 2. The value of SSHPASS.
     ("SSHPASS=<made-up> sshpass -e ssh -p <port> <user>@<host>", check.SSHPASS_VALUE, "value"),
     ("export SSHPASS='<made-up>'", check.SSHPASS_VALUE, "value-single-quotes"),
@@ -199,6 +258,21 @@ FAILS = [
         "value-default-of-a-read",
     ),
     ('password = os.getenv("SSHPASS", "<made-up>")', check.SSHPASS_VALUE, "value-default-getenv"),
+    ("process.env.SSHPASS = `<made-up>`;", check.SSHPASS_VALUE, "value-template-literal"),
+    ('    "SSHPASS": `<made-up>`,', check.SSHPASS_VALUE, "value-of-a-key-in-backquotes"),
+    ('os.Setenv("SSHPASS", `<made-up>`)', check.SSHPASS_VALUE, "value-call-with-a-raw-string"),
+    ("Set SSHPASS = `<made-up>` first.", check.SSHPASS_VALUE, "value-in-a-code-span-behind-blanks"),
+    ("- SSHPASS: `<made-up>`", check.SSHPASS_VALUE, "value-yaml-in-a-code-span"),
+    (
+        ': "${SSHPASS:=<made-up>}"',
+        check.SSHPASS_VALUE,
+        "value-default-where-the-variable-is-used",
+    ),
+    (
+        'PASSWORD="${SSHPASS:-<made-up>}"',
+        check.SSHPASS_VALUE,
+        "value-default-given-to-another-name",
+    ),
     # 3. The standard input of sudo -S.
     ("echo <made-up> | sudo -S systemctl restart greengrass", check.SUDO_INPUT, "sudo"),
     ("echo '<made-up>' | sudo -S -p '' true", check.SUDO_INPUT, "sudo-single-quotes"),
@@ -282,6 +356,38 @@ FAILS = [
     ("- sudo pw=`<made-up>`", check.SUDO_NOTE, "note-sudo-pw-with-a-sign"),
     ("Sudo password is `<made-up>`.", check.SUDO_NOTE, "note-sudo-password-is"),
     ("| device | SUDO PASSWORD `<made-up>` |", check.SUDO_NOTE, "note-sudo-in-capitals"),
+    # 5, in a note whose lines are wrapped: one line break between two words.
+    (
+        """  `ssh -p <port> <user>@<host>`, sudo
+  password `<made-up>`.""",
+        check.SUDO_NOTE,
+        "note-password-on-the-line-behind-sudo",
+    ),
+    (
+        """  `ssh -p <port> <user>@<host>`, sudo password
+  `<made-up>`.""",
+        check.SUDO_NOTE,
+        "note-code-span-on-the-line-behind-password",
+    ),
+    (
+        """- SSH: `ssh -p <port> <user>@<host>` (sudo
+  `<made-up>`) is stale.""",
+        check.SUDO_NOTE,
+        "note-code-span-on-the-line-behind-sudo",
+    ),
+    ("Sudo password\r\nis `<made-up>`.", check.SUDO_NOTE, "note-is-on-the-next-line"),
+    (
+        """> sudo password:
+> `<made-up>`""",
+        check.SUDO_NOTE,
+        "note-on-the-next-line-of-a-quoted-block",
+    ),
+    (
+        # A blank at the end of the first line, as an editor may leave it.
+        "Login as `<user>`, sudo" + " \n" + "`<made-up>`",
+        check.SUDO_NOTE,
+        "note-behind-a-blank-and-a-line-break",
+    ),
 ]
 
 # Lines in which the password stands in quotes. Each has to fail with every
@@ -319,6 +425,12 @@ QUOTED = [
         'subprocess.run(["sshpass", "-p", "<made-up>", "ssh", target])',
         check.SSHPASS_OPTION,
         "option-in-an-argument-list",
+    ),
+    (
+        """- The device's login: `sshpass -p
+  '<made-up>' ssh <user>@<host>`""",
+        check.SSHPASS_OPTION,
+        "option-in-quotes-on-the-next-line",
     ),
     ("export SSHPASS='<made-up>'", check.SSHPASS_VALUE, "value-single-quotes"),
     ('SSHPASS="<made-up>" sshpass -e ssh <user>@<host>', check.SSHPASS_VALUE, "value-of-a-command"),
@@ -373,6 +485,42 @@ STRICT = [
     ),
     ("SSHPASS = <made-up>", "first+second", check.SSHPASS_VALUE, "expression-without-blanks"),
     ("SSHPASS = <made-up>;", "process.env.DEVICE_PASSWORD!", check.SSHPASS_VALUE, "assertion"),
+    # What reading over a line break takes in with it.
+    (
+        """# Log in with sshpass -p
+<made-up> <user>@<host>""",
+        "ssh",
+        check.SSHPASS_OPTION,
+        "command-on-the-line-behind-the-option",
+    ),
+    (
+        """# The password option is sshpass -p
+<made-up> It takes a placeholder only.""",
+        "#",
+        check.SSHPASS_OPTION,
+        "comment-mark-on-the-line-behind-the-option",
+    ),
+    (
+        """- Do not log in with sshpass -p
+<made-up> Take a key instead.""",
+        "-",
+        check.SSHPASS_OPTION,
+        "list-item-on-the-line-behind-the-option",
+    ),
+    (
+        """ RUN apt-get install -y sshpass
+-p<made-up> -m pip install pytest""",
+        "ython3",
+        check.SSHPASS_OPTION,
+        "removed-line-of-a-patch-behind-sshpass",
+    ),
+    (
+        """It runs with sudo
+`<made-up>` restarts the device then.""",
+        "reboot",
+        check.SUDO_NOTE,
+        "code-span-on-the-line-behind-sudo",
+    ),
 ]
 
 # What the check has to let pass. (line, number of places it sees, id)
@@ -389,6 +537,7 @@ PASSES = [
     ("sshpass -p <the password of the device> ssh <user>@<host>", 1, "placeholder-of-words"),
     ("SSHPASS=<password> sshpass -e ssh -p <port> <user>@<host>", 1, "placeholder-value"),
     ("    SSHPASS: <password>", 1, "placeholder-yaml"),
+    ("- SSHPASS: `<the password of the device>`", 1, "placeholder-of-words-in-a-code-span"),
     ("SSHPASS = <password>", 1, "placeholder-with-blanks-around-the-sign"),
     ("SSHPASS = <the password of the device>", 1, "placeholder-of-words-behind-blanks"),
     ("SSHPASS = ...", 1, "points-with-blanks-around-the-sign"),
@@ -439,6 +588,21 @@ PASSES = [
     ('printf \'%s:%s\\n\' "$LOGIN" "$NEW_PASSWORD" | sudo chpasswd', 1, "variable-printf"),
     ('sudo chpasswd <<< "$LOGIN:$NEW_PASSWORD"', 1, "variable-chpasswd-here-string"),
     ("sudo password `$DEVICE_PASSWORD`", 1, "variable-note-sudo-password"),
+    (
+        """- SSH: `sshpass -p
+  "$DEVICE_PASSWORD" ssh <user>@<host>`""",
+        1,
+        "variable-on-the-line-behind-the-option",
+    ),
+    (
+        """  sudo password
+  `$DEVICE_PASSWORD`""",
+        1,
+        "variable-note-over-two-lines",
+    ),
+    (': "${SSHPASS:=}"', 1, "variable-with-an-empty-default-of-its-own"),
+    ('PASSWORD="${SSHPASS:-$DEVICE_PASSWORD}"', 1, "variable-as-the-default-of-the-variable"),
+    ('PASSWORD="${SSHPASS:-${DEVICE_PASSWORD}}"', 1, "variable-in-braces-as-the-default"),
     # A variable of program code.
     ('subprocess.run(["sshpass", "-p", password, "ssh", target])', 1, "code-argument-list"),
     (
@@ -454,6 +618,18 @@ PASSES = [
     ('spawn("sshpass", ["-p", password, "ssh", target]);', 1, "code-list-of-the-options-alone"),
     ('command = ["sshpass"] + ["-p", password] + ssh_command', 1, "code-second-list"),
     ('spawn("sshpass", options);', 0, "code-options-in-a-name"),
+    (
+        'spawn("sshpass", ["-p", `${password}`, "ssh", target]);',
+        1,
+        "code-template-literal-in-a-list",
+    ),
+    (
+        'system("sshpass", "-p", `cat #{password_file}`.chomp, "ssh", target)',
+        1,
+        "code-command-in-backquotes-in-a-list",
+    ),
+    ("process.env.SSHPASS = `${password}`;", 1, "code-template-literal"),
+    ('ENV["SSHPASS"] = `cat #{password_file}`.chomp', 1, "code-command-in-backquotes"),
     ('command = f"sshpass -p {shlex.quote(password)} ssh {target}"', 1, "code-f-string"),
     ('command = "sshpass -p {} ssh {}".format(password, target)', 1, "code-format"),
     ('command = "sshpass -p %s ssh %s" % (password, target)', 1, "code-percent"),
@@ -551,6 +727,7 @@ PASSES = [
     ('sshpass -p `cat "$PASSWORD_FILE"` ssh <user>@<host>', 1, "read-in-backquotes"),
     ('export SSHPASS="$(cat "$PASSWORD_FILE")"', 1, "read-value"),
     ('SSHPASS=$(pass show "$ENTRY") sshpass -e ssh <user>@<host>', 1, "read-of-a-store"),
+    ('PASSWORD="${SSHPASS:-$(cat "$PASSWORD_FILE")}"', 1, "read-as-the-default-of-the-variable"),
     # No place at all: the password comes from a file or from the environment.
     # 99999 is no port. It shows that the word behind the -p of ssh is not read.
     (
@@ -573,6 +750,45 @@ PASSES = [
         "`" + "true && " * 60 + "sshpass -p`/`SSHPASS=` are the forms of it.",
         2,
         "the-option-at-the-end-of-a-long-code-span",
+    ),
+    (
+        """The forms `sshpass
+-p`/`SSHPASS=` are read.""",
+        2,
+        "two-forms-named-in-code-spans-over-two-lines",
+    ),
+    (
+        """# Log in with `sshpass -p`
+ssh <user>@<host>""",
+        1,
+        "the-option-in-a-code-span-at-the-end-of-a-line",
+    ),
+    (
+        """Log in with sshpass -p
+
+The next paragraph.""",
+        1,
+        "the-option-at-the-end-of-a-paragraph",
+    ),
+    (
+        """    - sshpass
+    - python3""",
+        0,
+        "the-package-in-a-list",
+    ),
+    (
+        """command:
+  - sshpass
+  - -p
+  - $(DEVICE_PASSWORD)""",
+        0,
+        "a-yaml-list-of-arguments",
+    ),
+    (
+        """ RUN apt-get install -y sshpass curl
+-python3 -m pip install pytest""",
+        0,
+        "a-removed-line-of-a-patch-behind-another-word",
     ),
     ("- `SSHPASS`: the variable that `sshpass -e` reads", 0, "the-variable-named-in-a-note"),
     ("- `SSHPASS`: required", 0, "the-variable-in-a-code-span-and-one-word"),
@@ -597,6 +813,26 @@ PASSES = [
     ("echo ready |\n    cat", 0, "echo-piped-to-another-command-on-the-next-line"),
     ("Then `sudo reboot` the device.", 0, "sudo-inside-the-code-span-of-its-command"),
     ("Run `sudo` `reboot` then.", 0, "sudo-in-a-code-span-of-its-own"),
+    (
+        """It needs `sudo`
+`reboot` restarts the device then.""",
+        0,
+        "sudo-in-a-code-span-at-the-end-of-a-line",
+    ),
+    (
+        """It runs with sudo.
+`reboot` restarts the device then.""",
+        0,
+        "a-sentence-that-ends-in-sudo",
+    ),
+    (
+        """It runs with sudo
+
+`reboot` restarts the device then.""",
+        0,
+        "a-code-span-in-the-paragraph-behind-sudo",
+    ),
+    ("Run it with sudo\n```\nreboot\n```", 0, "a-code-block-behind-sudo"),
     ("Passwordless sudo: `yes` on this device.", 0, "a-word-behind-sudo-and-a-colon"),
     ("sudo `pwd`/install.sh", 0, "a-command-in-backquotes-behind-sudo"),
     ("The pseudo `value` and the non-sudo `value` are no sudo.", 0, "a-word-that-ends-in-sudo"),
@@ -642,10 +878,89 @@ UNREAD = [
         0,
         "options-added-in-a-later-statement",
     ),
+    (
+        """command:
+  - sshpass
+  - -p
+  - madeup0000""",
+        0,
+        "an-argument-list-of-yaml-with-one-element-on-each-line",
+    ),
     ('environment.put("SSHPASS", "madeup0000")', 0, "a-call-of-another-name"),
     ('reset_env("SSHPASS", "madeup0000")', 0, "a-call-whose-name-ends-like-a-known-one"),
     ("- name: SSHPASS\n  value: madeup0000", 0, "a-name-and-its-value-on-two-lines"),
     ('SSHPASS: str | None = "madeup0000"', 0, "a-declaration-whose-type-has-blanks"),
+    ("process.env.SSHPASS = `made-up 0000`;", 1, "several-words-in-backquotes"),
+    ('password = os.environ.get("SSHPASS") or "madeup0000"', 0, "a-default-behind-or"),
+    ('const password = process.env.SSHPASS || "madeup0000";', 0, "a-default-behind-two-bars"),
+    (
+        'const password = process.env.SSHPASS ?? "madeup0000";',
+        0,
+        "a-default-behind-two-question-marks",
+    ),
+    (
+        'password = os.environ.get("SSHPASS", "").strip() or "madeup0000"',
+        1,
+        "a-default-behind-a-further-call",
+    ),
+    # A line break inside a form that "Lines" at the top of the script does
+    # not list.
+    (
+        """echo
+madeup0000 | sudo -S true""",
+        0,
+        "echo-and-its-word-on-two-lines",
+    ),
+    (
+        """echo madeup0000
+| sudo -S true""",
+        0,
+        "a-pipe-that-begins-a-line-without-a-backslash",
+    ),
+    (
+        """echo madeup0000 | sudo
+-S true""",
+        0,
+        "sudo-and-its-option-on-two-lines",
+    ),
+    (
+        """sudo -S true <<<
+madeup0000""",
+        1,
+        "a-here-string-on-the-line-behind-its-sign",
+    ),
+    (
+        """process.env.SSHPASS =
+  "madeup0000";""",
+        1,
+        "the-value-on-the-line-behind-its-sign",
+    ),
+    (
+        """sshpass -p
+
+madeup0000 ssh <user>@<host>""",
+        1,
+        "an-empty-line-behind-the-option",
+    ),
+    (
+        """sudo password
+
+`madeup0000`""",
+        0,
+        "an-empty-line-inside-the-note",
+    ),
+    (
+        """ * Log in with sshpass -p
+ * madeup0000 ssh <user>@<host>""",
+        1,
+        "the-mark-of-a-comment-behind-the-option",
+    ),
+    (
+        """# sudo password
+# `madeup0000`""",
+        0,
+        "the-mark-of-a-comment-inside-the-note",
+    ),
 ]
 
 
@@ -847,7 +1162,12 @@ def test_a_failure_says_what_to_do_beyond_the_named_place(repository):
     assert result.returncode == 1
     assert "1 place, in 1 of 1 tracked file of 'HEAD'" in result.stdout
     assert "search each of these files for the same value" in result.stdout
-    assert "Take it out of the commit that holds it, not in a later commit" in result.stdout
+    # What to do differs with whether the commit is pushed. Before a push
+    # the commit itself is made anew. A pushed commit stays as it is.
+    assert "is not pushed yet, take it out of that commit, not in a later commit" in result.stdout
+    assert "If the commit is pushed, as the commits of a pull request are" in result.stdout
+    assert "Take it out of the files with a new commit" in result.stdout
+    assert "do not rewrite a pushed commit unless the owner of the repository" in result.stdout
     assert "says how to write the line so that it passes" in result.stdout
     assert MADE_UP[1] not in result.stdout + result.stderr
 

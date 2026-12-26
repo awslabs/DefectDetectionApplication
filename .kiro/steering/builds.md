@@ -205,26 +205,43 @@ of them. So:
   Before a push, run it on every commit that the push adds, which are the
   commits that no branch of `origin` holds yet:
   ```
-  for commit in $(git rev-list HEAD --not --remotes=origin); do
-    python3 .github/scripts/check_tracked_credentials.py "$commit" || break
-  done
+  (for commit in $(git rev-list HEAD --not --remotes=origin); do
+    python3 .github/scripts/check_tracked_credentials.py "$commit" || exit 1
+  done)
   ```
+  The loop stops at the first commit that fails and ends with status 1
+  then, so a `git push` that is chained behind it with `&&` does not run.
+  The brackets keep `exit 1` from ending your shell. With `break` in its
+  place the loop would end with status 0 whatever a run found.
+
+  The script comes with `main`, as the placeholders in the notes do. A
+  branch that does not have the script is older than both. Take `main`
+  into the branch first, and run the commands after that.
 - **When the check fails, or when you find a value in your own work:**
   1. Search the whole file, and every other file you changed, for the same
      value, and take it out everywhere. The check names one place. It does
      not see the value in a sentence, and a note often repeats it on the
      same line or on the next, for example as the password for `sudo`.
-  2. Take it out of the commit that holds it, not in a later commit. For
-     the last commit that is `git commit --amend`. For an earlier commit
-     that is not pushed yet, make the unpushed commits anew without the
-     value. A commit that only takes the value out, pushed together with
-     the commit that holds it, puts the value on GitHub while the check
-     passes.
+  2. If the commit that holds it is not pushed yet, take it out of that
+     commit, not in a later commit. For the last commit that is
+     `git commit --amend`. For an earlier commit, make the unpushed
+     commits anew without the value. A commit that only takes the value
+     out, pushed together with the commit that holds it, puts the value on
+     GitHub while the check passes. If the commit is pushed, the last
+     point of this section says what to do.
   3. Run the check again, on every commit that the push adds.
 
   If the check names a line that your work did not touch, the branch is
   older than the placeholder that `main` has in that line. Take `main` into
-  the branch, and do not edit the line by hand.
+  the branch, and do not edit the line by hand. The commits that you made
+  before that, and have not pushed yet, still hold the old line, so the
+  loop fails on them. That finding is not the commit's own: the commit did
+  not change the line, and the check names as many places in the same
+  files on the commit before it, `<commit>~1`. Leave such a commit as it
+  is: the line was pushed before it was made. Run the check on each of
+  those commits by itself instead. A commit that names more places than
+  the commit before it holds a value of its own, and the last commit of
+  the push has to pass.
 - **The check knows forms, not values.** It does not see a password in a
   sentence, in a URL or in the option of another program, and it sees no
   host name, address, port or login name at all. Keeping those out is this
@@ -233,7 +250,9 @@ of them. So:
   commit, without repeating the value. It counts as known from then on.
   Taking it out of the file does not take it out of the history, and a
   pushed commit is not rewritten without the user's word, so the password
-  has to be changed on every device that takes it.
+  has to be changed on every device that takes it. Take the value out of
+  the files with a new commit that writes the placeholder. That needs no
+  rewrite, and it is what the step judges.
 
 ## Security preservation gate: update baselines when you intentionally change a tracked file
 

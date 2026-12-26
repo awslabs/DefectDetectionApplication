@@ -50,10 +50,12 @@ The five forms. <password> marks the place that is judged:
        `"SSHPASS" => "<password>"`, `SSHPASS = "<password>"`,
        `SSHPASS: str = "<password>"` and
        dict(os.environ, SSHPASS="<password>");
-     - the argument behind the name in a call that sets the variable or
-       reads it with a default: os.putenv("SSHPASS", "<password>"), and so
-       with setenv, setdefault, set_var, SetEnvironmentVariable, getenv
-       and get, in any letter case.
+     - the argument behind the name in a call that sets the variable, or
+       that reads it and takes a default as its next argument:
+       os.putenv("SSHPASS", "<password>"), and so with setenv, setdefault,
+       set_var, SetEnvironmentVariable, getenv and get, in any letter case;
+     - the default that a shell gives the variable where it uses it:
+       `${SSHPASS:-<password>}` and `${SSHPASS:=<password>}`.
   3. What echo or printf writes into a pipe whose next command runs sudo
      with -S or --stdin, also through ssh, and also where the pipe ends its
      line: `echo <password> | sudo -S true`. And a here-string of such a
@@ -74,6 +76,17 @@ is. Form 5 is how a note names the password of sudo next to the command
 that logs in. Its position says less: a command or an option can stand
 there as well, and is then taken for a password (see below).
 
+Lines. A form is read on one line, with these exceptions. A backslash at
+the end of a line continues the command of sshpass, the words of echo or
+printf, and the line at the pipe. The elements of an argument list and the
+arguments of a call may stand on lines of their own. The command behind a
+pipe may stand on the next line. And in forms 1 and 5 one line break may
+stand between two words, with the indentation or the `>` of a quoted block
+of Markdown behind it: a note whose lines are wrapped breaks a command at
+any blank. So a line may end behind `sshpass`, behind one of its options
+and behind its -p, and in a note behind `sudo` and behind the word
+`password`. A finding names the line on which the password stands.
+
 What may stand in the place, and passes:
 
   - A placeholder in angle brackets: <password>.
@@ -90,16 +103,18 @@ What may stand in the place, and passes:
     no value either: "sshpass -p " + password.
   - A read from a file or from a command: "$(cat "$PASSWORD_FILE")", and
     a command in backquotes. One word in backquotes is no command: it is
-    the code span of a note around the value alone, and is judged as the
-    value. `sshpass -f <file>` and `sshpass -e` have no password option at
-    all.
+    the code span of a note around the value alone, or a string of program
+    code, as a template literal of TypeScript and a raw string of Go, and
+    is judged as the value. `sshpass -f <file>` and `sshpass -e` have no
+    password option at all.
   - Nothing, or asterisks, as a log writes a masked secret. Behind
     `SSHPASS:` also the null of YAML and the type of a string, as in
     `SSHPASS: str`, with which program code declares a field.
 
 Anything else is a literal and fails, also a word that looks like a stand-in,
 such as PASSWORD or changeme: a word can be a password. A default inside a
-variable, as in ${DEVICE_PASSWORD:-<password>}, is judged like the value.
+variable that stands in the place, as in ${DEVICE_PASSWORD:-<password>}, is
+judged like the value.
 
 A bare word as the value of SSHPASS. `SSHPASS = <word>` is an assignment of
 program code, where the word is a name, and also a line of a Makefile or an
@@ -129,12 +144,27 @@ Limits. The check does not know what a text means, so it does not see:
     where a quote of the same kind stands unpaired before it, on its line
     and behind the last backquote, as an apostrophe does: it reads as the
     end of a string of program code;
+  - a value of several words in backquotes: it reads as a command, also
+    where it is a string of program code;
+  - a default that program code gives SSHPASS in another way than as the
+    argument of one of the calls listed above: behind an operator, as in
+    os.environ.get("SSHPASS") or "<password>" and
+    process.env.SSHPASS || "<password>", and behind a further call;
+  - a form that reaches over the end of a line in another way than "Lines"
+    above says: echo or printf and its words on two lines, the pipe at the
+    beginning of the next line where no backslash ends the line before,
+    `sudo` and its -S on two lines, a here-string or the value of SSHPASS
+    on the line behind its sign, and, in forms 1 and 5, an empty line
+    between two words;
+  - forms 1 and 5 in a comment whose mark begins the second line: form 5
+    is not read there, and form 1 takes the mark for the word, so that
+    the `*` of a block comment passes and a `#` fails;
   - the spellings of the forms that are not listed above, among them a pipe
     with a further command or a redirection between echo and sudo, a
     here-document, options that are added to an argument list in a later
-    statement, a call of another name, a declaration whose type has
-    blanks, and a name and its value on two lines, as `name: SSHPASS` and
-    `value: <password>`;
+    statement, an argument list of YAML with one element on each line, a
+    call of another name, a declaration whose type has blanks, and a name
+    and its value on two lines, as `name: SSHPASS` and `value: <password>`;
   - the value of a variable of any other name than SSHPASS;
   - a host name, an address, a port or a login name;
   - a file that does not write the words of the forms in ASCII letters, as
@@ -149,8 +179,13 @@ file has to be searched for the same value.
 What the check reads more strictly than a reader would, and how to write it.
 No line and no file can be exempted from the check:
 
-  - A word behind `sshpass -p` in a sentence is taken for a password. Put
-    the option into a code span of its own: `sshpass -p`.
+  - A word behind `sshpass -p` in a sentence is taken for a password. So
+    is the first word of the next line where the option ends its line,
+    also the `#` of a comment or the `-` of a list that begins that line.
+    Put the option into a code span of its own: `sshpass -p`.
+  - A line that begins with -p, behind a line that ends in the word
+    sshpass, is taken for the password option, as the removed line of a
+    patch can be. Put another word at the end of the line before.
   - One word behind `SSHPASS:` is taken for the value. In a list of
     variables, put the name into a code span, or write more than one word
     behind the colon.
@@ -159,8 +194,9 @@ No line and no file can be exempted from the check:
     its password from that input. Leave out the -S, as in
     `echo 3 | sudo tee <file>`.
   - One word in a code span behind `sudo` is taken for the password, also a
-    command or an option. Put `sudo` into the code span with it:
-    `sudo reboot`.
+    command or an option, and also at the beginning of the next line where
+    `sudo` ends its line. Put `sudo` into the code span with it, as in
+    `sudo reboot`, or into a code span of its own.
   - A quoted word as the default of a call that reads SSHPASS is taken for
     a password. Give None or the empty string as the default.
   - An expression as the value of SSHPASS that does not have the form
@@ -224,12 +260,19 @@ FILLED_IN = re.compile(
     re.VERBOSE,
 )
 
-# A default inside a variable: ${NAME:-default}, ${NAME:=default}.
-DEFAULT = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=](?P<default>[^{}\n]*)\}")
+# A default inside a variable: ${NAME:-default}, ${NAME:=default}. The
+# default may hold a variable in braces of its own. %s is the name.
+DEFAULT_OF = r"\$\{%s:?[-=](?P<default>(?:[^{}\n]|\{[^{}\n]*\})*)\}"
+DEFAULT = re.compile(DEFAULT_OF % "[A-Za-z_][A-Za-z0-9_]*")
 
-# Blanks between the words of a command, a line continued with a backslash
-# included.
-BLANKS = re.compile(r"(?:[ \t]|\\\r?\n)+")
+# One line break between two words, with the indentation or the `>` of a
+# quoted block of Markdown behind it. A note whose lines are wrapped breaks a
+# command at any blank.
+LINE_BREAK = r"\r?\n[ \t>]*"
+
+# Blanks between the words of a command: a line continued with a backslash
+# included, and one line break of a wrapped note.
+BLANKS = re.compile(r"(?:[ \t]|\\\r?\n)+(?:%s)?|%s" % (LINE_BREAK, LINE_BREAK))
 
 # The quote that may open a word. Backslashes stand before it where the
 # command is itself inside a string: "sshpass -p \"$DEVICE_PASSWORD\" ssh".
@@ -261,14 +304,18 @@ LIST_FOLLOWS = re.compile(r"[\"']\s*(?:,|\]\s*\+)")
 # the next comma or closing bracket. Before it stands a comma, also with the
 # bracket that opens a list of the options alone, as in
 # spawn("sshpass", ["-p", password]), or the `] + [` between two lists.
+# One word in backquotes is a string as well, as a template literal of
+# TypeScript and a raw string of Go. Several words in backquotes are a
+# command, and so an expression.
 ELEMENT = re.compile(
     r"""
     \s*(?:,|\]\s*\+)\s*(?:[\[(]\s*)?
-    (?: [A-Za-z]{0,2}(?P<quote>["'])(?P<string>[^\n]{0,%d}?)(?P=quote)
+    (?: [A-Za-z]{0,2}(?P<quote>["'`])
+        (?P<string>(?<=`)[^`\s]{1,%d}|(?<!`)[^\n]{0,%d}?)(?P=quote)
       | (?P<expression>[^\s,"'\])][^,\n\])]{0,%d})
     )
     """
-    % (REACH, REACH),
+    % (REACH, REACH, REACH),
     re.VERBOSE,
 )
 
@@ -339,6 +386,10 @@ SSHPASS_SET = re.compile(
 # The older form of ENV in a Dockerfile: the name, a blank, and the value.
 SSHPASS_ENV = re.compile(r"^[ \t]*ENV[ \t]+SSHPASS[ \t]+(?=\S)", re.MULTILINE)
 
+# The default that a shell gives SSHPASS where it uses the variable, also
+# outside an assignment, as in : "${SSHPASS:=<password>}".
+SSHPASS_DEFAULT = re.compile(DEFAULT_OF % "SSHPASS")
+
 # The commands whose words go into a pipe.
 WRITER = re.compile(r"(?<![\w-])(?P<command>echo|printf)(?=[ \t])")
 
@@ -376,10 +427,13 @@ OPERATOR = re.compile(r"[|;&\n]")
 # The password of sudo as a note names it: the word sudo, also with the word
 # password, passwd or pw behind it, and then one word in a code span of its
 # own. A path or a word directly behind the span makes it a command in
-# backquotes, as in sudo `pwd`/install.sh.
+# backquotes, as in sudo `pwd`/install.sh. Between two of the words one line
+# break may stand in the place of the blanks, or behind them.
+NOTE_BLANKS = r"(?:[ \t]+(?:%s)?|%s)" % (LINE_BREAK, LINE_BREAK)
 SUDO_NAMED = re.compile(
-    r"(?<![\w-])(?i:sudo)[ \t]+(?:(?i:password|passwd|pw)(?:[ \t]*[:=]|[ \t]+is)?[ \t]*)?"
-    r"`(?P<value>[^`\s]{1,%d})`(?![\w/])" % REACH
+    r"(?<![\w-])(?i:sudo)%(blanks)s"
+    r"(?:(?i:password|passwd|pw)(?:[ \t]*[:=]|%(blanks)sis)?(?:%(blanks)s)?)?"
+    r"`(?P<value>[^`\s]{1,%(reach)d})`(?![\w/])" % {"blanks": NOTE_BLANKS, "reach": REACH}
 )
 
 
@@ -458,11 +512,12 @@ def ends_a_string(text, opening):
     return bool(follows_behind) and behind in opened
 
 
-def value_at(text, position):
+def value_at(text, position, command=None):
     """Return the text that stands as a value at `position`.
 
     The empty string is returned where no value stands, and where a command
-    or program code supplies it when it runs.
+    or program code supplies it when it runs. `command` is where the
+    command of the value begins, when that may be on the line before.
     """
     opening = OPENING.match(text, position)
     start = opening.end()
@@ -471,10 +526,12 @@ def value_at(text, position):
     if text.startswith("`", start):
         # A backquote here ends the code span of a note in which the command
         # stands, or it begins a command, which has blanks in it, or it
-        # begins a code span around the value alone.
+        # begins a code span around the value alone. The code span of the
+        # command opens on the line on which the command begins.
         end = text.find("`", start + 1, start + REACH)
         value = text[start + 1 : end] if end != -1 else " "
-        in_code_span = text.count("`", line_start(text, start), start) % 2
+        opens = line_start(text, start if command is None else command)
+        in_code_span = text.count("`", opens, start) % 2
         return "" if in_code_span or re.search(r"\s", value) else value.rstrip(".,;:")
     if opening.group("quote") and ends_a_string(text, opening):
         return ""
@@ -494,6 +551,10 @@ def argument_of_p(text, position):
         if not blanks or not text.startswith("-", blanks.end()):
             return None
         position = blanks.end() + 1
+        if not text[position : position + 1].strip():
+            # A dash by itself is no option. It is the mark of a list item
+            # where the next line begins with it.
+            return None
         while text[position : position + 1] and text[position] in SSHPASS_FLAGS:
             position += 1
         letter = text[position : position + 1]
@@ -559,14 +620,15 @@ def in_a_call(text, position):
 def value_in_code(text, position):
     """Judge the value that program code gives SSHPASS at `position`.
 
-    A quoted string is judged like any value. Anything else is an
-    expression when it has the form of one, and a literal when it has not,
-    as the word behind the sign in a Makefile or an INI file.
+    A quoted string is judged like any value, and so is one word in
+    backquotes. Anything else is an expression when it has the form of one,
+    and a literal when it has not, as the word behind the sign in a
+    Makefile or an INI file.
     """
     prefix = STRING_PREFIX.match(text, position)
     if prefix:
         position = prefix.end()
-    if OPENING.match(text, position).group("quote"):
+    if OPENING.match(text, position).group("quote") or text.startswith("`", position):
         return is_literal(value_at(text, position))
     word = BARE_WORD.match(text, position, position + REACH).group()
     return is_literal(word.rstrip(".:\\")) and not EXPRESSION.match(text, position)
@@ -597,6 +659,9 @@ def value_of_sshpass(text, assignment):
         line_end = text.find("\n", position, position + REACH)
         rest = text[position : line_end if line_end != -1 else position + REACH]
         rest = re.split(r"\s#", rest)[0].strip()
+        if re.fullmatch(r"`[^`]+`", rest):
+            # The code span of a note around the value alone.
+            rest = rest[1:-1]
         if not is_literal(rest) or NO_VALUE.fullmatch(rest):
             return False
         return None if re.search(r"\s", rest) or rest.endswith(",") else True
@@ -674,15 +739,20 @@ def places(text):
         else:
             position = argument_of_p(text, command.end())
             if position is not None:
-                yield position, SSHPASS_OPTION, is_literal(value_at(text, position))
+                value = value_at(text, position, command.start())
+                yield position, SSHPASS_OPTION, is_literal(value)
 
     for assignment in SSHPASS_ASSIGNED.finditer(text):
         literal = value_of_sshpass(text, assignment)
         if literal is not None:
             yield assignment.end(), SSHPASS_VALUE, bool(literal)
 
+    for variable in SSHPASS_DEFAULT.finditer(text):
+        default = variable.group("default")
+        yield variable.start("default"), SSHPASS_VALUE, is_literal(default)
+
     for call in SSHPASS_SET.finditer(text):
-        # In a call only a quoted string is a literal.
+        # In a call only a string is a literal.
         value = ELEMENT.match(text, call.end())
         if value and value.group("string") is not None:
             yield value.start("string"), SSHPASS_VALUE, is_literal(value.group("string"))
@@ -848,9 +918,13 @@ def main(argv=None):
             "- Then search each of these files for the same value and take it out everywhere. "
             "A finding names one place, and a note often repeats the password near the "
             "command, in a sentence that the check does not see.\n"
-            "- Take it out of the commit that holds it, not in a later commit: what is "
-            "pushed stays in the history. A password that has been pushed counts as known "
-            "and has to be changed where it is used.\n"
+            "- If the commit that holds it is not pushed yet, take it out of that commit, "
+            "not in a later commit: what is pushed stays in the history.\n"
+            "- If the commit is pushed, as the commits of a pull request are, the password "
+            "counts as known and has to be changed where it is used. Tell the person who "
+            "is responsible for it, without repeating the value. Take it out of the files "
+            "with a new commit, and do not rewrite a pushed commit unless the owner of the "
+            "repository says so.\n"
             "- If no password stands at a named place, the top of "
             ".github/scripts/check_tracked_credentials.py says how to write the line so "
             "that it passes. It lists the forms and what passes, and the rule is in "
