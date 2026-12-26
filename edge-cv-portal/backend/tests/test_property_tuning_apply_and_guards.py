@@ -1187,10 +1187,16 @@ def test_property_requests_and_jobs_carry_only_images_and_prompts(
         manifest_bytes = world.read_object(llm_run["manifestKey"])
         manifest = json.loads(manifest_bytes)
         assert set(manifest) <= REF_MANIFEST_KEYS, set(manifest)
+        # The Prompt_Set under the Portal's names, and its system prompt
+        # and token budget also under the node's names, which a
+        # LocalServer reads them by.
         assert manifest["promptSet"] == {"prompt": candidate["prompt"],
                                         "systemPrompt":
                                             candidate["systemPrompt"],
-                                        "maxTokens": max_tokens}
+                                        "maxTokens": max_tokens,
+                                        "system_prompt":
+                                            candidate["systemPrompt"],
+                                        "max_tokens": max_tokens}
         llm_parameters = [node for node in document["nodes"]
                           if node["id"] == LLM_NODE_ID][0]["parameters"]
         expected_parameters = dict(llm_parameters)
