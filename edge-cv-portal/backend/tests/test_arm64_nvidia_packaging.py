@@ -20,11 +20,15 @@ variant and on no other. The twin of this file for the x86 GPU build is
    (Requirement 8.5): a workflow for ``arm64_nvidia`` is refused while its
    model has a JetPack 7 component only, and the other way round.
 4. **Property 7: Unverified features are refused** (Requirement 9.2): a
-   workflow with a stream camera node, an RF-DETR-Seg model or a
-   ``layout_check`` node is refused for ``arm64_nvidia`` with that
-   feature's unsupported-architecture code, before anything is registered,
-   under the floors compute-stack.ts deploys. The same workflow without the
-   feature, and the same feature for a verified architecture, package.
+   workflow with an RF-DETR-Seg model or a ``layout_check`` node is refused
+   for ``arm64_nvidia`` with that feature's unsupported-architecture code,
+   before anything is registered, under the floors compute-stack.ts
+   deploys. The same workflow without the feature packages.
+5. The stream camera floor (Requirement 9.5): a stream camera workflow
+   packages for ``arm64_nvidia`` under the floors compute-stack.ts deploys,
+   alone and together with ``arm64_jp7``, and so does a workflow whose only
+   feature node is a scene analytics node, since task 17 entered the
+   architecture in that floor.
 
 The map-level and gate-level cases are in ``test_arm64_nvidia_vocabulary.py``.
 
@@ -204,11 +208,11 @@ def package_and_publish(stack, usecase, record, gg, monkeypatch, targets,
     return body
 
 
-def workflow_artifact(stack, workflow_id, arch, member):
+def workflow_artifact(stack, workflow_id, arch, member, bucket=BUCKET):
     """One JSON member of the workflow artifact packaged for ``arch``."""
     key = (f"{COMPONENTS_ROOT}/{workflow_id}/1/1.0.0/"
            f"{arch}/workflow-{arch}.zip")
-    body = stack.s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+    body = stack.s3.get_object(Bucket=bucket, Key=key)["Body"].read()
     with zipfile.ZipFile(io.BytesIO(body)) as zf:
         return json.loads(zf.read(member).decode("utf-8"))
 
@@ -487,15 +491,19 @@ def published_model_record(name, detection_arch, model_type):
     }
 
 
-def model_definition(model_name, with_layout=False):
+def model_definition(model_name, with_layout=False, with_counter=False):
     """folder -> model_inference -> capture, plus a layout_check node on the
-    model's output when ``with_layout``."""
+    model's output when ``with_layout``, and with a detection_counter node
+    between the model and the capture when ``with_counter``."""
     nodes = [
         ("src", "folder_source", {"location": "/aws_dda/batch-input/"}),
         ("inf", "model_inference", {"modelName": model_name}),
         ("cap", "capture", {"output_path": "/aws_dda/captures"}),
     ]
     connections = [("src", "inf"), ("inf", "cap")]
+    if with_counter:
+        nodes.insert(2, ("count", "detection_counter", {}))
+        connections[1:] = [("inf", "count"), ("count", "cap")]
     if with_layout:
         nodes.append(("layout", "layout_check", {"expected_regions": _REGIONS}))
         connections.append(("inf", "layout"))
@@ -538,36 +546,6 @@ def assert_refused(harness, payload, status, code, **finding_fields):
 
 class TestUnverifiedFeaturesAreRefused:
     """**Property 7: Unverified features are refused.**"""
-
-    def test_stream_workflow(self, env, stack, usecase, monkeypatch):
-        # Validates: Requirements 9.2
-        harness = BindingPointsEnv(env, stack.workflow, monkeypatch,
-                                   stream_definition())
-        status, payload = harness.package([ARCH])
-        assert_refused(harness, payload, status,
-                       "STREAM_CAMERAS_UNSUPPORTED_ARCH", nodeIds=["stream"])
-
-    def test_stream_workflow_with_jetpack_7_is_refused_for_arm64_nvidia_only(
-            self, env, stack, usecase, monkeypatch):
-        """Requested together with a verified architecture, the request is
-        still refused, and the finding names arm64_nvidia alone."""
-        # Validates: Requirements 9.2
-        harness = BindingPointsEnv(env, stack.workflow, monkeypatch,
-                                   stream_definition())
-        status, payload = harness.package(["arm64_jp7", ARCH])
-        assert_refused(harness, payload, status,
-                       "STREAM_CAMERAS_UNSUPPORTED_ARCH", nodeIds=["stream"])
-
-    def test_stream_workflow_packages_for_jetpack_7(self, env, stack, usecase,
-                                                    monkeypatch, deployed):
-        """The refusal is the missing floor entry: the same workflow
-        packages for arm64_jp7, whose build is verified."""
-        # Validates: Requirements 9.2, 13.1
-        harness = BindingPointsEnv(env, stack.workflow, monkeypatch,
-                                   stream_definition())
-        status, payload = harness.package(["arm64_jp7"])
-        assert status == 201, payload
-        assert harness.version_item()["has_stream_features"] is True
 
     def test_seg_workflow(self, env, stack, usecase, monkeypatch):
         # Validates: Requirements 9.2
@@ -626,3 +604,90 @@ class TestUnverifiedFeaturesAreRefused:
         assert item["has_rfdetr_seg_model"] is False
         assert item["has_layout_check"] is False
         assert list(item["packaged_architectures"]) == [ARCH]
+
+
+# ===========================================================================
+# 5. The stream camera floor carries arm64_nvidia, through the handler
+# ===========================================================================
+
+STREAM_URLS = {
+    "rtsp_camera_source": "rtsp://10.0.0.5:554/s1",
+    "rtmp_stream_source": "rtmp://10.0.0.5:1935/live/s1",
+}
+
+
+def stream_harness(env, stack, monkeypatch, node_type):
+    """source -> capture, with a URL of the node type's own scheme."""
+    definition = stream_definition(node_type)
+    definition["nodes"][0]["parameters"]["url"] = STREAM_URLS[node_type]
+    return BindingPointsEnv(env, stack.workflow, monkeypatch, definition)
+
+
+def registered_recipe(harness):
+    """The recipe of the component version the handler registered."""
+    return json.loads(harness.greengrass.create_component_version
+                      .call_args.kwargs["inlineRecipe"])
+
+
+class TestStreamCameraWorkflowPackages:
+    """Task 17 entered ``arm64_nvidia: 1.0.0`` in the stream camera floor."""
+
+    @pytest.mark.parametrize("node_type", sorted(STREAM_URLS))
+    def test_stream_workflow_packages_for_arm64_nvidia(
+            self, env, stack, usecase, monkeypatch, node_type):
+        """An RTSP and an RTMP workflow package for arm64_nvidia alone and
+        depend on the arm64Nvidia LocalServer from 1.0.0 on."""
+        # Validates: Requirements 8.1, 9.5
+        harness = stream_harness(env, stack, monkeypatch, node_type)
+        status, payload = harness.package([ARCH])
+        assert status == 201, payload
+        item = harness.version_item()
+        assert item["has_stream_features"] is True
+        assert list(item["packaged_architectures"]) == [ARCH]
+        recipe = registered_recipe(harness)
+        assert JP7_LOCAL_SERVER not in recipe["ComponentDependencies"]
+        assert recipe["ComponentDependencies"][LOCAL_SERVER][
+            "VersionRequirement"] == ">=1.0.0"
+        assert list(local_server_dependencies(recipe)) == [LOCAL_SERVER]
+
+    def test_stream_workflow_packages_with_jetpack_7(
+            self, env, stack, usecase, monkeypatch):
+        """Packaged for both, the recipe names no LocalServer, and each
+        architecture's manifest carries its own floor: the stream camera
+        floor of arm64_jp7 and of arm64_nvidia."""
+        # Validates: Requirements 8.1, 9.5, 13.1
+        harness = stream_harness(env, stack, monkeypatch, "rtsp_camera_source")
+        status, payload = harness.package(["arm64_jp7", ARCH])
+        assert status == 201, payload
+        item = harness.version_item()
+        assert item["has_stream_features"] is True
+        assert sorted(item["packaged_architectures"]) == ["arm64_jp7", ARCH]
+        assert local_server_dependencies(registered_recipe(harness)) == {}
+        for arch, floor in (("arm64_jp7", "1.0.52"), (ARCH, "1.0.0")):
+            manifest = workflow_artifact(
+                stack, harness.workflow_id, arch, "manifest.json",
+                bucket=harness.usecase_bucket)
+            assert manifest["targetArch"] == arch
+            assert manifest["minLocalServerVersion"] == floor
+
+    def test_scene_analytics_workflow_packages_for_arm64_nvidia(
+            self, env, stack, usecase, monkeypatch):
+        """The floor covers the scene analytics nodes as well. A workflow
+        whose only feature node is a detection counter, behind a detector
+        and with no stream source, packages for arm64_nvidia as a stream
+        feature workflow."""
+        # Validates: Requirements 8.1, 9.5
+        harness = feature_harness(
+            env, stack, monkeypatch,
+            model_definition("car-count", with_counter=True),
+            published_model_record("car-count", "rf_detr",
+                                   "object_detection"))
+        status, payload = harness.package([ARCH])
+        assert status == 201, payload
+        item = harness.version_item()
+        assert item["has_stream_features"] is True
+        assert list(item["packaged_architectures"]) == [ARCH]
+        recipe = registered_recipe(harness)
+        assert recipe["ComponentDependencies"][LOCAL_SERVER][
+            "VersionRequirement"] == ">=1.0.0"
+        assert list(local_server_dependencies(recipe)) == [LOCAL_SERVER]

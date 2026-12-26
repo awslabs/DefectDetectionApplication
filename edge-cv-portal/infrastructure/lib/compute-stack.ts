@@ -807,20 +807,34 @@ export class ComputeStack extends cdk.Stack {
     // and Scene_Analytics_Nodes. The Component_Packager
     // (WorkflowPackagingHandler) and the pre-submit deployment gate
     // (DeploymentsHandler) read this one literal, so they cannot disagree.
-    // Each value is the first LocalServer build verified on hardware with the
-    // feature and its task 28 fixes (spec task 26.3, 2026-10-02): JP5 on a
-    // MIC-730, JP6 on an AGX Orin, JP7 on a Jetson Thor, and amd64 on an x86
-    // workstation (x86_64, which runs aws.edgeml.dda.LocalServer.amd64).
+    // The values of arm64_jp5, arm64_jp6, arm64_jp7 and x86_64 are each the
+    // first LocalServer build verified on hardware with the feature and its
+    // task 28 fixes (spec task 26.3, 2026-10-02): JP5 on a MIC-730, JP6 on an
+    // AGX Orin, JP7 on a Jetson Thor, and amd64 on an x86 workstation
+    // (x86_64, which runs aws.edgeml.dda.LocalServer.amd64).
+    // arm64_nvidia is aws.edgeml.dda.LocalServer.arm64Nvidia 1.0.0, the build
+    // that ran the feature on the Reference_Device of the
+    // arm64-nvidia-support spec (Requirements 9.2 and 9.5 there, task 17).
+    // The verification record is
+    // .kiro/specs/arm64-nvidia-support/verification-notes.md, "Task 17". It
+    // carries a limit: with the device as the run found it, the backend
+    // crashed twice under a continuous workflow, each time at a step of the
+    // device's wall clock during a model call, and the checks of deployed
+    // workflows passed with the device's time service stopped. The fault is
+    // in the model runtime of 1.0.0 and is not fixed. Every workflow with a
+    // model makes the same call, so it is not specific to this feature. The
+    // owner decided on 2026-12-25 that the entry stays with the limit
+    // recorded (owner-decision-floor-2026-12-25.md in the record's evidence
+    // folder). The fault is tracked in
+    // .kiro/specs/triton-python-stub-clock-step-crash/bugfix.md.
+    // Every build of that lineage is newer than the feature and its task 28
+    // fixes, so the entry equals the lineage floor.
     // arm64_cpu is left out on purpose (owner decision 2026-09-30: skip plain
     // arm64 for now): it has no build target or test device yet. x86_64_nvidia
     // is left out too: its workflows depend on
     // aws.edgeml.dda.LocalServer.amd64Nvidia, a separate version lineage with
     // no build verified for the feature (x86_64's 1.0.47 is a .amd64
-    // version). arm64_nvidia is left out as well: no
-    // aws.edgeml.dda.LocalServer.arm64Nvidia build has run the feature on
-    // the Reference_Device of the arm64-nvidia-support spec (Requirement
-    // 9.2 there); its entry is added in the change that names the
-    // verification record (Requirement 9.5).
+    // version).
     // An architecture missing from the map FAILS CLOSED: a workflow
     // that uses the new node types is rejected for it with
     // STREAM_CAMERAS_UNSUPPORTED_ARCH. The map must cover exactly
@@ -835,6 +849,7 @@ export class ComputeStack extends cdk.Stack {
         arm64_jp5: '1.0.51',
         arm64_jp6: '1.0.74',
         arm64_jp7: '1.0.52',
+        arm64_nvidia: '1.0.0',
         x86_64: '1.0.47',
       }),
     };

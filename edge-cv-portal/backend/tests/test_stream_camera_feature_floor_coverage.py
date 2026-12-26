@@ -85,11 +85,6 @@ UNVERIFIED_STREAM_ARCHES = {
         "aws.edgeml.dda.LocalServer.amd64Nvidia, a separate version lineage "
         "with no build verified for the feature; spec task 26.3 verified the "
         ".amd64 build (1.0.47) on the Dell and checked no amd64Nvidia build"),
-    "arm64_nvidia": (
-        "arm64-nvidia-support Requirement 9.2: no build of "
-        "aws.edgeml.dda.LocalServer.arm64Nvidia has been verified on the "
-        "Reference_Device for the feature; task 17 of that spec enters the "
-        "floor after a device run and names the verification record"),
 }
 
 #: Semantic version shape every floor value must carry (plain N.N.N).
