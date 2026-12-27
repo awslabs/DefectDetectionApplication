@@ -13,13 +13,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# run-scenarios.sh <image> <fixed|unfixed> [output directory]
+# run-scenarios.sh <image> <fixed|unfixed|reload> [output directory]
 #
 # Runs the scenarios of README.md against the LocalServer backend image
 # <image>, one after the other, and compares each with what an image with the
 # fix (fixed) or without it (unfixed) shows. The harness's output of each
 # scenario goes to <output directory>/<scenario>.txt (default: a new
 # directory under /tmp).
+#
+# `reload` runs two other scenarios against an image with the fix: the stub
+# is ended, and the LocalServer backend loads the model again by itself. The
+# backend is the image's own, or the source tree that BACKEND_SRC names.
 #
 # Exit status: 0 when every scenario shows what is expected of that kind of
 # image. With `unfixed` that means that the fault is reproduced. 1 otherwise.
@@ -31,10 +35,10 @@
 # ended after LIMIT_S seconds (default 150) and reads `exit docker-137`.
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[ $# -ge 2 ] || { echo "usage: run-scenarios.sh <image> <fixed|unfixed> [output directory]" >&2; exit 64; }
+[ $# -ge 2 ] || { echo "usage: run-scenarios.sh <image> <fixed|unfixed|reload> [output directory]" >&2; exit 64; }
 image=$1
 kind=$2
-case "$kind" in fixed|unfixed) ;; *) echo "run-scenarios.sh: fixed or unfixed, not '$kind'" >&2; exit 64 ;; esac
+case "$kind" in fixed|unfixed|reload) ;; *) echo "run-scenarios.sh: fixed, unfixed or reload, not '$kind'" >&2; exit 64 ;; esac
 out=${3:-$(mktemp -d /tmp/triton-clock-step.XXXXXX)}
 mkdir -p "$out"
 
@@ -49,19 +53,26 @@ kill|RUNS=14 GAP_S=0.45 KILL_AT=4 RELOAD_AT=9
 freeze|RUNS=14 GAP_S=0.3 FREEZE_AT=3,6,9,12 HOLD_S=2.5
 freeze-stub-first|RUNS=14 GAP_S=0.3 FREEZE_AT=3,6,9,12 HOLD_S=2.5 FREEZE_STUB_FIRST=1
 '
+# The scenarios of `reload`: no model is loaded again by the harness.
+[ "$kind" = reload ] && scenarios='
+stall-reload|RUNS=40 GAP_S=0.5 STALL_AT=4 HOLD_S=2.5 AUTO_RELOAD=1
+kill-reload|RUNS=40 GAP_S=0.5 KILL_AT=4 AUTO_RELOAD=1
+'
 
 count() { grep -a -c -- "$1" "$2"; }
 
 # expect <scenario> <file>: prints the verdict, returns 0 when it holds.
 expect() {
     local name=$1 file=$2
-    local completed failed status cut ended retrieve
+    local completed failed status cut ended retrieve last again
     completed=$(count ' run [0-9]* completed in ' "$file")
     failed=$(count ' run [0-9]* FAILED after ' "$file")
     status=$(grep -a '^exit=' "$file" | tail -n 1 | cut -d= -f2)
     cut=$(count '1 wait cut short' "$file")
     ended=$(count 'It was ended when it stopped answering' "$file")
     retrieve=$(count 'Failed to retrieve the response error' "$file")
+    last=$(grep -a ' done: ' "$file" | tail -n 1 | sed -n 's/.*, last failed run: \([0-9]*\);.*/\1/p')
+    again=$(count 'is READY again .* after its stub was ended' "$file")
     local verdict="FAIL" note=""
     case "$kind:$name" in
         fixed:plain|unfixed:plain)
@@ -90,6 +101,10 @@ expect() {
         unfixed:kill|unfixed:freeze|unfixed:freeze-stub-first)
             note="recorded, not judged"
             verdict="ok (not judged)" ;;
+        reload:stall-reload|reload:kill-reload)
+            # 40 runs: the last failed run is not among the last ten.
+            note="the run in which the stub is ended fails, the backend loads the model again by itself, and the last ten runs complete; last failed run: ${last:-none}"
+            [ "$failed" -ge 1 ] && [ "${last:-40}" -le 30 ] && [ "$status" = 0 ] && [ "$again" -ge 1 ] && verdict="ok" ;;
     esac
     printf '%-18s completed %-3s failed %-3s exit %-10s %s%s\n' "$name" "$completed" "$failed" "${status:-?}" "$verdict" "${note:+  [$note]}"
     [ "$verdict" != "FAIL" ]
