@@ -71,10 +71,15 @@ takes the steps above unchanged:
   the key replaced by ``***``. The raw answer is recorded through the
   same mask, and the verdict is parsed from the answer as it came.
 - **The settings** (:meth:`JobRunner._resolve_nibbler_parameters`) are
-  the manifest's, then the node's as registered on this device (which
-  name the server), then the Candidate's four fields: the prompt, the
-  system prompt, ``max_tokens`` and ``reasoning_effort``, under the
-  node's setting name or under the name the Tuning_API keeps.
+  the manifest's without the server address, the model and the key
+  file, then the node's as registered on this device, then the
+  Candidate's four fields: the prompt, the system prompt,
+  ``max_tokens`` and ``reasoning_effort``, under the node's setting
+  name or under the name the Tuning_API keeps. The server address, the
+  model and the key file are the registered node's alone: the manifest
+  holds the Portal's latest definition, which need not be the one
+  deployed to this device. A device that has not registered the node
+  fails the job before it sends a request.
 - **The early stop.** A failure of the server is the sample's outcome
   and the job goes on. After
   :data:`NIBBLER_MAX_CONSECUTIVE_CONNECT_FAILURES` invocations in a row
@@ -180,6 +185,11 @@ _NIBBLER_PROMPT_SET_FIELDS = (
     ("max_tokens", "maxTokens"),
     ("reasoning_effort", "reasoningEffort"),
 )
+
+#: The settings of a ``nibbler_inference`` node that name its Nibbler
+#: server and the key that server asks for. A job takes them from this
+#: device's registration of the node and never from the manifest.
+_NIBBLER_REGISTERED_ONLY_SETTINGS = ("base_url", "model", "api_key_file")
 
 #: Repeats per sample are bounded to 1..3 (Requirement 6.7). The Portal
 #: enforces the bound; the device clamps defensively so a malformed
@@ -1233,11 +1243,11 @@ class JobRunner:
 
         Layered, later entries replacing earlier ones:
 
-        1. the manifest's ``nodeParameters``, the fallback for a workflow
-           this device does not have registered;
-        2. the node's settings as registered on this device, so the
-           replay goes to the server this device reaches, with its
-           ``base_url``, its ``model`` and its ``api_key_file``;
+        1. the manifest's ``nodeParameters`` without ``base_url``,
+           ``model`` and ``api_key_file``
+           (:data:`_NIBBLER_REGISTERED_ONLY_SETTINGS`);
+        2. the node's settings as registered on this device
+           (:meth:`_registered_nibbler_settings`);
         3. the Candidate's four fields from ``promptSet``: the prompt
            (``prompt_template`` or ``prompt``), the system prompt
            (``system_prompt`` or ``systemPrompt``), the token budget
@@ -1251,15 +1261,29 @@ class JobRunner:
            value as it is;
         4. ``anomaly_mode`` true, as for every Device_Score_Job.
 
+        The server address, the model and the key file are never read
+        from the manifest. The manifest holds the Portal's latest
+        definition, which need not be the one deployed to this device,
+        and a replay posts the sample pictures to that address with the
+        content of that file as its Bearer token. The three are the
+        registered node's. Where the registered node names none, the
+        request builder's default applies, as in a run of that node.
+
+        Raises ``ValueError`` with the reason when this device has not
+        registered the node or its registrations cannot be read
+        (:meth:`_registered_nibbler_settings`). The job then fails as a
+        whole, before a request is sent.
+
         No ``modelName`` is required: the request builder has a default
         for the address and for the model.
         """
-        parameters: Dict[str, Any] = dict(manifest.node_parameters)
-        registered = self.registered_parameters(
-            manifest.workflow_id, manifest.node_id,
-            NODE_TYPE_NIBBLER_INFERENCE)
-        if registered:
-            parameters.update(registered)
+        registered = self._registered_nibbler_settings(manifest)
+        parameters: Dict[str, Any] = {
+            name: value
+            for name, value in manifest.node_parameters.items()
+            if name not in _NIBBLER_REGISTERED_ONLY_SETTINGS
+        }
+        parameters.update(registered)
         prompt_set = manifest.prompt_set
         for setting, portal_name in _NIBBLER_PROMPT_SET_FIELDS:
             value = prompt_set.get(setting)
@@ -1270,14 +1294,75 @@ class JobRunner:
         parameters["anomaly_mode"] = True
         return parameters
 
-    def registered_parameters(
-        self,
-        workflow_id: str,
-        node_id: str,
-        node_type: str = NODE_TYPE_LLM_INFERENCE,
+    def _registered_nibbler_settings(
+        self, manifest: JobManifest
     ) -> Dict[str, Any]:
-        """The parameters of the node of ``node_type`` from this device's
-        newest registration of the workflow, or ``{}``.
+        """The settings of the manifest's node as this device has it
+        registered.
+
+        The query of :meth:`registered_parameters`: this device's
+        registrations of the workflow, the newest first, and of these
+        the first whose ``workflow.json`` holds the node under the
+        manifest's id as a ``nibbler_inference`` node in anomaly mode.
+        Unlike that method this one is not contained: a job for a
+        ``nibbler_inference`` node has no other source for its server
+        address, its model and its key file. It raises ``ValueError``
+        with the reason the job is reported with:
+
+        - no registration holds the node: the workflow is not registered
+          on this device, or it is registered with the node under
+          another id, as another type or in freeform mode;
+        - the registrations could not be read. The reason names the
+          class of what was raised and not its message, which could
+          hold a path of this device. The traceback is logged at DEBUG.
+        """
+        try:
+            factory = self._session_factory or _default_session_factory()
+            from workflow_engine.models import WorkflowRegistration
+
+            with factory() as session:
+                registrations = (
+                    session.query(WorkflowRegistration)
+                    .filter(
+                        WorkflowRegistration.workflow_id
+                        == manifest.workflow_id)
+                    .order_by(
+                        WorkflowRegistration.registered_at.desc(),
+                        WorkflowRegistration.id.desc(),
+                    )
+                    .all()
+                )
+                for registration in registrations:
+                    for node in tunable_nodes(_graph_document(registration)):
+                        if node.node_id == manifest.node_id and (
+                            node.node_type == NODE_TYPE_NIBBLER_INFERENCE
+                        ):
+                            return dict(node.parameters)
+        except Exception as error:  # noqa: BLE001 - the job fails with it
+            logger.debug(
+                "Could not read the registrations of workflow %s for the "
+                "job of node '%s'", manifest.workflow_id, manifest.node_id,
+                exc_info=True)
+            raise ValueError(
+                "could not read this device's registrations of workflow "
+                "'{0}' ({1}), so the job for node '{2}' has no server "
+                "address, model or key file and sent no request".format(
+                    manifest.workflow_id, type(error).__name__,
+                    manifest.node_id)) from error
+        raise ValueError(
+            "node '{0}' of workflow '{1}' is not registered on this device "
+            "as a Nibbler Inference node in anomaly mode. A score job takes "
+            "the server address, the model and the key file from the "
+            "device's registration of the node, so the job sent no request. "
+            "Deploy the workflow version that holds the node to this device "
+            "and start the score run again.".format(
+                manifest.node_id, manifest.workflow_id))
+
+    def registered_parameters(
+        self, workflow_id: str, node_id: str
+    ) -> Dict[str, Any]:
+        """The node's parameters from this device's newest registration of
+        the workflow, or ``{}``.
 
         Read-only and contained: without a registration (or without the
         on-device DAO layer) the manifest's Node_Parameters are used
@@ -1302,7 +1387,7 @@ class JobRunner:
                 for registration in registrations:
                     for node in tunable_nodes(_graph_document(registration)):
                         if node.node_id == node_id and (
-                            node.node_type == node_type
+                            node.node_type == NODE_TYPE_LLM_INFERENCE
                         ):
                             return dict(node.parameters)
         except Exception:  # noqa: BLE001 - the manifest's parameters stand

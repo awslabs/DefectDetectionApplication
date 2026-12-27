@@ -22,14 +22,19 @@ checks ``ExpectedBucketOwner``, and a shadow accessor with IoT's merge
 rule. A job runs on the calling thread through ``run_job``, the worker's
 own entry, so a test reads its batches and reports as soon as it
 returns; one test delivers a job on the shadow and lets the worker run
-it. Nothing here needs a Nibbler server, AWS, the network or a GPU, and
-every key is an obvious dummy value.
+it. A job runs on a device that has the manifest's node registered,
+unless a test names another registration or none. Nothing here needs a
+Nibbler server, AWS, the network or a GPU, and every key is an obvious
+dummy value.
 
 - **Property 4: Replay equals run.** The request of a replay is the
   request of a processor run with the same settings and frames.
 - **Property 5: The replay's settings are layered in one order.** The
-  manifest's, then the registered ones, then the Candidate's four
-  fields in either spelling, then ``anomaly_mode`` true.
+  manifest's without the server address, the model and the key file,
+  then the registered ones, then the Candidate's four fields in either
+  spelling, then ``anomaly_mode`` true. The three settings are the
+  registered node's alone, and a job on a device that has not
+  registered the node fails before it sends a request.
 - **Property 6: Every failure is one outcome with the node's reason,
   and the job completes.** Each row of the design's replay table, and
   any sequence of server behaviours.
@@ -52,6 +57,7 @@ every key is an obvious dummy value.
 """
 import copy
 import dataclasses
+import inspect
 import json
 import logging
 import os
@@ -133,6 +139,7 @@ from workflow_engine.vendor.workflow_core.anomaly_invocation import (
 )
 from workflow_engine.vendor.workflow_core.nibbler_invocation import (
     NIBBLER_DEFAULT_BASE_URL,
+    NIBBLER_DEFAULT_MODEL,
     NIBBLER_REASONING_EFFORT_WIRE,
     NIBBLER_REASONING_EFFORTS,
     nibbler_prompt_fingerprint,
@@ -171,6 +178,27 @@ FIELDS = (
 STOPPED = (
     "stopped after 5 consecutive failures to connect to the Nibbler "
     "server; the last one: ")
+
+#: The three settings that name the Nibbler server and its key. A job
+#: takes them from the device's registration of the node and never from
+#: the manifest.
+REGISTERED_ONLY = ("base_url", "model", "api_key_file")
+
+#: The reason of a job for a node that the device has not registered.
+NOT_REGISTERED = (
+    "node '{node}' of workflow '{workflow}' is not registered on this device "
+    "as a Nibbler Inference node in anomaly mode. A score job takes the "
+    "server address, the model and the key file from the device's "
+    "registration of the node, so the job sent no request. Deploy the "
+    "workflow version that holds the node to this device and start the "
+    "score run again.")
+
+#: The reason of a job on a device whose registrations cannot be read.
+#: ``{error}`` is the class of what the read raised.
+NOT_READABLE = (
+    "could not read this device's registrations of workflow '{workflow}' "
+    "({error}), so the job for node '{node}' has no server address, model "
+    "or key file and sent no request")
 
 #: What a scripted transport does with one call.
 SERVER_BEHAVIOURS = (
@@ -263,20 +291,22 @@ def job(parameters, prompt_set=None, sample_count=1, repeats=1,
 
 def run_job(document, objects, **keywords):
     """Run the job of ``document`` to its end on the calling thread, as
-    the runner's worker does: ``(s3, shadow)``."""
+    the runner's worker does: ``(s3, shadow)``. The job runs on the
+    device of :func:`device_of`: one that has the manifest's node
+    registered, unless ``session_factory`` names another device."""
     objects = dict(objects)
     key = manifest_key(PREFIX, document.get("jobId") or JOB_ID)
     objects[key] = json.dumps(document).encode("utf-8")
     s3 = keywords.pop("s3", None) or FakeS3(objects)
     s3.objects.update(objects)
     shadow = keywords.pop("shadow", None) or FakeShadow({JOB_ID: {}})
-    keywords.setdefault("session_factory", no_registrations)
     keywords.setdefault("backoff_base_seconds", 0.0)
     keywords.setdefault("sleep", lambda _seconds: None)
-    runner = JobRunner(
-        CONFIG, shadow_accessor=shadow, s3_factory=lambda: s3,
-        thing_name=THING_NAME, **keywords)
-    runner.run_job(JOB_ID, {"manifestKey": key})
+    with device_of(document, keywords.pop("session_factory", None)) as device:
+        runner = JobRunner(
+            CONFIG, shadow_accessor=shadow, s3_factory=lambda: s3,
+            thing_name=THING_NAME, session_factory=device, **keywords)
+        runner.run_job(JOB_ID, {"manifestKey": key})
     return s3, shadow
 
 
@@ -286,11 +316,13 @@ def outcomes_of(s3, session_id=SESSION_ID, run_id=RUN_ID):
             for outcome in batch["outcomes"]]
 
 
-def resolved_settings(document, session_factory=no_registrations):
-    """The settings the runner resolves for ``document``."""
-    runner = JobRunner(CONFIG, session_factory=session_factory)
-    return runner.resolve_parameters(
-        JobManifest.from_document(document, JOB_ID))
+def resolved_settings(document, session_factory=None):
+    """The settings the runner resolves for ``document`` on the device of
+    :func:`device_of`."""
+    with device_of(document, session_factory) as device:
+        runner = JobRunner(CONFIG, session_factory=device)
+        return runner.resolve_parameters(
+            JobManifest.from_document(document, JOB_ID))
 
 
 def registered(folder, parameters, node_type=NODE_TYPE, node_id=NODE_ID):
@@ -345,6 +377,99 @@ def registered_device(folder, workflow_id, node):
             status="registered", registered_at=1000000))
         session.commit()
     return factory
+
+
+def is_nibbler_job(document):
+    """Whether ``document`` is the manifest of a job for the Nibbler
+    node, by the runner's rule: the node type, exactly."""
+    return str(document.get("nodeType") or "").strip() == NODE_TYPE
+
+
+@contextmanager
+def device_of(document, session_factory=None):
+    """The session factory of the device that a job of ``document`` runs
+    on.
+
+    ``session_factory`` when a test gives one. Without one, a job of the
+    Nibbler node runs on a device that has the manifest's node
+    registered as the manifest describes it: with the manifest's
+    ``nodeParameters``, in anomaly mode. That is a device to which the
+    version the Portal scores was deployed. A job takes the server
+    address, the model and the key file from that registration alone,
+    so a test that changes ``nodeParameters`` before the job runs
+    changes what the device has registered. A job of another node type
+    keeps the device without registrations that it had before."""
+    if session_factory is not None:
+        yield session_factory
+    elif not is_nibbler_job(document):
+        yield no_registrations
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            yield registered(
+                folder,
+                dict(document.get("nodeParameters") or {}, anomaly_mode=True),
+                node_id=document.get("nodeId") or NODE_ID)
+
+
+def expected_settings(manifest_settings, registered_settings, prompt_set):
+    """The settings of a replay, restated: the manifest's without the
+    server address, the model and the key file; the registered node's
+    over them; the fields the Prompt_Set holds, each under the node's
+    name first; ``anomaly_mode`` true."""
+    expected = {name: value for name, value in manifest_settings.items()
+                if name not in REGISTERED_ONLY}
+    expected.update(registered_settings)
+    for setting, portal_name in FIELDS:
+        value = prompt_set.get(setting)
+        if value is None:
+            value = prompt_set.get(portal_name)
+        if value is not None:
+            expected[setting] = value
+    expected["anomaly_mode"] = True
+    return expected
+
+
+def not_registered(node_id=NODE_ID, workflow_id=WORKFLOW_ID):
+    return NOT_REGISTERED.format(node=node_id, workflow=workflow_id)
+
+
+def unreadable_registrations():
+    """The session factory of a device whose registrations cannot be
+    read: it raises, as it does without the run database."""
+    raise RuntimeError("the run database is unavailable")
+
+
+#: Devices whose registration of the workflow does not hold the
+#: manifest's node as a Nibbler node in anomaly mode: what it declares
+#: in its place, as keywords of :func:`registered` and the node's mode.
+REGISTERED_OTHERWISE = {
+    "a-local-node": {"node_type": "llm_inference"},
+    "a-bedrock-node": {"node_type": "bedrock_inference"},
+    "another-node": {"node_id": "another_node"},
+    "freeform": {"anomaly_mode": False},
+}
+
+#: Every device that has not registered the node.
+DEVICES_WITHOUT_THE_NODE = (
+    ["no-registration"] + list(REGISTERED_OTHERWISE) + ["unreadable"])
+
+
+def device_without_the_node(folder, kind, base_url=NIBBLER_DEFAULT_BASE_URL):
+    """A device of :data:`DEVICES_WITHOUT_THE_NODE` and the reason its
+    job fails with: ``(session_factory, reason)``. A registration that
+    holds another node names ``base_url``, so a request would arrive
+    there if the job took that node's settings."""
+    if kind == "no-registration":
+        return no_registrations, not_registered()
+    if kind == "unreadable":
+        return unreadable_registrations, NOT_READABLE.format(
+            workflow=WORKFLOW_ID, error="RuntimeError", node=NODE_ID)
+    declared = dict(REGISTERED_OTHERWISE[kind])
+    parameters = {
+        "base_url": base_url, "model": QWEN_MODEL, "modelName": "local",
+        "prompt_template": "registered",
+        "anomaly_mode": declared.pop("anomaly_mode", True)}
+    return registered(folder, parameters, **declared), not_registered()
 
 
 @contextmanager
@@ -592,21 +717,22 @@ def test_property_5_the_settings_are_layered_in_one_order(tmp_path):
     """Feature: nibbler-workflow-tuning, Property 5: The replay's
     settings are layered in one order.
 
-    The manifest's settings, then the node's as registered on this
-    device, then the Candidate's four fields, then ``anomaly_mode``
-    true. The registered ``base_url``, ``model`` and ``api_key_file``
-    name the server the replay goes to.
+    The manifest's settings without the server address, the model and
+    the key file, then the node's as registered on this device, then the
+    Candidate's four fields, then ``anomaly_mode`` true. The registered
+    ``base_url``, ``model`` and ``api_key_file`` name the server the
+    replay goes to, and the manifest's three are not read.
 
     Validates: Requirements 3.5, 3.6."""
-    document, _objects = job(
-        {"base_url": "http://manifest.invalid/v1", "model": "manifest-model",
-         "temperature": 0.2, "top_p": 0.9, "timeout_s": 20,
-         "prompt_template": "the manifest's prompt",
-         "system_prompt": "the manifest's system prompt",
-         "max_tokens": 2048, "reasoning_effort": "xhigh",
-         "anomaly_mode": False},
-        candidate("the candidate's prompt", "", 512, "low"))
-    factory = registered(tmp_path, {
+    manifest_settings = {
+        "base_url": "http://manifest.invalid/v1", "model": "manifest-model",
+        "api_key_file": "/manifest/key/file",
+        "temperature": 0.2, "top_p": 0.9, "timeout_s": 20,
+        "prompt_template": "the manifest's prompt",
+        "system_prompt": "the manifest's system prompt",
+        "max_tokens": 2048, "reasoning_effort": "xhigh",
+        "anomaly_mode": False}
+    registered_settings = {
         "base_url": "http://registered.invalid/v1",
         "model": "registered-model",
         "api_key_file": "/registered/key/file",
@@ -614,15 +740,19 @@ def test_property_5_the_settings_are_layered_in_one_order(tmp_path):
         "prompt_template": "the registered prompt",
         "system_prompt": "the registered system prompt",
         "max_tokens": 64, "reasoning_effort": "off",
-        "anomaly_mode": True})
+        "anomaly_mode": True}
+    prompt_set = candidate("the candidate's prompt", "", 512, "low")
+    document, _objects = job(manifest_settings, prompt_set)
+    factory = registered(tmp_path, registered_settings)
 
     resolved = resolved_settings(document, factory)
 
-    assert resolved == {
-        # The registered node's, over the manifest's.
+    spelled_out = {
+        # The registered node's. The manifest's three are not read.
         "base_url": "http://registered.invalid/v1",
         "model": "registered-model",
         "api_key_file": "/registered/key/file",
+        # The registered node's, over the manifest's.
         "temperature": 0.5,
         # The manifest's, where the registered node names none.
         "top_p": 0.9,
@@ -636,6 +766,9 @@ def test_property_5_the_settings_are_layered_in_one_order(tmp_path):
         # Always.
         "anomaly_mode": True,
     }
+    assert {name: resolved[name] for name in spelled_out} == spelled_out
+    assert resolved == expected_settings(
+        manifest_settings, registered_settings, prompt_set)
 
 
 SPELLINGS = {
@@ -725,59 +858,175 @@ def test_property_5_a_field_the_candidate_does_not_hold_keeps_its_value(
     assert {name: resolved[name] for name, _ in FIELDS} == expected
 
 
-@pytest.mark.parametrize("node_type, node_id, anomaly_mode", [
-    ("llm_inference", NODE_ID, True),
-    ("bedrock_inference", NODE_ID, True),
-    (NODE_TYPE, "another_node", True),
-    (NODE_TYPE, NODE_ID, False),
-], ids=["a-local-node", "a-bedrock-node", "another-node", "freeform"])
+@pytest.mark.parametrize("kind", list(REGISTERED_OTHERWISE))
 def test_property_5_only_the_registered_nibbler_node_gives_its_settings(
-        tmp_path, node_type, node_id, anomaly_mode):
+        tmp_path, kind):
     """Feature: nibbler-workflow-tuning, Property 5: The replay's
     settings are layered in one order.
 
     The registered settings are those of the tunable
-    ``nibbler_inference`` node of the manifest's id. Any other node
-    gives none, and the manifest's settings stand with the Candidate
-    over them.
+    ``nibbler_inference`` node of the manifest's id. A registration
+    that holds a local node or a Bedrock node under that id, the node
+    under another id, or the node in freeform mode does not hold it.
+    Nothing is resolved then, and the reason says that the node is not
+    registered: the manifest's settings do not stand in.
 
-    Validates: Requirements 3.5."""
+    Validates: Requirements 3.5, 3.11."""
     document, _objects = job(node_settings(NIBBLER_DEFAULT_BASE_URL))
-    factory = registered(
-        tmp_path,
-        {"base_url": "http://registered.invalid/v1", "modelName": "local",
-         "anomaly_mode": anomaly_mode, "prompt_template": "registered"},
-        node_type=node_type, node_id=node_id)
-    runner = JobRunner(CONFIG, session_factory=factory)
+    factory, reason = device_without_the_node(tmp_path, kind)
 
-    assert runner.registered_parameters(
-        WORKFLOW_ID, NODE_ID, NODE_TYPE) == {}
-    assert resolved_settings(document, factory) == {
-        "base_url": NIBBLER_DEFAULT_BASE_URL,
-        "model": QWEN_MODEL,
-        "prompt_template": CANDIDATE_PROMPT,
-        "system_prompt": "",
-        "max_tokens": 1024,
-        "reasoning_effort": "high",
-        "anomaly_mode": True,
-    }
+    with pytest.raises(ValueError) as raised:
+        resolved_settings(document, factory)
+
+    assert str(raised.value) == reason
+    assert reason.startswith(
+        "node 'nibbler_1' of workflow 'wf-nibbler' is not registered on "
+        "this device as a Nibbler Inference node in anomaly mode. ")
 
 
-def test_property_5_a_registration_that_cannot_be_read_leaves_the_manifest():
+def test_property_5_a_registration_that_cannot_be_read_fails_the_job(caplog):
     """Feature: nibbler-workflow-tuning, Property 5: The replay's
     settings are layered in one order.
 
-    Validates: Requirements 3.5."""
+    A device whose registrations cannot be read has no registered
+    address either. Nothing is resolved, and the reason says so with the
+    class of what the read raised and without its message. The traceback
+    is logged at DEBUG.
 
-    def factory():
-        raise RuntimeError("the run database is unavailable")
-
+    Validates: Requirements 3.11."""
+    caplog.set_level(logging.DEBUG)
     document, _objects = job(node_settings(NIBBLER_DEFAULT_BASE_URL))
 
-    resolved = resolved_settings(document, factory)
+    with pytest.raises(ValueError) as raised:
+        resolved_settings(document, unreadable_registrations)
 
-    assert resolved["base_url"] == NIBBLER_DEFAULT_BASE_URL
-    assert resolved["prompt_template"] == CANDIDATE_PROMPT
+    assert str(raised.value) == (
+        "could not read this device's registrations of workflow "
+        "'wf-nibbler' (RuntimeError), so the job for node 'nibbler_1' has "
+        "no server address, model or key file and sent no request")
+    assert "unavailable" not in str(raised.value)
+    debug = [record for record in caplog.records
+             if record.name == JOB_LOGGER and record.levelno == logging.DEBUG]
+    assert len(debug) == 1
+    assert debug[0].exc_info[0] is RuntimeError
+    assert "the run database is unavailable" in caplog.text
+
+
+@pytest.mark.parametrize("kind", DEVICES_WITHOUT_THE_NODE)
+def test_property_5_a_job_for_a_node_that_is_not_registered_sends_nothing(
+        qwen, tmp_path, caplog, kind):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    A job on a device that has no registration of the workflow, that
+    has the node registered as another type, under another id or in
+    freeform mode, or whose registrations cannot be read. The manifest
+    names a server that answers, and so does a registration of another
+    node. The job is reported failed with nothing done and with its
+    reason. The transport is not called, no request arrives and no
+    outcome batch is written.
+
+    Validates: Requirements 3.5, 3.11."""
+    caplog.set_level(logging.DEBUG)
+    calls = []
+
+    def transport(invocation, api_key=None, timeout_s=None):
+        calls.append(invocation.base_url)
+        return _default_nibbler_invoker(
+            invocation, api_key=api_key, timeout_s=timeout_s)
+
+    document, objects = job(
+        node_settings(qwen.base_url), sample_count=3, repeats=2)
+    factory, reason = device_without_the_node(tmp_path, kind, qwen.base_url)
+
+    s3, shadow = run_job(
+        document, objects, session_factory=factory, nibbler_invoker=transport)
+
+    entries = shadow.entries()
+    assert [(entry["status"], entry["done"], entry["total"])
+            for entry in entries] == [(STATUS_FAILED, 0, 6)]
+    assert entries[-1]["error"] == reason
+    assert calls == []
+    assert qwen.requests == []
+    assert batches(s3) == []
+    assert [record.getMessage() for record in caplog.records
+            if record.name == JOB_LOGGER
+            and record.levelno == logging.ERROR] == [
+        "Workflow-tuning job {0} failed: {1}".format(JOB_ID, reason)]
+
+
+def test_property_5_a_registered_node_without_the_three_has_the_defaults(
+        tmp_path):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    The manifest names a server, a model and a key file. The registered
+    node names none of the three. The replay has none of the manifest's
+    values: its request goes to the node's default address for the
+    node's default model, and no key file is read.
+
+    Validates: Requirements 3.5."""
+    seen = []
+
+    def transport(invocation, api_key=None, timeout_s=None):
+        seen.append((invocation.base_url, invocation.model, api_key))
+        return 200, json.dumps({
+            "model": invocation.model,
+            "choices": [{"message": {"role": "assistant",
+                                     "content": VERDICT_TRUE},
+                         "finish_reason": "stop"}],
+        }).encode("utf-8")
+
+    manifest_settings = node_settings(
+        "http://manifest.invalid/v1", model="the-manifests-model",
+        api_key_file=write_key_file(tmp_path), temperature=0.2)
+    registered_settings = {
+        "prompt_template": DEPLOYED_PROMPT, "anomaly_mode": True}
+    document, objects = job(manifest_settings)
+    factory = registered(tmp_path, registered_settings)
+
+    resolved = resolved_settings(document, factory)
+    s3, shadow = run_job(
+        document, objects, session_factory=factory, nibbler_invoker=transport)
+
+    assert resolved == expected_settings(
+        manifest_settings, registered_settings, document["promptSet"])
+    for name in REGISTERED_ONLY:
+        assert resolved.get(name) != manifest_settings[name]
+    # A setting that is not one of the three is still the manifest's.
+    assert resolved["temperature"] == 0.2
+    assert seen == [(NIBBLER_DEFAULT_BASE_URL, NIBBLER_DEFAULT_MODEL, None)]
+    assert [outcome["category"] for outcome in outcomes_of(s3)] == ["correct"]
+    assert shadow.statuses()[-1] == STATUS_COMPLETED
+
+
+def test_property_5_a_request_goes_to_the_registered_server_alone(
+        stand_ins, tmp_path):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    Two servers. The manifest names the first and a key file. The
+    registered node names the second and no key file. The second
+    receives the request, without an ``Authorization`` header, and the
+    first receives nothing.
+
+    Validates: Requirements 3.5, 3.8."""
+    of_the_manifest = stand_ins(QWEN_MODEL)
+    of_the_device = stand_ins(QWEN_MODEL)
+    of_the_device.script_completion(VERDICT_TRUE)
+    document, objects = job(node_settings(
+        of_the_manifest.base_url, api_key_file=write_key_file(tmp_path)))
+    factory = registered(tmp_path, node_settings(of_the_device.base_url))
+
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert of_the_manifest.requests == []
+    (request,) = of_the_device.requests
+    assert "authorization" not in request.headers
+    assert user_content(request)[-1]["text"] == (
+        "Is part P-0 whole?" + INSTRUCTION)
+    assert [outcome["category"] for outcome in outcomes_of(s3)] == ["correct"]
+    assert shadow.statuses()[-1] == STATUS_COMPLETED
 
 
 def test_property_5_a_nibbler_job_needs_no_model_name():
@@ -831,6 +1080,11 @@ PROMPT_SETS = st.fixed_dictionaries({}, optional={
 @example(manifest_settings={"max_tokens": 2048},
          registered_settings=None,
          prompt_set={"maxTokens": None, "reasoningEffort": "off"})
+@example(manifest_settings={"base_url": "http://manifest.invalid/v1",
+                            "model": "manifest-model",
+                            "api_key_file": "/manifest/key/file"},
+         registered_settings={"model": "registered-model"},
+         prompt_set={})
 def test_property_5_any_manifest_registration_and_prompt_set_layer_alike(
         manifest_settings, registered_settings, prompt_set):
     """**Feature: nibbler-workflow-tuning, Property 5: The replay's
@@ -838,34 +1092,39 @@ def test_property_5_any_manifest_registration_and_prompt_set_layer_alike(
 
     For any manifest Node_Parameters, registered settings and Prompt_Set
     of four fields in either spelling, the settings of the replay equal
-    the manifest's, overlaid by the registered ones, overlaid by the
-    fields the Prompt_Set holds, with ``anomaly_mode`` true.
+    the manifest's without ``base_url``, ``model`` and ``api_key_file``,
+    overlaid by the registered ones, overlaid by the fields the
+    Prompt_Set holds, with ``anomaly_mode`` true. The three settings are
+    the registered node's, or what a node has that names none, and never
+    the manifest's. On a device that has not registered the node nothing
+    is resolved.
 
-    **Validates: Requirements 3.5, 3.6**
+    **Validates: Requirements 3.5, 3.6, 3.11**
     """
     document, _objects = job(manifest_settings, prompt_set)
+    if registered_settings is None:
+        with pytest.raises(ValueError) as raised:
+            resolved_settings(document, no_registrations)
+        assert str(raised.value) == not_registered()
+        return
+    # Found only as a tunable node: in anomaly mode.
+    registered_settings = dict(registered_settings, anomaly_mode=True)
     with tempfile.TemporaryDirectory() as folder:
-        if registered_settings is None:
-            factory = no_registrations
-        else:
-            # Found only as a tunable node: in anomaly mode.
-            registered_settings = dict(registered_settings, anomaly_mode=True)
-            factory = registered(folder, registered_settings)
+        resolved = resolved_settings(
+            document, registered(folder, registered_settings))
 
-        resolved = resolved_settings(document, factory)
-
-    expected = dict(manifest_settings)
-    expected.update(registered_settings or {})
-    for setting, portal_name in FIELDS:
-        value = prompt_set.get(setting)
-        if value is None:
-            value = prompt_set.get(portal_name)
-        if value is not None:
-            expected[setting] = value
-    expected["anomaly_mode"] = True
-    assert resolved == expected
+    assert resolved == expected_settings(
+        manifest_settings, registered_settings, prompt_set)
     # No name of the Tuning_API becomes a setting of the node.
     assert not {portal_name for _, portal_name in FIELDS} & set(resolved)
+    # The server, the model and the key file: the registered node's, or
+    # what a node has that names none. Never the manifest's.
+    of_no_node = expected_settings({}, {}, {})
+    for name in REGISTERED_ONLY:
+        if name in registered_settings:
+            assert resolved[name] == registered_settings[name]
+        else:
+            assert resolved.get(name) == of_no_node.get(name)
 
 
 # ---------------------------------------------------------------------------
@@ -879,7 +1138,7 @@ def replay_and_run(server, folder, document, objects, **keywords):
     run_job(document, objects, **keywords)
     replayed = server.requests[-1]
     settings_of_the_node = resolved_settings(
-        document, keywords.get("session_factory", no_registrations))
+        document, keywords.get("session_factory"))
     base_url = settings_of_the_node.pop("base_url")
     sample = document["samples"][0]
     capture_paths = {
@@ -902,26 +1161,32 @@ def test_property_4_the_request_of_a_replay_is_the_request_of_a_run(
 
     A node with every setting, a key file, a reference and pictures that
     are downscaled: the request of the replay equals the request of a
-    run in its path, every header and the body.
+    run in its path, every header and the body. The key file is the one
+    of the node as the device has it registered. The manifest names
+    another file, which does not exist.
 
-    Validates: Requirements 3.4, 3.7, 3.8."""
+    Validates: Requirements 3.4, 3.5, 3.7, 3.8."""
     server = stand_ins(MISTRAL_MODEL, api_key=DUMMY_KEY)
     server.script_completion(VERDICT_TRUE)
+    deployed = node_settings(
+        server.base_url, model=MISTRAL_MODEL,
+        api_key_file=write_key_file(tmp_path), send_images=True,
+        max_image_dimension=32, temperature=0.2, top_p=0.9,
+        timeout_s=20)
     document, objects = job(
-        node_settings(
-            server.base_url, model=MISTRAL_MODEL,
-            api_key_file=write_key_file(tmp_path), send_images=True,
-            max_image_dimension=32, temperature=0.2, top_p=0.9,
-            timeout_s=20),
+        dict(deployed, api_key_file=str(tmp_path / "the_manifests_key")),
         candidate(CANDIDATE_PROMPT, "You are an inspector.", 512, "low"),
         with_reference=True)
     sample = document["samples"][0]
     objects[sample["inputKey"]] = jpeg_bytes(640, 480)
 
-    replayed, ran = replay_and_run(server, work_dir, document, objects)
+    replayed, ran = replay_and_run(
+        server, work_dir, document, objects,
+        session_factory=registered(tmp_path, deployed))
 
     assert request_of(replayed) == request_of(ran)
-    # And it is the Candidate that was sent, with the sample's pictures.
+    # And it is the Candidate that was sent, with the sample's pictures
+    # and the key of the registered file.
     assert replayed.headers["authorization"] == "Bearer " + DUMMY_KEY
     body = replayed.body
     assert body["model"] == MISTRAL_MODEL
@@ -1327,15 +1592,17 @@ def test_property_6_a_job_delivered_on_the_shadow_runs_on_the_worker(qwen):
         qwen.script_completion(VERDICT_TRUE)
     s3 = FakeS3(objects)
     shadow = FakeShadow({JOB_ID: {"manifestKey": key}})
-    runner = JobRunner(
-        CONFIG, shadow_accessor=shadow, s3_factory=lambda: s3,
-        thing_name=THING_NAME, session_factory=no_registrations,
-        batch_size=2, backoff_base_seconds=0.0, sleep=lambda _seconds: None)
-    try:
-        runner.sync()
-        assert runner.wait_idle(30.0), "the job worker did not finish"
-    finally:
-        runner.stop(2.0)
+    with device_of(document) as device:
+        runner = JobRunner(
+            CONFIG, shadow_accessor=shadow, s3_factory=lambda: s3,
+            thing_name=THING_NAME, session_factory=device,
+            batch_size=2, backoff_base_seconds=0.0,
+            sleep=lambda _seconds: None)
+        try:
+            runner.sync()
+            assert runner.wait_idle(30.0), "the job worker did not finish"
+        finally:
+            runner.stop(2.0)
 
     assert [(entry["status"], entry["done"], entry["total"])
             for entry in shadow.entries()] == [
@@ -1745,14 +2012,15 @@ def test_property_12_a_cancelled_nibbler_job_invokes_nothing(qwen):
     objects[key] = json.dumps(document).encode("utf-8")
     s3 = FakeS3(objects)
     shadow = FakeShadow({JOB_ID: {"cancel": True}})
-    runner = JobRunner(
-        CONFIG, shadow_accessor=shadow, s3_factory=lambda: s3,
-        thing_name=THING_NAME, session_factory=no_registrations)
-    try:
-        runner.sync()
-        assert runner.wait_idle(30.0), "the job worker did not finish"
-    finally:
-        runner.stop(2.0)
+    with device_of(document) as device:
+        runner = JobRunner(
+            CONFIG, shadow_accessor=shadow, s3_factory=lambda: s3,
+            thing_name=THING_NAME, session_factory=device)
+        try:
+            runner.sync()
+            assert runner.wait_idle(30.0), "the job worker did not finish"
+        finally:
+            runner.stop(2.0)
 
     final = shadow.entries()[-1]
     assert (final["status"], final["done"], final["total"]) == (
@@ -2224,9 +2492,9 @@ def test_property_11_a_registered_local_node_is_found_as_before(
     """Feature: nibbler-workflow-tuning, Property 11: Nothing changes for
     the other node types.
 
-    ``registered_parameters`` without a node type looks for the local
-    node, as every caller of before does, and does not take a Nibbler
-    node of the same id for it.
+    ``registered_parameters`` is the lookup of the local node, with the
+    two arguments it has on ``main``. It finds a registered local node
+    and does not take a Nibbler node of the same id for one.
 
     Validates: Requirements 3.10."""
     local = registered(
@@ -2237,14 +2505,14 @@ def test_property_11_a_registered_local_node_is_found_as_before(
         tmp_path / "nibbler",
         {"base_url": NIBBLER_DEFAULT_BASE_URL, "anomaly_mode": True})
 
+    assert list(inspect.signature(
+        JobRunner.registered_parameters).parameters) == [
+            "self", "workflow_id", "node_id"]
     assert JobRunner(CONFIG, session_factory=local).registered_parameters(
         WORKFLOW_ID, NODE_ID) == {
             "modelName": "the-registered-model", "anomaly_mode": True}
     assert JobRunner(CONFIG, session_factory=nibbler).registered_parameters(
         WORKFLOW_ID, NODE_ID) == {}
-    assert JobRunner(CONFIG, session_factory=nibbler).registered_parameters(
-        WORKFLOW_ID, NODE_ID, NODE_TYPE) == {
-            "base_url": NIBBLER_DEFAULT_BASE_URL, "anomaly_mode": True}
 
 
 # ---------------------------------------------------------------------------
@@ -2317,37 +2585,43 @@ def test_property_13_the_portals_manifest_resolves_to_the_candidate(
     """Feature: nibbler-workflow-tuning, Property 13: One fingerprint for
     one request.
 
-    The manifest the Portal wrote for a Candidate resolves on a device
-    to the Candidate's four fields, whatever the device has registered,
-    and the fingerprint of the resolved settings is the fingerprint the
-    Portal computed for the Candidate. The same holds for a manifest
-    that names the fields by the Tuning_API's names alone or by the
-    node's names alone.
+    The manifest the Portal wrote for a Candidate resolves, on a device
+    that has the node registered, to the Candidate's four fields,
+    whatever settings the registered node has, and the fingerprint of
+    the resolved settings is the fingerprint the Portal computed for
+    the Candidate. The same holds for a manifest that names the fields
+    by the Tuning_API's names alone or by the node's names alone. A
+    device that has not registered the node resolves nothing of the
+    manifest.
 
-    Validates: Requirements 3.5, 3.6, 4.4."""
+    Validates: Requirements 3.5, 3.6, 3.11, 4.4."""
     case, entry = pair
     manifest = JobManifest.from_document(writer(entry["manifest"]), JOB_ID)
     node = copy.deepcopy(case["node"])
     if registration == "not-registered":
-        factory = no_registrations
-    else:
-        if registration == "registered-with-other-values":
-            node["parameters"].update({
-                "base_url": "http://registered.invalid/v1",
-                "model": "the-registered-model",
-                "api_key_file": "/registered/key/file",
-                "prompt_template": "The registered prompt.",
-                "system_prompt": "The registered system prompt.",
-                "max_tokens": 77,
-                "reasoning_effort": (
-                    "xhigh"
-                    if entry["promptSet"]["reasoningEffort"] != "xhigh"
-                    else "off"),
-            })
-        # The fake session does not filter by workflow, so the fixture's
-        # workflow id finds this registration.
-        factory = registered(
-            tmp_path, node["parameters"], node_id=node["id"])
+        with pytest.raises(ValueError) as raised:
+            JobRunner(
+                CONFIG, session_factory=no_registrations
+            ).resolve_parameters(manifest)
+        assert str(raised.value) == not_registered(
+            node["id"], entry["manifest"]["workflowId"])
+        return
+    if registration == "registered-with-other-values":
+        node["parameters"].update({
+            "base_url": "http://registered.invalid/v1",
+            "model": "the-registered-model",
+            "api_key_file": "/registered/key/file",
+            "prompt_template": "The registered prompt.",
+            "system_prompt": "The registered system prompt.",
+            "max_tokens": 77,
+            "reasoning_effort": (
+                "xhigh"
+                if entry["promptSet"]["reasoningEffort"] != "xhigh"
+                else "off"),
+        })
+    # The fake session does not filter by workflow, so the fixture's
+    # workflow id finds this registration.
+    factory = registered(tmp_path, node["parameters"], node_id=node["id"])
 
     resolved = JobRunner(
         CONFIG, session_factory=factory).resolve_parameters(manifest)
@@ -2359,13 +2633,11 @@ def test_property_13_the_portals_manifest_resolves_to_the_candidate(
     assert resolved["reasoning_effort"] == prompt_set["reasoningEffort"]
     assert resolved["anomaly_mode"] is True
     assert nibbler_prompt_fingerprint(resolved) == entry["fingerprint"]
-    # The server is the one the device has registered, when it has.
-    expected_node = (
-        node["parameters"] if registration != "not-registered"
-        else entry["manifest"]["nodeParameters"])
+    # The server is the one the device has registered.
     for name in ("base_url", "model"):
-        assert resolved[name] == expected_node[name]
-    assert resolved.get("api_key_file") == expected_node.get("api_key_file")
+        assert resolved[name] == node["parameters"][name]
+    assert resolved.get("api_key_file") == (
+        node["parameters"].get("api_key_file"))
 
 
 @pytest.mark.parametrize("pair", PARITY_CANDIDATES, ids=parity_id)

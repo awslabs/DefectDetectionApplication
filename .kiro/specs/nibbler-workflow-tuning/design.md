@@ -422,7 +422,7 @@ Property tests (Hypothesis in Python, fast-check in the Portal frontend where th
 
 Every device test that sends a request uses `test/backend-test/workflow_engine/nibbler_stand_in.py`: `NibblerStandIn(model_id, images=True, api_key=None)` on the loopback address, with `script_completion`, `script_status`, `script_closed_connection` and `script_raw`, and its list of recorded requests. A test that needs an address where nothing listens binds a socket on the loopback address without listening. No test needs a Nibbler server, a GPU, AWS or the network. S3 and the shadow are the fakes of the existing tuning tests. Keys are obvious dummy values.
 
-A job of a device test runs on a device that has the manifest's node registered, with the manifest's settings and in anomaly mode, unless the test names another registration or none. The helpers `run_job` and `resolved_settings` of `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py` make that registration, and the helper `expected_settings` of that file states the order of Requirement 3.5 once.
+A job for the Nibbler node in a device test runs on a device that has the manifest's node registered, with the manifest's settings and in anomaly mode, unless the test names another registration or none. The helpers `run_job` and `resolved_settings` of `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py` make that registration, and the helper `expected_settings` of that file states the order of Requirement 3.5 once. A job of another node type runs there on a device without a registration, as it did before.
 
 ### Suites and placement
 
