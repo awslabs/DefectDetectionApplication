@@ -351,7 +351,9 @@ class TestWorkflows(LocalServerBaseTestCase):
         mock_get_is_triton.return_value = mock_get_instance
         response = self.client.get("/workflows/fake-workflow-id/capture-details/fake-capture-id/input-image")
         mock_open.assert_called_once()
-        assert mock_exist.call_count == 1
+        # One call for the image that the jsonl names. FastAPI calls
+        # os.path.exists for purposes of its own, with other paths.
+        assert mock_exist.call_args_list.count(call("/some/path/file.jpg")) == 1
 
     @patch("os.path.exists", return_value=False)
     @patch("utils.server_setup.inference_result_accessor.get_inference_result")
