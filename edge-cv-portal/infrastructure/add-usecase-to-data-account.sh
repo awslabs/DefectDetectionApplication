@@ -41,8 +41,44 @@ update_bucket_policy() {
     echo ""
     echo "Updating bucket policy for: $BUCKET"
     
-    # Get current bucket policy
-    CURRENT_POLICY=$(aws s3api get-bucket-policy --bucket "$BUCKET" --query Policy --output text 2>/dev/null || echo "")
+    # Get current bucket policy.
+    #
+    # The read ends with an error both for a bucket that has no policy and
+    # for a read that failed. Only the first, which the CLI reports as
+    # "(NoSuchBucketPolicy)", means that there is no policy to keep. Any
+    # other failed read stops the script here. Taken for "no policy", it led
+    # to a new policy of one statement that replaced the bucket's own.
+    #
+    # AWS_CLI_ERROR_FORMAT=legacy asks for that wording on this one call.
+    # AWS CLI 2.34 and later word an error as cli_error_format in the config
+    # file or that variable in the environment says, and with json, yaml,
+    # text or table the code has no brackets: a bucket without a policy
+    # would stop the script. An older CLI does not read the variable and
+    # words the error with the brackets.
+    local POLICY_ERROR_FILE POLICY_ERROR
+    POLICY_ERROR_FILE=$(mktemp)
+    if CURRENT_POLICY=$(AWS_CLI_ERROR_FORMAT=legacy aws s3api get-bucket-policy --bucket "$BUCKET" --query Policy --output text 2>"$POLICY_ERROR_FILE"); then
+        rm -f "$POLICY_ERROR_FILE"
+        # A policy is never empty, so an empty answer is no proof that the
+        # bucket has none.
+        if [ -z "$CURRENT_POLICY" ]; then
+            echo ""
+            echo "✗ Could not read the bucket policy of $BUCKET: aws s3api get-bucket-policy gave an empty answer."
+            echo "  Its policy was not changed, and no bucket after it in the list was processed."
+            exit 1
+        fi
+    else
+        POLICY_ERROR=$(cat "$POLICY_ERROR_FILE")
+        rm -f "$POLICY_ERROR_FILE"
+        if [[ "$POLICY_ERROR" != *"(NoSuchBucketPolicy)"* ]]; then
+            echo "$POLICY_ERROR" >&2
+            echo ""
+            echo "✗ Could not read the bucket policy of $BUCKET (aws s3api get-bucket-policy failed, see its error above)."
+            echo "  Its policy was not changed, and no bucket after it in the list was processed."
+            exit 1
+        fi
+        CURRENT_POLICY=""
+    fi
     
     if [ -z "$CURRENT_POLICY" ]; then
         echo "No existing policy found. Creating new policy..."

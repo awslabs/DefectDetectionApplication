@@ -1,10 +1,11 @@
 # Run the LocalServer build gate's test suites that need no built image, the
-# station setup suites, the llama.cpp runtime suites, the access log status
-# test, the vLLM HF cache suites, the amd64Nvidia lifecycle parity test, the
-# workflow clip suites, the build script suites, the vLLM model reload suites,
-# the JP6 vLLM KV cache OOM suites, the dda_triton suites, the Stream URL rule
-# suites, the vendored workflow_core mirror test, the text template rule
-# suites, and the tracked credentials check with its tests.
+# station setup suites, the Data Account bucket policy script test, the
+# llama.cpp runtime suites, the access log status test, the vLLM HF cache
+# suites, the amd64Nvidia lifecycle parity test, the workflow clip suites, the
+# build script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
+# suites, the dda_triton suites, the Stream URL rule suites, the vendored
+# workflow_core mirror test, the text template rule suites, and the tracked
+# credentials check with its tests.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -12,12 +13,13 @@
 # whose sha256 the IAM preservation baseline pins, and every check passed. This
 # job runs the gate steps that need only Python, under Python 3.11 (the gate's
 # interpreter on every target but JP6), then the station setup suites, the
-# llama.cpp runtime suites, the access log status test, the vLLM HF cache
-# suites, the amd64Nvidia lifecycle parity test, the workflow clip suites, the
-# build script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
-# suites, the dda_triton suites, the Stream URL rule suites, the vendored
-# workflow_core mirror test, the text template rule suites, and the tracked
-# credentials check with its tests.
+# Data Account bucket policy script test, the llama.cpp runtime suites, the
+# access log status test, the vLLM HF cache suites, the amd64Nvidia lifecycle
+# parity test, the workflow clip suites, the build script suites, the vLLM
+# model reload suites, the JP6 vLLM KV cache OOM suites, the dda_triton
+# suites, the Stream URL rule suites, the vendored workflow_core mirror test,
+# the text template rule suites, and the tracked credentials check with its
+# tests.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -189,12 +191,25 @@ jobs:
             test/backend-test/camera_shadow_sync
 
       # The Quick Setup scripts' suites, by directory, and the bundle that
-      # ships them.
+      # ships them. The directory also holds the test of
+      # launch-edge-device.sh's lookup of its security group.
       - name: Station setup suites (bats)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           bats station_install/quick_setup/tests \
             edge-cv-portal/infrastructure/scripts/tests/build-quick-setup-bundle.bats
+      # edge-cv-portal/tests/add_usecase_to_data_account.bats, by file, which
+      # no build runs. The Portal's infrastructure/add-usecase-to-data-account.sh
+      # reads the policy of a Data Account bucket before it writes one. A
+      # read that fails must stop the script: taken for "the bucket has no
+      # policy", it led to a new policy of one statement in the place of the
+      # bucket's own. Only the answer NoSuchBucketPolicy may lead to a new
+      # policy. The test runs the script against a fake aws. Three of its
+      # tests change a policy that a bucket has and need jq, as the script
+      # does. The other files of edge-cv-portal/tests do not run here.
+      - name: Data Account bucket policy script test (bats)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bats edge-cv-portal/tests/add_usecase_to_data_account.bats
 
       # The tests in test/backend-test/llamacpp_runtime, by directory: the
       # convention and script tests of the llama.cpp engine layer in the
