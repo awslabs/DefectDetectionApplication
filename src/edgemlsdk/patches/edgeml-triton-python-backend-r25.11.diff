@@ -1,0 +1,365 @@
+diff --git a/src/message_queue.h b/src/message_queue.h
+index 06661c6..3496d96 100644
+--- a/src/message_queue.h
++++ b/src/message_queue.h
+@@ -30,7 +30,9 @@
+ #include <boost/interprocess/sync/interprocess_semaphore.hpp>
+ #include <boost/interprocess/sync/scoped_lock.hpp>
+ #include <boost/thread/thread_time.hpp>
++#include <chrono>
+ #include <cstddef>
++#include <cstdint>
+ 
+ #include "pb_utils.h"
+ #include "shm_manager.h"
+@@ -41,6 +43,67 @@
+ namespace triton { namespace backend { namespace python {
+ namespace bi = boost::interprocess;
+ 
++/// The point of the monotonic clock that lies `duration_ms` milliseconds
++/// after now.
++inline std::chrono::steady_clock::time_point
++SteadyDeadline(const int64_t duration_ms)
++{
++  return std::chrono::steady_clock::now() +
++         std::chrono::milliseconds(duration_ms);
++}
++
++/// Run a timed wait or a timed lock of Boost.Interprocess until it succeeds
++/// or the monotonic clock reaches `deadline`.
++///
++/// Boost's timed operations take an absolute time of the wall clock, and so
++/// do sem_timedwait and pthread_mutex_timedlock below them. When the wall
++/// clock is set forward past that time while the operation waits, the
++/// operation ends at once and reports a timeout although the time has not
++/// passed. That is no timeout here: the operation runs again for the time
++/// that is left. When the wall clock is set back, the attempt that is
++/// waiting lasts longer by the size of the step.
++/// \param deadline The end of the wait on the monotonic clock.
++/// \param timed_op Callable that takes the absolute time of the wall clock
++/// for one attempt and returns true if the attempt succeeded.
++/// \return true if an attempt succeeded, false if `deadline` has passed.
++template <typename TimedOp>
++bool
++RunUntilSteadyDeadline(
++    const std::chrono::steady_clock::time_point& deadline, TimedOp&& timed_op)
++{
++  while (true) {
++    const auto now = std::chrono::steady_clock::now();
++    const int64_t left_us =
++        (now < deadline)
++            ? std::chrono::duration_cast<std::chrono::microseconds>(
++                  deadline - now)
++                  .count()
++            : 0;
++    const boost::system_time abs_time =
++        boost::get_system_time() + boost::posix_time::microseconds(left_us);
++    if (timed_op(abs_time)) {
++      return true;
++    }
++    if (std::chrono::steady_clock::now() >= deadline) {
++      return false;
++    }
++  }
++}
++
++/// Lock `lock`, which refers to a mutex that it does not own, within
++/// `duration_ms` milliseconds of the monotonic clock.
++/// \return true if `lock` owns the mutex.
++inline bool
++TimedLockOnSteadyClock(
++    bi::scoped_lock<bi::interprocess_mutex>& lock, const int64_t duration_ms)
++{
++  return RunUntilSteadyDeadline(
++      SteadyDeadline(duration_ms),
++      [&lock](const boost::system_time& abs_time) {
++        return lock.timed_lock(abs_time);
++      });
++}
++
+ /// Struct holding the representation of a message queue inside the shared
+ /// memory.
+ /// \param size Total size of the message queue. Considered invalid after
+@@ -138,12 +201,16 @@ class MessageQueue {
+ 
+   void Push(T message, int const& duration, bool& success)
+   {
+-    boost::system_time timeout =
+-        boost::get_system_time() + boost::posix_time::milliseconds(duration);
++    // The time limit runs on the monotonic clock, so that a step of the wall
++    // clock is no timeout (RunUntilSteadyDeadline).
++    const auto deadline = SteadyDeadline(duration);
+ 
+     while (true) {
+       try {
+-        if (!SemEmptyMutable()->timed_wait(timeout)) {
++        if (!RunUntilSteadyDeadline(
++                deadline, [this](const boost::system_time& abs_time) {
++                  return SemEmptyMutable()->timed_wait(abs_time);
++                })) {
+           success = false;
+           return;
+         } else {
+@@ -155,10 +222,9 @@ class MessageQueue {
+     }
+ 
+     {
+-      timeout =
+-          boost::get_system_time() + boost::posix_time::milliseconds(duration);
+-      bi::scoped_lock<bi::interprocess_mutex> lock{*MutexMutable(), timeout};
+-      if (!lock) {
++      bi::scoped_lock<bi::interprocess_mutex> lock{
++          *MutexMutable(), bi::defer_lock};
++      if (!TimedLockOnSteadyClock(lock, duration)) {
+         SemEmptyMutable()->post();
+         success = false;
+         return;
+@@ -216,12 +282,16 @@ class MessageQueue {
+   T Pop(int const& duration, bool& success)
+   {
+     T message = 0;
+-    boost::system_time timeout =
+-        boost::get_system_time() + boost::posix_time::milliseconds(duration);
++    // The time limit runs on the monotonic clock, so that a step of the wall
++    // clock is no timeout (RunUntilSteadyDeadline).
++    const auto deadline = SteadyDeadline(duration);
+ 
+     while (true) {
+       try {
+-        if (!SemFullMutable()->timed_wait(timeout)) {
++        if (!RunUntilSteadyDeadline(
++                deadline, [this](const boost::system_time& abs_time) {
++                  return SemFullMutable()->timed_wait(abs_time);
++                })) {
+           success = false;
+           return message;
+         } else {
+@@ -233,10 +303,9 @@ class MessageQueue {
+     }
+ 
+     {
+-      timeout =
+-          boost::get_system_time() + boost::posix_time::milliseconds(duration);
+-      bi::scoped_lock<bi::interprocess_mutex> lock{*MutexMutable(), timeout};
+-      if (!lock) {
++      bi::scoped_lock<bi::interprocess_mutex> lock{
++          *MutexMutable(), bi::defer_lock};
++      if (!TimedLockOnSteadyClock(lock, duration)) {
+         SemFullMutable()->post();
+         success = false;
+         return message;
+diff --git a/src/python_be.cc b/src/python_be.cc
+index c152e03..caae571 100644
+--- a/src/python_be.cc
++++ b/src/python_be.cc
+@@ -156,12 +156,13 @@ ModelInstanceState::SetErrorForResponseSendMessage(
+ bool
+ ModelInstanceState::IsStubProcessAlive()
+ {
+-  boost::posix_time::ptime timeout =
+-      boost::get_system_time() + boost::posix_time::seconds(1);
+-  bi::scoped_lock<bi::interprocess_mutex> lock(*Stub()->HealthMutex(), timeout);
++  // The time limit runs on the monotonic clock (message_queue.h,
++  // RunUntilSteadyDeadline).
++  bi::scoped_lock<bi::interprocess_mutex> lock(
++      *Stub()->HealthMutex(), bi::defer_lock);
+ 
+   // Check if lock has been acquired.
+-  if (lock) {
++  if (TimedLockOnSteadyClock(lock, 1000 /* ms */)) {
+     return Stub()->IpcControl()->stub_health;
+   } else {
+     // If It failed to obtain the lock, it means that the stub has been
+@@ -1074,15 +1075,13 @@ ModelInstanceState::SendMessageToStub(
+   while (!success) {
+     uint64_t timeout_miliseconds = 1000;
+     {
+-      boost::posix_time::ptime timeout =
+-          boost::get_system_time() +
+-          boost::posix_time::milliseconds(timeout_miliseconds);
+-
++      // The time limit runs on the monotonic clock (message_queue.h,
++      // RunUntilSteadyDeadline).
+       bi::scoped_lock<bi::interprocess_mutex> lock(
+-          *(Stub()->HealthMutex()), timeout);
++          *(Stub()->HealthMutex()), bi::defer_lock);
+ 
+       // Check if lock has been acquired.
+-      if (lock) {
++      if (TimedLockOnSteadyClock(lock, timeout_miliseconds)) {
+         Stub()->IpcControl()->stub_health = false;
+       } else {
+         // If it failed to obtain the lock, it means that the stub has been
+@@ -1113,6 +1112,8 @@ ModelInstanceState::SendMessageAndReceiveResponse(
+ {
+   auto error = SendMessageToStub(message);
+   if (error != nullptr) {
++    // The stub has been reported as not healthy: end it (ProcessRequests).
++    Stub()->KillStubProcess();
+     RespondErrorToAllRequests(
+         TRITONSERVER_ErrorMessage(error), responses, requests, request_count);
+ 
+@@ -1122,6 +1123,8 @@ ModelInstanceState::SendMessageAndReceiveResponse(
+   bi::managed_external_buffer::handle_t response_message;
+   error = Stub()->ReceiveMessageFromStub(response_message);
+   if (error != nullptr) {
++    // The stub has been reported as not healthy: end it (ProcessRequests).
++    Stub()->KillStubProcess();
+     RespondErrorToAllRequests(
+         TRITONSERVER_ErrorMessage(error), responses, requests, request_count);
+ 
+@@ -1353,6 +1356,18 @@ ModelInstanceState::ProcessRequests(
+        ", executing " + std::to_string(request_count) + " requests")
+           .c_str());
+ 
++  // A stub that was reported as not healthy during a request has been ended
++  // (below). Its message queues and its shared memory pool are not used
++  // again: every later request is refused here.
++  if (!Stub()->StubActive()) {
++    return TRITONSERVER_ErrorNew(
++        TRITONSERVER_ERROR_INTERNAL,
++        (std::string("Stub process '") + Name() +
++         "' is not healthy. It was ended when it stopped answering; the "
++         "model has to be loaded again.")
++            .c_str());
++  }
++
+   AllocatedSharedMemory<char> request_batch;
+   std::shared_ptr<std::vector<TRITONBACKEND_Response*>> responses;
+ 
+@@ -1379,7 +1394,18 @@ ModelInstanceState::ProcessRequests(
+   {
+     Stub()->StubMessageQueue()->Push(ipc_message->ShmHandle());
+     bi::managed_external_buffer::handle_t response_message;
+-    RETURN_IF_ERROR(Stub()->ReceiveMessageFromStub(response_message));
++    TRITONSERVER_Error* receive_error =
++        Stub()->ReceiveMessageFromStub(response_message);
++    if (receive_error != nullptr) {
++      // The stub has been reported as not healthy, and this request is given
++      // up. A stub whose process is still alive would answer it later, and
++      // the next request would take that answer for its own. From then on the
++      // two processes are out of step in the message queues and in the shared
++      // memory pool, and both crash. End the stub before the shared memory of
++      // this request is released.
++      Stub()->KillStubProcess();
++      return receive_error;
++    }
+     response =
+         IPCMessage::LoadFromSharedMemory(Stub()->ShmPool(), response_message);
+   }
+diff --git a/src/stub_launcher.cc b/src/stub_launcher.cc
+index 32f5d1b..0ae9473 100644
+--- a/src/stub_launcher.cc
++++ b/src/stub_launcher.cc
+@@ -26,7 +26,9 @@
+ 
+ #include "stub_launcher.h"
+ 
++#include <chrono>
+ #include <filesystem>
++#include <thread>
+ 
+ #include "pb_utils.h"
+ #include "python_be.h"
+@@ -39,6 +41,11 @@ extern char** environ;
+ 
+ namespace triton { namespace backend { namespace python {
+ 
++// How long ReceiveMessageFromStub waits for one more look at the health flag
++// of a stub that neither answered nor set the flag within the time limit.
++// The stub sets the flag every 300 ms (pb_stub.cc).
++constexpr uint64_t kStubHealthGraceMs = 700;
++
+ StubLauncher::StubLauncher(const std::string stub_process_kind)
+     : parent_pid_(0), is_initialized_(false),
+       stub_process_kind_(stub_process_kind), model_instance_name_(""),
+@@ -751,7 +758,9 @@ void
+ StubLauncher::UpdateHealth()
+ {
+   is_healthy_ = false;
+-  if (is_initialized_) {
++  // A stub that has been ended (KillStubProcess) is not healthy, and its
++  // health mutex is not used again.
++  if (is_initialized_ && StubActive()) {
+     {
+       bi::scoped_lock<bi::interprocess_mutex> lock(*health_mutex_);
+       ipc_control_->stub_health = false;
+@@ -824,9 +833,14 @@ StubLauncher::KillStubProcess()
+   CloseHandle(stub_pid_.hProcess);
+   CloseHandle(stub_pid_.hThread);
+ #else
+-  kill(stub_pid_, SIGKILL);
+-  WaitForStubProcess();
+-  stub_pid_ = 0;
++  // A stub that was reported as not healthy during a request is ended there
++  // (ModelInstanceState::ProcessRequests), so this may be the second call.
++  // kill(0, ...) would signal the process group of the server itself.
++  if (stub_pid_ != 0) {
++    kill(stub_pid_, SIGKILL);
++    WaitForStubProcess();
++    stub_pid_ = 0;
++  }
+ #endif
+ }
+ 
+@@ -838,14 +852,15 @@ StubLauncher::ReceiveMessageFromStub(
+   bool success = false;
+   while (!success) {
+     {
+-      boost::posix_time::ptime timeout =
+-          boost::get_system_time() +
+-          boost::posix_time::milliseconds(timeout_miliseconds);
+-
+-      bi::scoped_lock<bi::interprocess_mutex> lock(*health_mutex_, timeout);
++      // The time limits of this function run on the monotonic clock
++      // (message_queue.h, RunUntilSteadyDeadline). A step of the wall clock
++      // while the stub works on a request must not make the stub look
++      // unhealthy.
++      bi::scoped_lock<bi::interprocess_mutex> lock(
++          *health_mutex_, bi::defer_lock);
+ 
+       // Check if lock has been acquired.
+-      if (lock) {
++      if (TimedLockOnSteadyClock(lock, timeout_miliseconds)) {
+         ipc_control_->stub_health = false;
+       } else {
+         // If it failed to obtain the lock, it means that the stub has been
+@@ -858,18 +873,26 @@ StubLauncher::ReceiveMessageFromStub(
+     message = parent_message_queue_->Pop(
+         timeout_miliseconds /* duration ms */, success);
+ 
+-    bool is_stub_alive = false;
+-    {
+-      boost::posix_time::ptime timeout =
+-          boost::get_system_time() + boost::posix_time::seconds(1);
+-      bi::scoped_lock<bi::interprocess_mutex> lock(*health_mutex_, timeout);
+-      if (lock) {
+-        is_stub_alive = ipc_control_->stub_health;
+-      } else {
+-        // If It failed to obtain the lock, it means that the stub has been
+-        // stuck or exited while holding the health mutex lock.
+-        is_stub_alive = false;
+-      }
++    // The health flag, which the stub sets every 300 ms.
++    auto stub_health = [this]() {
++      bi::scoped_lock<bi::interprocess_mutex> lock(
++          *health_mutex_, bi::defer_lock);
++      // If it failed to obtain the lock, it means that the stub has been
++      // stuck or exited while holding the health mutex lock.
++      return TimedLockOnSteadyClock(lock, 1000 /* ms */) &&
++             ipc_control_->stub_health;
++    };
++
++    bool is_stub_alive = stub_health();
++    if (!success && !is_stub_alive) {
++      // The stub neither answered nor set its health flag within the time
++      // limit. Look once more after kStubHealthGraceMs before it is reported.
++      // When this process was held up together with the stub (the machine
++      // stalled, both were stopped), the time limit has passed for both at
++      // once, and the stub has not had the time yet to set the flag.
++      std::this_thread::sleep_for(
++          std::chrono::milliseconds(kStubHealthGraceMs));
++      is_stub_alive = stub_health();
+     }
+ 
+     if (!success && !is_stub_alive) {

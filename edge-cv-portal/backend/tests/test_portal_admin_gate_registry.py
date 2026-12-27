@@ -46,7 +46,7 @@ REGION = "us-east-1"
 # The claim the 2026-09-17 incident asserted, and that must now grant
 # nothing on its own.
 INCIDENT_CLAIM = "PortalAdmin"
-INCIDENT_SOURCE_IP = "12.148.187.67"
+INCIDENT_SOURCE_IP = "192.0.2.77"
 INCIDENT_USER_AGENT = "aws-cli/1.36.4"
 
 

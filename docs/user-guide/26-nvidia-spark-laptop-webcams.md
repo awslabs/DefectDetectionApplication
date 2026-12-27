@@ -15,11 +15,11 @@ On a Windows laptop with an NVIDIA Spark GPU, DDA runs inside WSL2, in Ubuntu 24
   networkingMode=mirrored
   ```
 - **Two programs for the Windows side.** MediaMTX, an RTSP server, and FFmpeg, which captures the webcam and encodes it. Neither is a part of DDA or in the DDA repository ([26.2](#262-set-up-the-webcam-bridge-on-windows)).
-- **A clock that is not stepped.** LocalServer 1.0.0 restarts its backend when the distribution's clock is set forward by about a second during a model call. On the test laptop the distribution's time service, `systemd-timesyncd`, did that about every 33 seconds, and a workflow that ran continuously took the backend down after 2 minutes and again after 6 more. This counts the steps of the last ten minutes:
+- **A clock that is not stepped.** This is needed for a LocalServer build without the fix for clock steps; README [7.7](../../README.md#77-arm64-nvidia-devices) says how to tell whether a build has it. Such a build restarts its backend when the distribution's clock is set forward by a second or more during a model call. On the test laptop the distribution's time service, `systemd-timesyncd`, did that about every 33 seconds, and a workflow that ran continuously took the backend down after 2 minutes and again after 6 more. This counts the steps of the last ten minutes:
   ```bash
   sudo journalctl -u systemd-resolved --since "10 minutes ago" | grep -c "Clock change detected"
   ```
-  On the test laptop it printed 18. There the service was switched off with `sudo systemctl disable --now systemd-timesyncd`, and the count has been 0 since (`sudo systemctl enable --now systemd-timesyncd` undoes it). The same workflow then ran for twenty minutes without a failed run. README [7.7](../../README.md#77-arm64-nvidia-devices) describes the fault.
+  On the test laptop it printed 18. There the service was switched off with `sudo systemctl disable --now systemd-timesyncd`, and the count is 0 while it is off (`sudo systemctl enable --now systemd-timesyncd` undoes it). The same workflow then ran for twenty minutes without a failed run. README [7.7](../../README.md#77-arm64-nvidia-devices) describes the fault and the fix.
 
 ## 26.2 Set up the webcam bridge on Windows
 

@@ -164,7 +164,7 @@ def test_all_connection_errors_yield_actionable_cause(
             "HTTPConnectionPool(host='127.0.0.1', port=8901): "
             "connection refused")
 
-    monkeypatch.setattr(prep.requests, "post", refused_post)
+    monkeypatch.setattr(prep, "post_to_runtime", refused_post)
 
     exit_code = prep.prepare(prep_args)
 
@@ -183,7 +183,7 @@ def test_server_never_reachable_yields_actionable_cause(
     """
     monkeypatch.setattr(prep, "wait_for_server", lambda *a, **k: False)
     monkeypatch.setattr(
-        prep.requests, "post",
+        prep, "post_to_runtime",
         lambda *a, **k: pytest.fail("no POST must be issued when the server "
                                     "is never reachable"))
 
