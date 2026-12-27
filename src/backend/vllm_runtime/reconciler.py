@@ -131,6 +131,18 @@ def _extract_load_failure_reason(body_text):
     return body_text.strip()
 
 
+def post_to_runtime(url, timeout):
+    """POST ``url`` with no body and return the answer.
+
+    The request goes to the runtime server of this backend, on the
+    loopback address, so it is sent without the proxy settings of the
+    environment: a session with ``trust_env`` off reads none of them.
+    """
+    with requests.Session() as session:
+        session.trust_env = False
+        return session.post(url, timeout=timeout)
+
+
 class VllmReconciler:
     """Re-drives the load of every staged, desired vLLM model after a
     backend restart (spec: vllm-model-reload-after-backend-restart,
@@ -171,7 +183,7 @@ class VllmReconciler:
         self._manager = manager
         self._port = int(port)
         self._backoff = tuple(backoff)
-        self._request_fn = request_fn if request_fn is not None else requests.post
+        self._request_fn = request_fn if request_fn is not None else post_to_runtime
         self._lifecycle_grace = lifecycle_grace
 
     # --- lifecycle ---------------------------------------------------------
