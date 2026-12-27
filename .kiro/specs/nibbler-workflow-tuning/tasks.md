@@ -143,7 +143,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - Run `python3.9 -m pytest test/backend-test/csi_nvargus_optional/test_preservation_csi_surface.py -q -p no:cacheprovider --noconftest` and `PYTHONPATH=src/backend:test/backend-test python3.9 -m pytest test/backend-test/test_py310_compat.py -q -p no:cacheprovider`.
   - Ask the owner when a failure is not explained by this plan.
 
-- [ ] 7. Portal backend
+- [x] 7. Portal backend
   - [x] 7.1 Prompt setting, model and device mode
     - In `edge-cv-portal/backend/functions/workflow_tuning.py`: the imports; `DEVICE_SCORED_NODE_TYPES`; `prompt_key_for` returns `prompt_template` for both device-scored types; `node_model` returns the stripped `model` or `NIBBLER_DEFAULT_MODEL` for a Nibbler node; `start_score_run` chooses `MODE_DEVICE` for both device-scored types. `build_job_manifest` is not edited.
     - _Requirements: 3.1, 3.2, 3.3, 4.1, 7.2, 7.6_
@@ -167,7 +167,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - A new file `edge-cv-portal/backend/tests/test_tuning_nibbler.py`, with the harness of `edge-cv-portal/backend/tests/test_tuning_score_runs.py`: the overview lists the node with its model; a session and its Baseline_Candidate of four fields, with `reasoningEfforts`, `defaultMaxTokens`, the bounds of `max_tokens`, the key file path and no key; Candidates created with a level, without one, with an unknown one and with an empty `maxTokens`; the preview's texts, a preview with an unusable `base_url`, the older warnings, and the thinking warning on both sides of its threshold; a score run is a Device_Score_Job whose manifest equals the design's data model, and no Bedrock client is built; the eligibility refusals; a reported `failed` with the reason of the Early_Stop ends the run as failed with the partial summary; apply writes four settings and nothing else, an equal Prompt_Set gives an identical document, an absent `reasoning_effort` is written only for another level, and a node switched to freeform mode is refused; a Bedrock session and a local-node session have no `reasoningEffort`, `reasoningEfforts` or `defaultMaxTokens` in any response, ignore the field in a body, and keep 256 for an empty `maxTokens`; the baseline's fingerprint is the Nibbler_Fingerprint.
     - A new file `edge-cv-portal/backend/tests/fixtures/nibbler_tuning_job_parity.json`, written by that test with the switch `DDA_WRITE_NIBBLER_TUNING_PARITY_FIXTURE=1` and read by the device test of task 4.5.
     - Run every existing `test_tuning_*.py` and `test_property_tuning_*.py` file of `edge-cv-portal/backend/tests`, one file per process.
-  - [ ] 7.6 Word the refusal without an eligible device for each kind of run
+  - [x] 7.6 Word the refusal without an eligible device for each kind of run
     - Finding F6 of the review. In `edge-cv-portal/backend/functions/workflow_tuning.py`, `start_score_run`: the message of the `NO_ELIGIBLE_DEVICE` refusal ends `so a Nibbler score run cannot be executed` for a Nibbler node. For an `llm_inference` node the message is the one of before, character for character, and nothing else of the response changes.
     - **Property 11: Nothing changes for the other node types**
     - **Validates: Requirements 5.14, 7.10, 9.1**

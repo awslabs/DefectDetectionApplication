@@ -23,8 +23,10 @@ empty ``maxTokens``; the preview is built by the node's own request
 builder, also for an address that cannot be used, with the warnings of a
 local node and the thinking warning on both sides of its threshold; a
 score run is a Device_Score_Job with the documented manifest; the device
-eligibility refusals; a job that the device reports as failed after the
-early stop; apply; the three refusals that name the kinds of tunable node.
+eligibility refusals, with the message for each kind of run; a job that
+the device reports as failed after the early stop, and one that it
+reports as failed because it has not registered the node; apply; the three
+refusals that name the kinds of tunable node.
 
 The correctness properties of the design that this file holds. Each test
 of a property is named ``test_property_<N>_...``:
@@ -176,6 +178,20 @@ CONNECT_FAILURE = (
     "could not connect to the Nibbler server at "
     + NIBBLER_DEFAULT_BASE_URL + ": Connection refused")
 DEVICE_FAILED_PREFIX = "The device reported the score job failed: "
+#: What a device reports for a job whose node it has not registered: the
+#: reason of the device's score-job runner, restated.
+NOT_REGISTERED_REASON = (
+    "node '{node}' of workflow '{workflow}' is not registered on this device "
+    "as a Nibbler Inference node in anomaly mode. A score job takes the "
+    "server address, the model and the key file from the device's "
+    "registration of the node, so the job sent no request. Deploy the "
+    "workflow version that holds the node to this device and start the "
+    "score run again.")
+#: The refusal of a score run without an eligible device, up to the kind
+#: of run it names.
+NO_ELIGIBLE_DEVICE_MESSAGE = (
+    "No device both exported samples for this node and reports the "
+    "workflow, so a {kind} score run cannot be executed")
 
 #: The only keys a Device_Score_Job manifest may carry.
 REF_MANIFEST_KEYS = {"schemaVersion", "jobId", "sessionId", "runId",
@@ -1447,6 +1463,12 @@ class TestScoreRun:
         status, body = env.start_run(session, "baseline")
         assert status == 400, body
         assert body["error"]["code"] == "NO_ELIGIBLE_DEVICE"
+        # The message names the kind of run that cannot be executed.
+        assert body["error"]["message"] == (
+            "No device both exported samples for this node and reports the "
+            "workflow, so a Nibbler score run cannot be executed")
+        assert body["error"]["message"] == (
+            NO_ELIGIBLE_DEVICE_MESSAGE.format(kind="Nibbler"))
         assert body["error"]["details"] == {
             "exported": ["dev-1"], "registered": [], "eligible": [],
             "ineligible": ["dev-1"]}
@@ -1550,6 +1572,63 @@ def test_property_12_a_reported_early_stop_ends_the_run_as_failed(
     assert all(outcome["error"] == CONNECT_FAILURE
                and outcome["rawAnswer"] is None
                for outcome in listed["outcomes"])
+
+    # The job is taken off the shadow, polling stops, and the session is
+    # free for another run.
+    assert env.iot.desired_jobs("dev-1") == {}
+    assert not env.dispatched
+    status, again = env.start_run(session, "baseline")
+    assert status == 202, again
+    assert again["runId"] != run_id
+
+
+def test_a_job_of_a_device_without_the_node_ends_the_run_as_failed(env):
+    """Requirements 3.11 and 5.14, the Portal's side.
+
+    A device that has not registered the node reports its job failed
+    with nothing done: it sent no request and wrote no outcome. The
+    Score_Run ends as failed with the device's reason and a summary of
+    nothing, the job leaves the shadow, and the session is free for
+    another run. The Tuning_API has no code of its own for this: it is
+    what it does with every job that a device reports as failed."""
+    session, _seeded = env.ready(
+        FULL_NODE, executions=[f"x{index:02d}" for index in range(4)])
+    status, body = env.start_run(session, "baseline")
+    assert status == 202, body
+    assert body["plannedInvocations"] == 4
+    run_id = body["runId"]
+    item, _manifest = env.manifest(session, run_id)
+    job_id = item["jobId"]
+
+    reason = NOT_REGISTERED_REASON.format(
+        node="nibbler_1", workflow=env.workflow_id)
+    # A device reports at most 512 characters of a reason.
+    assert len(reason) <= 512
+    env.iot.report("dev-1", job_id, {
+        "status": "failed", "done": 0, "total": 4, "error": reason,
+        "updatedAt": int(time.time())})
+
+    result = env.step()
+    assert result["status"] == "failed", result
+    item = env.run_item(session, run_id)
+    assert item["status"] == "failed"
+    assert item["error"] == DEVICE_FAILED_PREFIX + reason
+    assert "is not registered on this device" in item["error"]
+    assert item["done"] == 0
+    expected = {"invocations": 0, "samples": 0, "correct": 0,
+                "falsePass": 0, "falseFail": 0, "parseFailure": 0,
+                "invocationError": 0}
+    assert {name: item["summary"][name] for name in expected} == expected
+
+    # The run's view shows the same, and it has no outcome.
+    status, view = env.get_run(run_id)
+    assert status == 200, view
+    assert view["run"]["status"] == "failed"
+    assert view["run"]["error"] == DEVICE_FAILED_PREFIX + reason
+    status, listed = env.outcomes(run_id)
+    assert status == 200, listed
+    assert listed["matched"] == 0
+    assert listed["outcomes"] == []
 
     # The job is taken off the shadow, polling stops, and the session is
     # free for another run.
@@ -1874,6 +1953,32 @@ def test_property_11_a_session_of_another_node_type_gains_no_key(
         assert_no_new_key(f"{method} {resource} ({status})", body)
     for stored in env.session_items(session):
         assert_no_new_key(f"the item {stored['sk']}", stored)
+
+
+def test_property_11_the_refusal_without_a_device_is_unchanged_for_a_vlm_node(
+        env):
+    """Feature: nibbler-workflow-tuning, Property 11: Nothing changes for
+    the other node types. Validates: Requirements 7.10, 9.1.
+
+    A score run of a local VLM/LLM node without an eligible device is
+    refused with the message it had before this feature, character for
+    character, and with the details it had."""
+    session, _seeded = env.ready(LLM_NODE, devices=())
+    status, body = env.start_run(session, "baseline")
+    assert status == 400, body
+    assert body["error"]["code"] == "NO_ELIGIBLE_DEVICE"
+    assert body["error"]["message"] == (
+        "No device both exported samples for this node and reports the "
+        "workflow, so a VLM score run cannot be executed")
+    assert body["error"]["message"] == (
+        NO_ELIGIBLE_DEVICE_MESSAGE.format(kind="VLM"))
+    assert body["error"]["details"] == {
+        "exported": ["dev-1"], "registered": [], "eligible": [],
+        "ineligible": ["dev-1"]}
+    assert not env.dispatched
+    # No run slot is held: with a deployment the run starts.
+    env.deploy(["dev-1"])
+    assert env.start_run(session, "baseline")[0] == 202
 
 
 @pytest.mark.parametrize("node, prompt_key", [(BEDROCK_NODE, "prompt"),

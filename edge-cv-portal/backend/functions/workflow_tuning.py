@@ -3101,6 +3101,16 @@ def start_score_run(event: Dict, user: Dict, session_id: str) -> Dict:
         requested = (body.get('deviceThingName')
                      or body.get('device_thing_name'))
         if not eligibility['eligible']:
+            if node_type == NODE_TYPE_NIBBLER_INFERENCE:
+                # The same refusal, naming the kind of run. The message
+                # below is the one of an llm_inference node and is not
+                # edited.
+                raise TuningError(
+                    400, 'NO_ELIGIBLE_DEVICE',
+                    'No device both exported samples for this node and '
+                    'reports the workflow, '
+                    'so a Nibbler score run cannot be executed',
+                    eligibility)
             raise TuningError(
                 400, 'NO_ELIGIBLE_DEVICE',
                 'No device both exported samples for this node and reports '
