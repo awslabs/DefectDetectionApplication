@@ -84,10 +84,16 @@ def test_dockerfile_copies_and_applies_the_patch_with_its_absolute_copy_path(doc
     assert os.path.isabs(dest), "%s COPY destination %r is not absolute" % (dockerfile, dest)
     applies = APPLY_RE.findall(text)
     assert applies, "%s does not run 'git -C build/python apply'" % dockerfile
-    for arg in applies:
-        # git -C changes directory before it reads its arguments: a relative
-        # patch path would resolve inside build/python and fail.
-        assert arg == dest, "%s applies %r, expected the COPY destination %r" % (dockerfile, arg, dest)
+    # git -C changes directory before it reads its arguments: a relative
+    # patch path would resolve inside build/python and fail.
+    assert applies[0] == dest, \
+        "%s applies %r first, expected the COPY destination %r" % (dockerfile, applies[0], dest)
+    # The backport is applied once, and first. The clock step patch for
+    # r24.04 is written on top of it and is applied after it (spec
+    # triton-python-stub-clock-step-crash); its place in these Dockerfiles is
+    # pinned by
+    # test/backend-test/build_save_pkgs/test_triton_python_backend_r2404_clock_step_patch.py.
+    assert dest not in applies[1:], "%s applies %r more than once" % (dockerfile, dest)
 
 
 @pytest.mark.parametrize("dockerfile", PATCHED_DOCKERFILES)
