@@ -141,10 +141,15 @@ export default function Models() {
   };
 
   // vLLM records carry model_type 'vllm' and render an LLM (vLLM) type
-  // badge distinguishing them from vision records (Requirement 1.8)
+  // badge distinguishing them from vision records (Requirement 1.8).
+  // llama.cpp records carry model_type 'llamacpp', and their badge names
+  // their engine (llamacpp-engine-support, Requirement 10.12).
   const getTypeCell = (modelType: string) => {
     if (modelType === 'vllm') {
       return <Badge color="blue">LLM (vLLM)</Badge>;
+    }
+    if (modelType === 'llamacpp') {
+      return <Badge color="blue">LLM (llama.cpp)</Badge>;
     }
     return modelType || 'N/A';
   };

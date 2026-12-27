@@ -24,15 +24,25 @@ import {
 import {
   apiService,
   ApiError,
+  LlamaCppEngineConfiguration,
+  LlamaCppFitCheckResult,
+  LlamaCppGgufSummary,
+  LlamaCppModelSource,
   VllmEngineConfiguration,
-  VllmEngineSpec,
   VllmFitCheckResult,
   VllmRegistrationFinding,
 } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import CompilationTab from '../components/CompilationTab';
 import VllmPackagePublishSection from '../components/vllm-publish/VllmPackagePublishSection';
-import { engineDisplayValue, toEngineJsonValue } from './RegisterLlm';
+import {
+  EngineSettingsSpec,
+  NULLABLE_SETTING_HINT,
+  engineDisplayValue,
+  engineSettingText,
+  toEngineJsonValue,
+  toLlamaCppEngineJsonValue,
+} from './RegisterLlm';
 import { TrainingJob } from '../types';
 import {
   fineTunableBadgeLabel,
@@ -89,13 +99,27 @@ interface Model {
     component_arns: Record<string, string>;
     published_at: number;
   };
-  // Stored Engine_Configuration, present for vLLM records only
-  // (vllm-sizing-and-packaging-errors, Requirement 1.2).
-  engine_configuration?: VllmEngineConfiguration | null;
+  // Stored Engine_Configuration, present for vLLM records
+  // (vllm-sizing-and-packaging-errors, Requirement 1.2) and for llama.cpp
+  // records, where a setting may be null (llamacpp-engine-support,
+  // Requirement 10.9).
+  engine_configuration?: Record<string, EngineSettingValue> | null;
+  // Present for llama.cpp records only (llamacpp-engine-support,
+  // Requirements 10.9, 11.3): the resolved source, the summary of the GGUF
+  // headers (null when they were not read) and the Fit_Check evaluated
+  // from the stored configuration and that summary.
+  model_source?: LlamaCppModelSource | null;
+  gguf_summary?: LlamaCppGgufSummary | null;
+  fit_check?: LlamaCppFitCheckResult;
   hyperparameters?: Record<string, unknown>;
   instance_type?: string;
   dataset_manifest_s3?: string;
 }
+
+/** One stored engine setting: a vLLM value, or a llama.cpp one, which may be null. */
+type EngineSettingValue =
+  | VllmEngineConfiguration[string]
+  | LlamaCppEngineConfiguration[string];
 
 export default function ModelDetail() {
   const { modelId } = useParams<{ modelId: string }>();
@@ -115,13 +139,19 @@ export default function ModelDetail() {
   // Requirements 2.5, 3.5), reusing the RegisterLlm.tsx field-rendering and
   // per-field finding patterns.
   const [editingEngineConfig, setEditingEngineConfig] = useState(false);
-  const [engineSpec, setEngineSpec] = useState<VllmEngineSpec | null>(null);
+  // The engine specification of the record's own engine: vLLM's or llama.cpp's
+  const [engineSpec, setEngineSpec] = useState<EngineSettingsSpec | null>(null);
   const [engineValues, setEngineValues] = useState<Record<string, string | boolean>>({});
   const [engineFieldErrors, setEngineFieldErrors] = useState<Record<string, string>>({});
   const [engineEditError, setEngineEditError] = useState<string | null>(null);
   const [engineSubmitting, setEngineSubmitting] = useState(false);
   const [engineNotice, setEngineNotice] = useState<string | null>(null);
   const [engineFitCheck, setEngineFitCheck] = useState<VllmFitCheckResult | null>(null);
+  // Fit_Check of a llama.cpp record (llamacpp-engine-support, Requirement
+  // 10.9): taken from the detail response when the page loads and from the
+  // save response after an edit, and hidden once it is dismissed, until the
+  // next load or save. The vLLM state above is set by a save alone.
+  const [llamaCppFitCheck, setLlamaCppFitCheck] = useState<LlamaCppFitCheckResult | null>(null);
 
   const loadTrainingJob = async (trainingId: string) => {
     try {
@@ -140,6 +170,8 @@ export default function ModelDetail() {
       try {
         const response = await apiService.getModel(modelId);
         setModel(response.model);
+        // Only the detail of a llama.cpp record carries a Fit_Check
+        setLlamaCppFitCheck(response.model.fit_check ?? null);
         // Load the underlying training job so the Compilation / Component
         // Actions tab can drive packaging + publishing from here. This applies
         // to both 'trained' models and 'imported' BYO models (incl. ONNX) —
@@ -236,18 +268,48 @@ export default function ModelDetail() {
   const isVllmModel = (m: Model): boolean =>
     m.source === 'vllm' || m.model_type === 'vllm';
 
+  // A llama.cpp record, by the backend's own check (models.py get_model:
+  // source === 'llamacpp' or model_type === 'llamacpp').
+  const isLlamaCppModel = (m: Model): boolean =>
+    m.source === 'llamacpp' || m.model_type === 'llamacpp';
+
+  // An LLM record of either engine: it has an Engine Configuration section
+  // with an editor that calls the record's own engine endpoints
+  // (llamacpp-engine-support, Requirement 10.9). `isVllmModel` keeps
+  // deciding what is vLLM's alone.
+  const isLlmModel = (m: Model): boolean => isVllmModel(m) || isLlamaCppModel(m);
+
   // Render a stored engine setting value verbatim (booleans included) so
   // the display shows exactly what the device will load with
   // (Requirement 1.3). Object settings (limit_mm_per_prompt) render as JSON
-  // rather than "[object Object]".
-  const formatEngineSettingValue = (
-    value: string | number | boolean | Record<string, number>
-  ): string => engineDisplayValue(value);
+  // rather than "[object Object]". A llama.cpp setting that is null reads
+  // "not set".
+  const formatEngineSettingValue = (value: EngineSettingValue): string =>
+    engineSettingText(value);
+
+  // The size of a GGUF file: in GiB or MiB, with the exact byte count that
+  // Hugging Face publishes
+  const formatFileSize = (bytes: number): string => {
+    const count = `${bytes.toLocaleString('en-US')} bytes`;
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB (${count})`;
+    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(2)} MiB (${count})`;
+    return count;
+  };
 
   // --- Engine_Configuration inline edit (Requirements 2.5, 3.5) ---
 
   const engineFieldError = (key: string) =>
     engineFieldErrors[`engine_configuration.${key}`];
+
+  // Whether a setting of the edit form may be null (llama.cpp): by the
+  // engine specification, or, when that is unavailable, by a stored value
+  // of null. No vLLM setting is null.
+  const engineSettingNullable = (key: string): boolean => {
+    const setting = engineSpec?.settings[key];
+    return setting
+      ? Boolean(setting.nullable)
+      : model?.engine_configuration?.[key] === null;
+  };
 
   const clearEngineFieldError = (field: string) => {
     setEngineFieldErrors((prev) => {
@@ -263,16 +325,25 @@ export default function ModelDetail() {
   // render as plain inputs if the spec is unavailable).
   const startEngineEdit = async () => {
     setEngineNotice(null);
+    // The vLLM alert is the last save's and goes. The Fit_Check of a
+    // llama.cpp record is the record's own and stays.
     setEngineFitCheck(null);
     setEngineEditError(null);
     setEngineFieldErrors({});
+    // The specification of the record's own engine
+    const ofLlamaCpp = model !== null && isLlamaCppModel(model);
     let spec = engineSpec;
     if (!spec) {
       try {
-        spec = await apiService.getVllmEngineSpec();
+        spec = ofLlamaCpp
+          ? await apiService.getLlamaCppEngineSpec()
+          : await apiService.getVllmEngineSpec();
         setEngineSpec(spec);
       } catch (err) {
-        console.error('Failed to load vLLM engine spec:', err);
+        console.error(
+          `Failed to load ${ofLlamaCpp ? 'llama.cpp' : 'vLLM'} engine spec:`,
+          err
+        );
       }
     }
     const values: Record<string, string | boolean> = {};
@@ -304,26 +375,62 @@ export default function ModelDetail() {
     setEngineEditError(null);
     setEngineFieldErrors({});
 
-    // Convert the string/boolean form values into the JSON types the API
-    // expects; non-numeric strings pass through so the backend produces its
-    // per-field finding (same rule as RegisterLlm).
-    const engineConfiguration: VllmEngineConfiguration = {};
-    Object.entries(engineValues).forEach(([key, value]) => {
-      const stored = model.engine_configuration?.[key];
-      // Fall back to the stored value's own shape when the spec is
-      // unavailable, so an object setting still round-trips as an object
-      // instead of being submitted as its JSON text.
-      const specType =
-        engineSpec?.settings[key]?.type ??
-        (typeof stored === 'number'
-          ? 'number'
-          : stored !== null && typeof stored === 'object'
-            ? 'object'
-            : 'string');
-      engineConfiguration[key] = toEngineJsonValue(specType, value);
-    });
-
     try {
+      if (isLlamaCppModel(model)) {
+        // A llama.cpp record is updated through its own endpoint
+        // (llamacpp-engine-support, Requirement 10.7). Every setting is an
+        // integer, and one that may be null is sent as null when its input
+        // is empty.
+        const llamaCppConfiguration: LlamaCppEngineConfiguration = {};
+        Object.entries(engineValues).forEach(([key, value]) => {
+          llamaCppConfiguration[key] = toLlamaCppEngineJsonValue(
+            engineSettingNullable(key),
+            value
+          );
+        });
+        const result = await apiService.updateLlamaCppEngineConfiguration(
+          trainingId,
+          llamaCppConfiguration
+        );
+        // The updated configuration, the re-package/publish notice and the
+        // Fit_Check of the save take the place of the loaded ones (10.9).
+        setModel((prev) =>
+          prev
+            ? {
+                ...prev,
+                engine_configuration: result.engine_configuration,
+                fit_check: result.fit_check,
+              }
+            : prev
+        );
+        setEngineNotice(
+          result.notice ||
+            'Engine configuration updated. The change takes effect after the model is packaged and published again.'
+        );
+        setLlamaCppFitCheck(result.fit_check ?? null);
+        setEditingEngineConfig(false);
+        return;
+      }
+
+      // Convert the string/boolean form values into the JSON types the API
+      // expects; non-numeric strings pass through so the backend produces its
+      // per-field finding (same rule as RegisterLlm).
+      const engineConfiguration: VllmEngineConfiguration = {};
+      Object.entries(engineValues).forEach(([key, value]) => {
+        const stored = model.engine_configuration?.[key];
+        // Fall back to the stored value's own shape when the spec is
+        // unavailable, so an object setting still round-trips as an object
+        // instead of being submitted as its JSON text.
+        const specType =
+          engineSpec?.settings[key]?.type ??
+          (typeof stored === 'number'
+            ? 'number'
+            : stored !== null && typeof stored === 'object'
+              ? 'object'
+              : 'string');
+        engineConfiguration[key] = toEngineJsonValue(specType, value);
+      });
+
       const result = await apiService.updateVllmEngineConfiguration(
         trainingId,
         engineConfiguration
@@ -426,9 +533,11 @@ export default function ModelDetail() {
         description={setting?.description}
         constraintText={
           setting?.range
-            ? `Accepted range: ${setting.range} (default: ${engineDisplayValue(setting.default)})`
+            ? `Accepted range: ${setting.range} (default: ${engineSettingText(setting.default)})${
+                setting.nullable ? NULLABLE_SETTING_HINT : ''
+              }`
             : setting
-              ? `Default: ${engineDisplayValue(setting.default)}`
+              ? `Default: ${engineSettingText(setting.default)}`
               : undefined
         }
         errorText={engineFieldError(key)}
@@ -436,6 +545,7 @@ export default function ModelDetail() {
         <Input
           value={String(value ?? '')}
           onChange={({ detail }) => onChange(detail.value)}
+          placeholder={engineSettingNullable(key) ? 'not set' : undefined}
           inputMode={
             setting?.type === 'integer'
               ? 'numeric'
@@ -486,6 +596,14 @@ export default function ModelDetail() {
 
   const canDelete = model.deployed_devices.length === 0;
 
+  // The Fit_Check alert of the Engine Configuration section. A llama.cpp
+  // record shows its own Fit_Check, from the detail response or from the
+  // last save. A vLLM record shows the one of its last save, as before.
+  const llamaCpp = isLlamaCppModel(model);
+  const shownFitCheck = llamaCpp ? llamaCppFitCheck : engineFitCheck;
+  const dismissFitCheck = () =>
+    llamaCpp ? setLlamaCppFitCheck(null) : setEngineFitCheck(null);
+
   return (
     <SpaceBetween size="l">
       <Header
@@ -526,7 +644,17 @@ export default function ModelDetail() {
             { label: 'Model ID', value: model.model_id },
             { label: 'Name', value: model.name },
             { label: 'Version', value: model.version },
-            { label: 'Type', value: model.model_type === 'vllm' ? <Badge color="blue">LLM (vLLM)</Badge> : (model.model_type || 'N/A') },
+            {
+              label: 'Type',
+              value:
+                model.model_type === 'vllm' ? (
+                  <Badge color="blue">LLM (vLLM)</Badge>
+                ) : llamaCpp ? (
+                  <Badge color="blue">LLM (llama.cpp)</Badge>
+                ) : (
+                  model.model_type || 'N/A'
+                ),
+            },
             { label: 'Stage', value: model.stage },
           ]} />
           <KeyValuePairs columns={1} items={[
@@ -580,12 +708,75 @@ export default function ModelDetail() {
         </Container>
       )}
 
-      {isVllmModel(model) && (
+      {llamaCpp && (
         <Container
           header={
             <Header
               variant="h2"
-              description="The vLLM engine settings this model is packaged and loaded with on the device"
+              description="The GGUF files of this model on Hugging Face, fixed at the commit that the revision was resolved to at registration"
+            >
+              Model Source
+            </Header>
+          }
+        >
+          <SpaceBetween size="m">
+            <KeyValuePairs
+              columns={4}
+              items={[
+                { label: 'Engine', value: 'llama.cpp' },
+                {
+                  label: 'Repository',
+                  value: model.model_source?.huggingface_repo || 'N/A',
+                },
+                {
+                  label: 'Requested revision',
+                  value: model.model_source?.requested_revision || 'N/A',
+                },
+                {
+                  label: 'Resolved commit',
+                  value: model.model_source?.revision ? (
+                    <span style={{ fontFamily: 'monospace' }}>
+                      {model.model_source.revision}
+                    </span>
+                  ) : (
+                    'N/A'
+                  ),
+                },
+              ]}
+            />
+            <Table
+              resizableColumns
+              items={model.model_source?.files || []}
+              columnDefinitions={[
+                { id: 'role', header: 'Role', cell: (item) => <Badge>{item.role}</Badge> },
+                { id: 'path', header: 'Path', cell: (item) => item.path },
+                { id: 'size', header: 'Size', cell: (item) => formatFileSize(item.size) },
+                {
+                  id: 'sha256',
+                  header: 'SHA-256',
+                  cell: (item) => (
+                    <Box fontSize="body-s">
+                      <span style={{ fontFamily: 'monospace' }}>{item.sha256}</span>
+                    </Box>
+                  ),
+                },
+              ]}
+              empty={<Box textAlign="center">No files are stored on this model record</Box>}
+            />
+          </SpaceBetween>
+        </Container>
+      )}
+
+      {isLlmModel(model) && (
+        <Container
+          header={
+            <Header
+              variant="h2"
+              description={
+                llamaCpp
+                  ? 'The llama.cpp engine settings this model is loaded with on the device, and the GPU memory it is sized for'
+                  : 'The vLLM engine settings this model is packaged and loaded with on the device'
+              }
               actions={
                 !editingEngineConfig && (
                   <Button onClick={startEngineEdit} disabled={engineSubmitting}>
@@ -608,15 +799,30 @@ export default function ModelDetail() {
                 {engineNotice}
               </Alert>
             )}
-            {engineFitCheck?.status === 'warnings' && (
+            {llamaCpp && llamaCppFitCheck?.status === 'passed' && (
+              <Alert
+                type="success"
+                dismissible
+                onDismiss={dismissFitCheck}
+              >
+                <SpaceBetween size="xs">
+                  {llamaCppFitCheck.findings
+                    .filter((finding) => finding.fits)
+                    .map((finding) => (
+                      <Box key={finding.arch}>{finding.message}</Box>
+                    ))}
+                </SpaceBetween>
+              </Alert>
+            )}
+            {shownFitCheck?.status === 'warnings' && (
               <Alert
                 type="warning"
                 header="Fit check warnings"
                 dismissible
-                onDismiss={() => setEngineFitCheck(null)}
+                onDismiss={dismissFitCheck}
               >
                 <SpaceBetween size="xs">
-                  {engineFitCheck.findings
+                  {shownFitCheck.findings
                     .filter((finding) => !finding.fits)
                     .map((finding) => (
                       <Box key={finding.arch}>{finding.message}</Box>
@@ -624,13 +830,13 @@ export default function ModelDetail() {
                 </SpaceBetween>
               </Alert>
             )}
-            {engineFitCheck?.status === 'unverified' && (
+            {shownFitCheck?.status === 'unverified' && (
               <Alert
                 type="info"
                 dismissible
-                onDismiss={() => setEngineFitCheck(null)}
+                onDismiss={dismissFitCheck}
               >
-                {engineFitCheck.message ||
+                {shownFitCheck.message ||
                   'The model fit could not be verified: the weight size estimate is unavailable.'}
               </Alert>
             )}
