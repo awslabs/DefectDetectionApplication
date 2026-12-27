@@ -99,7 +99,7 @@ class TestNibblerInferenceParameters:
         assert param.examples == [
             "http://127.0.0.1:8085/v1",
             "http://127.0.0.1:8086/v1",
-            "http://192.168.1.50:8085/v1",
+            "http://192.0.2.50:8085/v1",
         ]
         assert param.multiline is False
         for token in ("8085", "8086", "/v1", "LocalServer", "127.0.0.1",
@@ -356,7 +356,7 @@ class TestBaseUrlPattern:
     @pytest.mark.parametrize("value", [
         "http://127.0.0.1:8085/v1",
         "http://127.0.0.1:8086/v1",
-        "http://192.168.1.50:8085/v1",
+        "http://192.0.2.50:8085/v1",
         "https://nibbler.example/v1",
         "http://[::1]:8085/v1",
         "http://localhost:8085/v1/",

@@ -114,7 +114,7 @@ def mqtt_binding(node_id, upstream, payload_template):
         "nodeId": node_id,
         "binding": "mqtt_publish",
         "parameters": {
-            "broker_host": "broker.local",
+            "broker_host": "broker.example",
             "topic": "plant/line1/result",
             "payload_template": payload_template,
         },

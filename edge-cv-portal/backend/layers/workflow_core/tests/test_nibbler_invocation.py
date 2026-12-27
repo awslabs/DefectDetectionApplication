@@ -266,7 +266,7 @@ class TestResolveBaseUrl:
     @pytest.mark.parametrize("raw, expected", [
         ("http://127.0.0.1:8085/v1", "http://127.0.0.1:8085/v1"),
         ("http://127.0.0.1:8086/v1", "http://127.0.0.1:8086/v1"),
-        ("http://192.168.1.50:8085/v1", "http://192.168.1.50:8085/v1"),
+        ("http://192.0.2.50:8085/v1", "http://192.0.2.50:8085/v1"),
         ("https://nibbler.example/v1", "https://nibbler.example/v1"),
         ("http://[::1]:8085/v1", "http://[::1]:8085/v1"),
         ("http://localhost:8085/v1", "http://localhost:8085/v1"),
@@ -787,8 +787,8 @@ class TestAddressAndModelOfTheInvocation:
     def test_url_is_the_chat_completions_endpoint(self):
         assert invocation().url() == \
             "http://127.0.0.1:8085/v1/chat/completions"
-        assert invocation(base_url=" http://192.168.1.50:8086/v1/ ").url() == \
-            "http://192.168.1.50:8086/v1/chat/completions"
+        assert invocation(base_url=" http://192.0.2.50:8086/v1/ ").url() == \
+            "http://192.0.2.50:8086/v1/chat/completions"
 
     @pytest.mark.parametrize("raw", [None, "", "  "])
     def test_absent_or_blank_address_and_model_are_the_defaults(self, raw):

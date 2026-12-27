@@ -613,7 +613,7 @@ class TestRequest:
                 node("source", "folder_source", location="/data/images"),
                 node("nibbler", NODE_TYPE_NIBBLER_INFERENCE,
                      prompt_template=PROMPT, base_url=qwen.base_url),
-                node("publish", "mqtt_publish", broker_host="broker.local",
+                node("publish", "mqtt_publish", broker_host="broker.example",
                      topic="plant/line1/result"),
             ],
             connections=[

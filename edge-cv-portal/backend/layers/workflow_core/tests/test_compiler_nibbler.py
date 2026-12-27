@@ -105,7 +105,7 @@ def _nibbler(node_id="nibbler", **extra):
 
 
 def _publish(node_id="publish"):
-    return _node(node_id, "mqtt_publish", broker_host="broker.local",
+    return _node(node_id, "mqtt_publish", broker_host="broker.example",
                  topic="plant/line1/result")
 
 
@@ -234,7 +234,7 @@ class TestDeviceCompilation:
 
     def test_the_nodes_own_values_overlay_the_defaults(self):
         configured = {
-            "base_url": "http://192.168.1.50:8086/v1",
+            "base_url": "http://192.0.2.50:8086/v1",
             "model": "mistral-5-nano",
             "api_key_file": "/aws_dda/nibbler/api_key",
             "system_prompt": "You are a meticulous visual quality inspector.",

@@ -3193,7 +3193,7 @@ NIBBLER_INFERENCE = NodeTypeDescriptor(
                                         "mirrored networking it also reaches a server on the "
                                         "Windows host. For a server on another machine, turn on "
                                         "local network access in Nibbler and give that machine's "
-                                        "IP address, e.g. http://192.168.1.50:8085/v1: a server "
+                                        "IP address, e.g. http://192.0.2.50:8085/v1: a server "
                                         "without an API key answers only requests addressed by IP "
                                         "address or localhost. Needs a LocalServer built from the "
                                         "release in the Portal CHANGELOG entry \"Nibbler Inference "
@@ -3204,7 +3204,7 @@ NIBBLER_INFERENCE = NodeTypeDescriptor(
                                         "and deploys it only to a device at or above that floor.",
                             examples=["http://127.0.0.1:8085/v1",
                                       "http://127.0.0.1:8086/v1",
-                                      "http://192.168.1.50:8085/v1"]),
+                                      "http://192.0.2.50:8085/v1"]),
         # Free text, not a model registry reference (and therefore not named
         # ``modelName``): a new Nibbler model needs no catalog release. The
         # name has to be the one the server reports for itself: the node

@@ -328,7 +328,7 @@ class TestPackagingForEveryDeviceArchitecture:
         set_nibbler_floor(packaging, monkeypatch, ["x86_64", "arm64_jp6"])
         harness = NibblerPackagingEnv(
             env, packaging, monkeypatch,
-            nibbler_definition(base_url="http://192.168.1.50:8086/v1",
+            nibbler_definition(base_url="http://192.0.2.50:8086/v1",
                                model="mistral-5-nano"))
         status, payload = harness.package(["x86_64", "arm64_jp6"])
         assert status == 201, payload
@@ -336,7 +336,7 @@ class TestPackagingForEveryDeviceArchitecture:
             (binding,) = [b for b in harness.compiled_document(arch)["executorBindings"]
                           if b["binding"] == "nibbler_inference"]
             assert binding["parameters"]["base_url"] == \
-                "http://192.168.1.50:8086/v1"
+                "http://192.0.2.50:8086/v1"
             assert binding["parameters"]["model"] == "mistral-5-nano"
 
 
