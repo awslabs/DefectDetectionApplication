@@ -39,7 +39,6 @@ would produce a confident verdict about an image the model never saw. The
 ``bedrock_inference`` keeps degrading to single-image (Requirement 6.4).
 """
 import base64
-import sys
 import types
 from unittest.mock import patch
 
@@ -47,6 +46,7 @@ import pytest
 
 from workflow_engine_test_utils import DEVICE_ARCH
 
+from workflow_engine import output_bindings
 from workflow_engine.output_bindings import (
     LLM_GENERATION_TIMEOUT_SEC,
     TEXT_GENERATION_URL,
@@ -288,7 +288,8 @@ def _fake_requests(responses):
 
 def _invoke_default(*args):
     fake = _fake_requests([_Response(200, {"generated_text": "ok"})])
-    with patch.dict(sys.modules, {"requests": fake}):
+    with patch.object(
+            output_bindings, "post_to_text_generation_api", fake.post):
         result = _default_llm_invoker(*args)
     return result, fake.calls
 
