@@ -85,7 +85,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_sample_export.py`: the test of the function asks about numbers; a run whose recorded metadata holds a number with the digits of a key made of digits exports nothing and logs the INFO line; the property test also draws keys made of digits and a number of the metadata that holds one. In `test/backend-test/workflow_engine/test_nibbler_tuning_backfill.py`: an execution whose recorded metadata holds such a number is skipped under `answer_holds_api_key`. A dummy key made of digits has 16 digits.
     - _Requirements: 2.11, 6.8_
 
-- [ ] 4. Device score job
+- [x] 4. Device score job
   - [x] 4.1 Read the node type and resolve the four fields
     - In `src/backend/workflow_engine/tuning/job_runner.py`: `JobManifest.node_type` from `nodeType`, default `llm_inference`; `JobRunner.__init__(..., nibbler_invoker=None)`; `resolve_parameters` sends a Nibbler manifest to the new method `_resolve_nibbler_parameters`, which reads the Candidate's four fields under both spellings, applies a field only when its value is not null, and requires no `modelName`. Every other manifest takes the existing lines. Where the method takes the node's registered settings from is the work of task 4.6.
     - _Requirements: 3.5, 3.6, 3.10_
@@ -118,7 +118,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 3.5, 3.8, 3.10, 3.11**
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py`: a job of a test runs on a device that has the manifest's node registered, unless the test names another registration or none; a job on a device without a registration, with the node as another type, under another id or in freeform mode, or with registrations that cannot be read is reported `failed` at `done` 0 with its reason, sends no request and writes no batch; a registered node that leaves the three settings out gives the node's defaults and no key, whatever the manifest names; a request goes to the registered server and not to the manifest's; the request of a replay equals the request of a run with the key file of the registration; the local node's lookup has `main`'s signature and does not find a Nibbler node; over the parity fixture, which is not regenerated, a device without the node fails the manifest the Portal wrote.
     - _Requirements: 3.5, 3.11_
-  - [ ] 4.7 Lay the catalog's defaults under the replay's settings
+  - [x] 4.7 Lay the catalog's defaults under the replay's settings
     - Finding F2 of the review. In `src/backend/workflow_engine/tuning/job_runner.py`: `get_node_type` of the vendored catalog, the new function `_nibbler_catalog_defaults()`, and `_resolve_nibbler_parameters` starts from what it returns. `resolve_parameters` is not edited for any other manifest.
     - **Property 4: Replay equals run**
     - **Property 5: The replay's settings are layered in one order**

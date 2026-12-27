@@ -71,9 +71,11 @@ takes the steps above unchanged:
   the key replaced by ``***``. The raw answer is recorded through the
   same mask, and the verdict is parsed from the answer as it came.
 - **The settings** (:meth:`JobRunner._resolve_nibbler_parameters`) are
-  the manifest's without the server address, the model and the key
-  file, then the node's as registered on this device, then the
-  Candidate's four fields: the prompt, the system prompt,
+  the defaults of the node's catalog descriptor, as the compiler lays
+  them under the binding of a run, then the manifest's without the
+  server address, the model and the key file, then the node's as
+  registered on this device, then the Candidate's four fields: the
+  prompt, the system prompt,
   ``max_tokens`` and ``reasoning_effort``, under the node's setting
   name or under the name the Tuning_API keeps. The server address, the
   model and the key file are the registered node's alone: the manifest
@@ -146,6 +148,7 @@ from workflow_engine.vendor.workflow_core.anomaly_invocation import (
     categorize_outcome,
     parse_verdict,
 )
+from workflow_engine.vendor.workflow_core.catalog import get_node_type
 from workflow_engine.vendor.workflow_core.nibbler_invocation import (
     NODE_TYPE_NIBBLER_INFERENCE,
     NibblerRequestError,
@@ -1243,12 +1246,17 @@ class JobRunner:
 
         Layered, later entries replacing earlier ones:
 
-        1. the manifest's ``nodeParameters`` without ``base_url``,
+        1. the default of every setting of the node, by the catalog this
+           device carries (:func:`_nibbler_catalog_defaults`). The
+           compiler lays the same values under a node's own when it
+           makes the binding of a run, so a definition that leaves a
+           setting out is replayed as it runs;
+        2. the manifest's ``nodeParameters`` without ``base_url``,
            ``model`` and ``api_key_file``
            (:data:`_NIBBLER_REGISTERED_ONLY_SETTINGS`);
-        2. the node's settings as registered on this device
+        3. the node's settings as registered on this device
            (:meth:`_registered_nibbler_settings`);
-        3. the Candidate's four fields from ``promptSet``: the prompt
+        4. the Candidate's four fields from ``promptSet``: the prompt
            (``prompt_template`` or ``prompt``), the system prompt
            (``system_prompt`` or ``systemPrompt``), the token budget
            (``max_tokens`` or ``maxTokens``) and the thinking level
@@ -1259,7 +1267,7 @@ class JobRunner:
            ``None``: an empty system prompt replaces a registered one,
            and a field the Candidate does not hold leaves the layered
            value as it is;
-        4. ``anomaly_mode`` true, as for every Device_Score_Job.
+        5. ``anomaly_mode`` true, as for every Device_Score_Job.
 
         The server address, the model and the key file are never read
         from the manifest. The manifest holds the Portal's latest
@@ -1267,22 +1275,23 @@ class JobRunner:
         and a replay posts the sample pictures to that address with the
         content of that file as its Bearer token. The three are the
         registered node's. Where the registered node names none, the
-        request builder's default applies, as in a run of that node.
+        node's default applies, as in a run of that node.
 
         Raises ``ValueError`` with the reason when this device has not
         registered the node or its registrations cannot be read
         (:meth:`_registered_nibbler_settings`). The job then fails as a
         whole, before a request is sent.
 
-        No ``modelName`` is required: the request builder has a default
-        for the address and for the model.
+        No ``modelName`` is required: a ``nibbler_inference`` node has
+        none, and its address and its model have a default.
         """
         registered = self._registered_nibbler_settings(manifest)
-        parameters: Dict[str, Any] = {
-            name: value
+        parameters: Dict[str, Any] = _nibbler_catalog_defaults()
+        parameters.update(
+            (name, value)
             for name, value in manifest.node_parameters.items()
             if name not in _NIBBLER_REGISTERED_ONLY_SETTINGS
-        }
+        )
         parameters.update(registered)
         prompt_set = manifest.prompt_set
         for setting, portal_name in _NIBBLER_PROMPT_SET_FIELDS:
@@ -1531,6 +1540,26 @@ def _output_tokens(metrics: List[Dict[str, Any]]) -> Optional[Any]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return value
+
+
+def _nibbler_catalog_defaults() -> Dict[str, Any]:
+    """The default of every setting of the ``nibbler_inference`` node, by
+    the catalog this device carries.
+
+    The compiler lays these under a node's own values when it makes the
+    binding of a run (``_effective_parameters`` of the vendored
+    compiler: ``parameter.name: parameter.default`` over the parameters
+    of the node's descriptor). A replay starts from the same values, so
+    a definition that leaves a setting out is replayed as it runs.
+    ``{}`` when this catalog has no descriptor of the node.
+    """
+    descriptor = get_node_type(NODE_TYPE_NIBBLER_INFERENCE)
+    if descriptor is None:
+        return {}
+    return {
+        parameter.name: parameter.default
+        for parameter in descriptor.parameters
+    }
 
 
 def _default_session_factory():

@@ -28,9 +28,11 @@ Nibbler server, AWS, the network or a GPU, and every key is an obvious
 dummy value.
 
 - **Property 4: Replay equals run.** The request of a replay is the
-  request of a processor run with the same settings and frames.
+  request of a processor run with the same settings and frames, also
+  for a definition that leaves settings out.
 - **Property 5: The replay's settings are layered in one order.** The
-  manifest's without the server address, the model and the key file,
+  defaults of the node's catalog descriptor, then the manifest's
+  settings without the server address, the model and the key file,
   then the registered ones, then the Candidate's four fields in either
   spelling, then ``anomaly_mode`` true. The three settings are the
   registered node's alone, and a job on a device that has not
@@ -137,6 +139,7 @@ from workflow_engine.vendor.workflow_core.anomaly_invocation import (
     ANOMALY_INSTRUCTION_SEPARATOR,
     BEDROCK_JSON_INSTRUCTION,
 )
+from workflow_engine.vendor.workflow_core.catalog import get_node_type
 from workflow_engine.vendor.workflow_core.nibbler_invocation import (
     NIBBLER_DEFAULT_BASE_URL,
     NIBBLER_DEFAULT_MODEL,
@@ -183,6 +186,27 @@ STOPPED = (
 #: takes them from the device's registration of the node and never from
 #: the manifest.
 REGISTERED_ONLY = ("base_url", "model", "api_key_file")
+
+#: The default of each of the node's 13 settings, as its catalog
+#: descriptor declares it. The compiler lays these under a node's own
+#: values when it makes the binding of a run, and a replay starts from
+#: them. The address and the model are named by the request builder's
+#: constants, so that this file writes no address.
+NODE_DEFAULTS = {
+    "base_url": NIBBLER_DEFAULT_BASE_URL,
+    "model": NIBBLER_DEFAULT_MODEL,
+    "api_key_file": "",
+    "prompt_template": None,
+    "system_prompt": "",
+    "anomaly_mode": False,
+    "send_images": True,
+    "max_image_dimension": None,
+    "reasoning_effort": "high",
+    "max_tokens": 1024,
+    "temperature": 0.7,
+    "top_p": 1.0,
+    "timeout_s": 60,
+}
 
 #: The reason of a job for a node that the device has not registered.
 NOT_REGISTERED = (
@@ -412,12 +436,15 @@ def device_of(document, session_factory=None):
 
 
 def expected_settings(manifest_settings, registered_settings, prompt_set):
-    """The settings of a replay, restated: the manifest's without the
-    server address, the model and the key file; the registered node's
-    over them; the fields the Prompt_Set holds, each under the node's
-    name first; ``anomaly_mode`` true."""
-    expected = {name: value for name, value in manifest_settings.items()
-                if name not in REGISTERED_ONLY}
+    """The settings of a replay, restated: the defaults of the node's
+    catalog descriptor; the manifest's without the server address, the
+    model and the key file; the registered node's over them; the fields
+    the Prompt_Set holds, each under the node's name first;
+    ``anomaly_mode`` true."""
+    expected = dict(NODE_DEFAULTS)
+    expected.update(
+        (name, value) for name, value in manifest_settings.items()
+        if name not in REGISTERED_ONLY)
     expected.update(registered_settings)
     for setting, portal_name in FIELDS:
         value = prompt_set.get(setting)
@@ -1033,22 +1060,53 @@ def test_property_5_a_nibbler_job_needs_no_model_name():
     """Feature: nibbler-workflow-tuning, Property 5: The replay's
     settings are layered in one order.
 
-    A manifest that names neither an address nor a model resolves: the
-    request builder has a default for both. The same manifest as a
+    A manifest and a registered node that name neither an address nor a
+    model resolve: the node's catalog descriptor has a default for both,
+    and a Nibbler node has no ``modelName``. The same manifest as a
     local node's fails for want of a ``modelName``, as before.
 
     Validates: Requirements 3.5, 3.10."""
     document, _objects = job({"prompt_template": DEPLOYED_PROMPT})
 
-    assert resolved_settings(document) == {
-        "prompt_template": CANDIDATE_PROMPT, "system_prompt": "",
-        "max_tokens": 1024, "reasoning_effort": "high",
-        "anomaly_mode": True}
+    resolved = resolved_settings(document)
+
+    assert resolved == dict(
+        NODE_DEFAULTS, prompt_template=CANDIDATE_PROMPT, system_prompt="",
+        max_tokens=1024, reasoning_effort="high", anomaly_mode=True)
+    assert (resolved["base_url"], resolved["model"]) == (
+        NIBBLER_DEFAULT_BASE_URL, NIBBLER_DEFAULT_MODEL)
+    assert "modelName" not in resolved
 
     document["nodeType"] = "llm_inference"
     with pytest.raises(ValueError) as raised:
         resolved_settings(document)
     assert str(raised.value).startswith("no modelName for node ")
+
+
+def test_property_5_the_first_layer_is_the_defaults_of_the_catalog():
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    The first layer of a replay's settings is the default of every
+    setting of the node, by the catalog the device carries. The compiler
+    lays the same values under a node's own when it makes the binding of
+    a run: the binding of a node that names only its prompt holds them.
+
+    Validates: Requirements 3.5."""
+    descriptor = get_node_type(NODE_TYPE)
+    assert {parameter.name: parameter.default
+            for parameter in descriptor.parameters} == NODE_DEFAULTS
+    assert len(NODE_DEFAULTS) == 13
+    _compiled, binding = compiled_document(
+        {"prompt_template": DEPLOYED_PROMPT})
+    assert binding["parameters"] == dict(
+        NODE_DEFAULTS, prompt_template=DEPLOYED_PROMPT)
+    # A replay with nothing over them but what every job has.
+    assert expected_settings({}, {}, {}) == dict(
+        NODE_DEFAULTS, anomaly_mode=True)
+    document, _objects = job({}, {})
+    assert resolved_settings(document) == dict(
+        NODE_DEFAULTS, anomaly_mode=True)
 
 
 SETTING_VALUES = st.one_of(
@@ -1233,6 +1291,47 @@ def test_property_4_a_definition_is_replayed_as_its_compiled_binding_runs(
     run_job(document, objects)
 
     assert request_of(qwen.requests[-1]) == request_of(ran)
+
+
+def test_property_4_a_definition_that_leaves_settings_out_replays_as_it_runs(
+        qwen, work_dir):
+    """Feature: nibbler-workflow-tuning, Property 4: Replay equals run.
+
+    A definition that names only the address, the prompt and the mode. A
+    device runs the binding the compiler makes of it, with the defaults
+    of the node's catalog descriptor under the three. A job for the
+    node's own Prompt_Set, with the definition's settings as the
+    manifest's and as the registered node's, sends the same request:
+    ``temperature`` 0.7 and ``top_p`` 1.0 included, which have a default
+    in the catalog and none in the request builder.
+
+    Validates: Requirements 3.4, 3.5, 3.7."""
+    definition = {
+        "base_url": qwen.base_url,
+        "prompt_template": "Is part {part_id} whole?",
+        "anomaly_mode": True}
+    compiled, _binding = compiled_document(definition)
+    write_frame(work_dir, "bedrock_frame_source.jpg", PICTURE)
+    qwen.script_completion(VERDICT_TRUE)
+    NibblerInferenceProcessor().process(compiled, {"part_id": "P-0"}, work_dir)
+    ran = qwen.requests[-1]
+
+    # The node's own Prompt_Set as the Portal's baseline holds it: no
+    # system prompt, no token budget of its own, the level a request
+    # resolves to.
+    document, objects = job(
+        definition, candidate("Is part {part_id} whole?", "", None, "high"))
+    objects[document["samples"][0]["inputKey"]] = PICTURE
+    qwen.script_completion(VERDICT_TRUE)
+    run_job(document, objects)
+
+    replayed = qwen.requests[-1]
+    assert request_of(replayed) == request_of(ran)
+    assert (ran.body["temperature"], ran.body["top_p"]) == (0.7, 1.0)
+    assert (replayed.body["temperature"], replayed.body["top_p"]) == (
+        0.7, 1.0)
+    assert (replayed.body["model"], replayed.body["max_tokens"]) == (
+        NIBBLER_DEFAULT_MODEL, 1024)
 
 
 PARITY_SETTINGS = st.fixed_dictionaries({
@@ -2487,6 +2586,42 @@ def test_property_11_a_local_manifest_does_not_read_a_thinking_level():
         "anomaly_mode": True}
 
 
+def test_property_11_a_local_job_gets_no_catalog_defaults(tmp_path):
+    """Feature: nibbler-workflow-tuning, Property 11: Nothing changes for
+    the other node types.
+
+    The settings of a job for a local node hold no setting that the
+    manifest, the registered node and the Prompt_Set do not hold, apart
+    from ``anomaly_mode``: no default of a catalog is laid under them,
+    with a registered node and without one.
+
+    Validates: Requirements 3.10, 9.2."""
+    document, _objects = local_job()
+    del document["nodeParameters"]["temperature"]
+    registered_settings = {
+        "modelName": "the-registered-model", "anomaly_mode": True}
+    with_the_node = registered(
+        tmp_path, registered_settings, node_type="llm_inference")
+
+    assert resolved_settings(document) == {
+        "modelName": "a-local-model",
+        "prompt_template": CANDIDATE_PROMPT,
+        "system_prompt": "The candidate's.", "max_tokens": 192,
+        "anomaly_mode": True}
+    assert resolved_settings(document, with_the_node) == {
+        "modelName": "the-registered-model",
+        "prompt_template": CANDIDATE_PROMPT,
+        "system_prompt": "The candidate's.", "max_tokens": 192,
+        "anomaly_mode": True}
+    # No setting of the Nibbler node's catalog descriptor came in.
+    held = (set(document["nodeParameters"]) | set(registered_settings)
+            | {"prompt_template", "system_prompt", "max_tokens"})
+    for factory in (None, with_the_node):
+        assert set(resolved_settings(document, factory)) <= held
+        assert not (set(NODE_DEFAULTS) - held) & set(
+            resolved_settings(document, factory))
+
+
 def test_property_11_a_registered_local_node_is_found_as_before(
         tmp_path):
     """Feature: nibbler-workflow-tuning, Property 11: Nothing changes for
@@ -2633,11 +2768,14 @@ def test_property_13_the_portals_manifest_resolves_to_the_candidate(
     assert resolved["reasoning_effort"] == prompt_set["reasoningEffort"]
     assert resolved["anomaly_mode"] is True
     assert nibbler_prompt_fingerprint(resolved) == entry["fingerprint"]
-    # The server is the one the device has registered.
-    for name in ("base_url", "model"):
-        assert resolved[name] == node["parameters"][name]
-    assert resolved.get("api_key_file") == (
-        node["parameters"].get("api_key_file"))
+    # The server is the one the device has registered. A setting that
+    # the registered node leaves out is the node's default: the case
+    # with only the required settings names no key file.
+    for name in REGISTERED_ONLY:
+        assert resolved[name] == node["parameters"].get(
+            name, NODE_DEFAULTS[name])
+    # And every setting is one of the node's 13.
+    assert set(resolved) == set(NODE_DEFAULTS)
 
 
 @pytest.mark.parametrize("pair", PARITY_CANDIDATES, ids=parity_id)
