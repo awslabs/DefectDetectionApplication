@@ -12,6 +12,12 @@
  * non-blocking warnings for a token budget below 64 and for an answer format
  * that omits `is_anomalous` (Req 5.4, 5.5). The starter Candidate for
  * two-image inspection is inserted only when the user asks for it (Req 5.6).
+ *
+ * A Candidate of a `nibbler_inference` node has a fourth field, the
+ * thinking level (`reasoning_effort`), with the levels the session's node
+ * view names (nibbler-workflow-tuning, Requirements 4.9, 4.10 and 7.4).
+ * For every other node type the fields, the request bodies and the texts
+ * are unchanged.
  */
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -25,6 +31,8 @@ import {
   Header,
   Input,
   Modal,
+  Select,
+  SelectProps,
   SpaceBetween,
   Spinner,
   Textarea,
@@ -33,21 +41,26 @@ import { apiService } from '../../services/api';
 import { getErrorMessage } from '../../utils/errorHandling';
 import {
   ANSWER_FORMAT_INSPECTION,
+  NODE_TYPE_NIBBLER_INFERENCE,
   coerceParameterValue,
+  isDeviceScoredNodeType,
   isInspectionFormat,
   isTruthyParameterValue,
 } from './eligibility';
 import {
+  DEFAULT_MAX_TOKENS,
   STARTER_CANDIDATE,
   draftWarnings,
   projectMaxTokens,
   projectSystemText,
   projectUserMessage,
+  thinkingDraftWarning,
 } from './promptPreview';
 import type {
   CandidatePreviewResponse,
   CandidatePreviewWarning,
   TuningCandidate,
+  TuningCandidateBody,
   TuningNodeView,
 } from './types';
 
@@ -85,6 +98,8 @@ interface Draft {
   prompt: string;
   systemPrompt: string;
   maxTokens: string;
+  /** The thinking level of a Nibbler node's Candidate; '' for other types. */
+  reasoningEffort: string;
 }
 
 const EMPTY_DRAFT: Draft = {
@@ -92,6 +107,7 @@ const EMPTY_DRAFT: Draft = {
   prompt: '',
   systemPrompt: '',
   maxTokens: '',
+  reasoningEffort: '',
 };
 
 function draftOf(candidate: TuningCandidate): Draft {
@@ -103,6 +119,7 @@ function draftOf(candidate: TuningCandidate): Draft {
       candidate.maxTokens === null || candidate.maxTokens === undefined
         ? ''
         : `${candidate.maxTokens}`,
+    reasoningEffort: candidate.reasoningEffort || '',
   };
 }
 
@@ -137,6 +154,12 @@ export default function CandidatesTab({
   // starter template does not apply to it.
   const inspection = isInspectionFormat(node?.parameters);
   const answerFormat = inspection ? ANSWER_FORMAT_INSPECTION : undefined;
+  // A Nibbler node's Candidate carries the thinking level as a fourth
+  // field. Nothing below changes for another node type.
+  const nibbler = node?.nodeType === NODE_TYPE_NIBBLER_INFERENCE;
+  const reasoningEffortOptions: SelectProps.Option[] = (
+    node?.reasoningEfforts ?? []
+  ).map((level) => ({ label: level, value: level }));
 
   // Open the first editable Candidate (or the baseline) on arrival.
   useEffect(() => {
@@ -185,7 +208,12 @@ export default function CandidatesTab({
   const startNew = () => {
     setCreating(true);
     setActiveId(null);
-    setDraft({ ...EMPTY_DRAFT, name: `Candidate ${candidates.length}` });
+    setDraft({
+      ...EMPTY_DRAFT,
+      name: `Candidate ${candidates.length}`,
+      // A new Candidate of a Nibbler node starts with the node's level.
+      reasoningEffort: nibbler ? node?.promptSet?.reasoningEffort || '' : '',
+    });
     setDirty(true);
     setPreview(null);
     setError(null);
@@ -224,11 +252,12 @@ export default function CandidatesTab({
     if (maxTokensError) return;
     setSaving(true);
     try {
-      const body = {
+      const body: TuningCandidateBody = {
         name: draft.name.trim() || 'Candidate',
         prompt: draft.prompt,
         systemPrompt: draft.systemPrompt.trim() ? draft.systemPrompt : null,
         maxTokens: maxTokensValue,
+        ...(nibbler ? { reasoningEffort: draft.reasoningEffort || null } : {}),
       };
       if (creating || !activeId) {
         const { candidate } = await apiService.createTuningCandidate(
@@ -268,6 +297,9 @@ export default function CandidatesTab({
           prompt: candidate.prompt,
           systemPrompt: candidate.systemPrompt,
           maxTokens: candidate.maxTokens,
+          ...(nibbler
+            ? { reasoningEffort: candidate.reasoningEffort ?? null }
+            : {}),
         }
       );
       setCreating(false);
@@ -315,16 +347,31 @@ export default function CandidatesTab({
   const systemText = showDraftPreview
     ? projectSystemText(draft.systemPrompt)
     : preview?.systemText ?? null;
+  // An empty max_tokens is the builder's default, or the node's own where
+  // the node view names one (a Nibbler node).
+  const defaultMaxTokens = node?.defaultMaxTokens ?? DEFAULT_MAX_TOKENS;
   const tokenBudget = showDraftPreview
-    ? projectMaxTokens(maxTokensValue)
+    ? projectMaxTokens(maxTokensValue, defaultMaxTokens)
     : preview?.maxTokens ?? null;
+  const thinkingLevel = showDraftPreview
+    ? draft.reasoningEffort || null
+    : preview?.reasoningEffort ?? null;
   const warnings: CandidatePreviewWarning[] = showDraftPreview
-    ? draftWarnings(
-        draft.prompt,
-        draft.systemPrompt.trim() ? draft.systemPrompt : null,
-        maxTokensValue,
-        answerFormat
-      )
+    ? [
+        ...draftWarnings(
+          draft.prompt,
+          draft.systemPrompt.trim() ? draft.systemPrompt : null,
+          maxTokensValue,
+          answerFormat
+        ),
+        ...(nibbler
+          ? thinkingDraftWarning(
+              draft.reasoningEffort,
+              maxTokensValue,
+              defaultMaxTokens
+            )
+          : []),
+      ]
     : preview?.warnings ?? [];
   // The request's blocks do not depend on the prompt, so the saved
   // preview's list also describes an unsaved draft.
@@ -454,12 +501,12 @@ export default function CandidatesTab({
             </FormField>
             <FormField
               label={
-                node?.nodeType === 'llm_inference'
+                isDeviceScoredNodeType(node?.nodeType)
                   ? 'Prompt template'
                   : 'Prompt'
               }
               description={
-                node?.nodeType === 'llm_inference'
+                isDeviceScoredNodeType(node?.nodeType)
                   ? 'Placeholders are rendered against the run metadata on the device; the preview shows the template unrendered.'
                   : inspection && renderPromptOn(node?.parameters)
                     ? INSPECTION_RENDER_DESCRIPTION
@@ -492,6 +539,34 @@ export default function CandidatesTab({
                 data-testid="candidate-system-prompt"
               />
             </FormField>
+            {nibbler && (
+              <FormField
+                label="Thinking (reasoning_effort)"
+                description="How much the model thinks before it answers. Thinking counts toward max_tokens."
+              >
+                <Select
+                  selectedOption={
+                    draft.reasoningEffort
+                      ? {
+                          label: draft.reasoningEffort,
+                          value: draft.reasoningEffort,
+                        }
+                      : null
+                  }
+                  options={reasoningEffortOptions}
+                  disabled={editingBaseline}
+                  onChange={({ detail }) => {
+                    setDraft((c) => ({
+                      ...c,
+                      reasoningEffort: `${detail.selectedOption.value ?? ''}`,
+                    }));
+                    setDirty(true);
+                  }}
+                  placeholder="Select a thinking level"
+                  data-testid="candidate-reasoning-effort"
+                />
+              </FormField>
+            )}
             <FormField
               label="max_tokens"
               description={
@@ -573,13 +648,21 @@ export default function CandidatesTab({
               </pre>
             </Box>
           </FormField>
-          <ColumnLayout columns={3} variant="text-grid">
+          <ColumnLayout columns={nibbler ? 4 : 3} variant="text-grid">
             <div>
               <Box variant="awsui-key-label">max_tokens</Box>
               <Box variant="p" data-testid="preview-max-tokens">
                 {tokenBudget === null ? '—' : `${tokenBudget}`}
               </Box>
             </div>
+            {nibbler && (
+              <div>
+                <Box variant="awsui-key-label">Thinking (reasoning_effort)</Box>
+                <Box variant="p" data-testid="preview-reasoning-effort">
+                  {thinkingLevel === null ? '—' : thinkingLevel}
+                </Box>
+              </div>
+            )}
             <div>
               <Box variant="awsui-key-label">Model</Box>
               <Box variant="p">{preview?.model || node?.model || '—'}</Box>

@@ -14,7 +14,10 @@
  */
 
 /** Node types the feature tunes (Requirement 1.5). */
-export type TuningNodeType = 'bedrock_inference' | 'llm_inference';
+export type TuningNodeType =
+  | 'bedrock_inference'
+  | 'llm_inference'
+  | 'nibbler_inference';
 
 /** Label a Workflow_Author sets on a Tuning_Sample (Requirement 4.2). */
 export type TuningLabel = 'OK' | 'NOK' | 'EXCLUDE';
@@ -61,11 +64,16 @@ export interface ScoreSummary {
   meanLatencyMs: number | null;
 }
 
-/** The Prompt_Set under evaluation: the three tunable parameters. */
+/**
+ * The Prompt_Set under evaluation: the three tunable parameters, and for
+ * a `nibbler_inference` node the thinking level as the fourth.
+ */
 export interface PromptSet {
   prompt: string;
   systemPrompt: string | null;
   maxTokens: number | null;
+  /** Only for a `nibbler_inference` node: `off`, `low`, `high`, `xhigh`. */
+  reasoningEffort?: string | null;
 }
 
 /** `lastRefresh` on a session: what the last index pass did (Req 3.5). */
@@ -133,6 +141,10 @@ export interface TuningNodeView {
   parameters: Record<string, unknown>;
   promptSet: PromptSet;
   maxTokensBounds: { min: number; max: number | null };
+  /** Only for a `nibbler_inference` node: the thinking levels it takes. */
+  reasoningEfforts?: string[];
+  /** Only for a `nibbler_inference` node: the budget of an empty max_tokens. */
+  defaultMaxTokens?: number;
 }
 
 /** One Candidate (`candidate_summary`). */
@@ -142,6 +154,8 @@ export interface TuningCandidate {
   prompt: string;
   systemPrompt: string | null;
   maxTokens: number | null;
+  /** Only on a Candidate of a `nibbler_inference` node. */
+  reasoningEffort?: string | null;
   isBaseline: boolean;
   baselineVersion?: number | null;
   fingerprint?: string | null;
@@ -394,6 +408,8 @@ export interface TuningCandidateBody {
   prompt: string;
   systemPrompt?: string | null;
   maxTokens?: number | null;
+  /** Sent only for a `nibbler_inference` node. */
+  reasoningEffort?: string | null;
 }
 
 export interface TuningCandidateResponse {
@@ -408,7 +424,11 @@ export interface DeleteTuningCandidateResponse {
 
 /** One parser-hostile-settings warning; never blocking (Req 5.4, 5.5). */
 export interface CandidatePreviewWarning {
-  code: 'max_tokens_truncation' | 'answer_schema_missing_is_anomalous' | string;
+  code:
+    | 'max_tokens_truncation'
+    | 'answer_schema_missing_is_anomalous'
+    | 'reasoning_effort_shares_max_tokens'
+    | string;
   field?: string;
   message: string;
 }
@@ -426,9 +446,12 @@ export interface CandidatePreviewResponse {
   systemText: string | null;
   maxTokens: number | null;
   model: string | null;
+  /** Only for a `nibbler_inference` node: the level the request carries. */
+  reasoningEffort?: string | null;
   region?: string | null;
   /**
-   * False for `llm_inference`, and for an inspection-format node with
+   * False for `llm_inference` and `nibbler_inference`, and for an
+   * inspection-format node with
    * `render_prompt` on: the template is shown unrendered.
    */
   templateRendered: boolean;

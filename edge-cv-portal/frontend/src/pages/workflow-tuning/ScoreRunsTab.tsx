@@ -11,6 +11,10 @@
  * before the attempt (Req 6.10, 6.13). While a run is in progress the tab
  * polls it and shows its progress and running Score_Summary, with a Cancel
  * that keeps the outcomes already produced (Req 6.8, 6.11).
+ *
+ * A `nibbler_inference` node is scored by a device as well, against the
+ * Nibbler server that device reaches (nibbler-workflow-tuning,
+ * Requirement 7.3).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -32,6 +36,7 @@ import {
 } from '@cloudscape-design/components';
 import { ApiError, apiService } from '../../services/api';
 import { getErrorMessage } from '../../utils/errorHandling';
+import { NODE_TYPE_NIBBLER_INFERENCE, isDeviceScoredNodeType } from './eligibility';
 import type {
   DeviceEligibility,
   LabelCounts,
@@ -67,6 +72,22 @@ export const CANCEL_NOTE =
   'Cancelling issues no further invocations and keeps every outcome the run '
   + 'already produced; the run is marked cancelled with its partial summary.';
 
+/**
+ * Where a score run of a `nibbler_inference` node executes, and when it
+ * stops by itself (nibbler-workflow-tuning, Requirement 7.3).
+ */
+export const NIBBLER_SCORE_RUN_DESCRIPTION =
+  'This node calls a Nibbler server that only a device reaches: a score run '
+  + 'is executed by the selected device against the Nibbler server that '
+  + 'device reaches. The server has to be running with the node\'s model '
+  + 'loaded. A run stops when the server cannot be reached five times in a '
+  + 'row, and keeps the outcomes it already has.';
+
+/** The Device field's description for a `nibbler_inference` node. */
+export const NIBBLER_DEVICE_DESCRIPTION =
+  'A Nibbler node is scored on a device that exported samples for it and '
+  + 'reports the workflow.';
+
 interface ScoreRunsTabProps {
   sessionId: string;
   node: TuningNodeView | null;
@@ -85,7 +106,8 @@ export default function ScoreRunsTab({
   devicesSeen,
   onChanged,
 }: ScoreRunsTabProps) {
-  const deviceMode = node?.nodeType === 'llm_inference';
+  const deviceMode = isDeviceScoredNodeType(node?.nodeType);
+  const nibbler = node?.nodeType === NODE_TYPE_NIBBLER_INFERENCE;
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [candidateOption, setCandidateOption] =
@@ -291,7 +313,9 @@ export default function ScoreRunsTab({
           <Header
             variant="h2"
             description={
-              deviceMode
+              nibbler
+                ? NIBBLER_SCORE_RUN_DESCRIPTION
+                : deviceMode
                 ? 'This node runs on the device: a score run is executed by the device that exported the samples.'
                 : 'This node runs on Bedrock: the portal replays the candidate through the same invocation builder the executor uses.'
             }
@@ -486,7 +510,11 @@ export default function ScoreRunsTab({
           {deviceMode && (
             <FormField
               label="Device"
-              description="A VLM node is scored on a device that exported samples for it and reports the workflow."
+              description={
+                nibbler
+                  ? NIBBLER_DEVICE_DESCRIPTION
+                  : 'A VLM node is scored on a device that exported samples for it and reports the workflow.'
+              }
             >
               <Select
                 selectedOption={deviceOption}

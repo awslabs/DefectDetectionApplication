@@ -141,15 +141,15 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - A new file `edge-cv-portal/backend/tests/fixtures/nibbler_tuning_job_parity.json`, written by that test with the switch `DDA_WRITE_NIBBLER_TUNING_PARITY_FIXTURE=1` and read by the device test of task 4.5.
     - Run every existing `test_tuning_*.py` and `test_property_tuning_*.py` file of `edge-cv-portal/backend/tests`, one file per process.
 
-- [ ] 8. Portal frontend
-  - [ ] 8.1 Type, label and messages
+- [x] 8. Portal frontend
+  - [x] 8.1 Type, label and messages
     - `edge-cv-portal/frontend/src/pages/workflow-tuning/types.ts`: `TuningNodeType` gains `'nibbler_inference'`, and the optional fields of the thinking level. `edge-cv-portal/frontend/src/pages/workflow-tuning/AnomalyTuningOverview.tsx`: `nodeTypeLabel` returns `Nibbler (local server)`; `NO_TUNABLE_WORKFLOWS_MESSAGE`, the header description and the empty state name the node. `edge-cv-portal/frontend/src/pages/workflow-tuning/ApplyTab.tsx` and `edge-cv-portal/frontend/src/pages/workflow-tuning/WorkflowTuningLanding.tsx`: the texts that list the tunable kinds, and for a Nibbler session a note and a confirmation sentence of the Apply tab that name four settings. `edge-cv-portal/frontend/src/pages/UseCases.tsx`: the description of tuning sample export names the Nibbler node.
     - Moved pin: five of the seven texts of `edge-cv-portal/frontend/src/pages/workflow-tuning/tuningTexts.inspection.test.tsx`.
     - _Requirements: 7.1, 7.5, 7.8, 9.5_
-  - [ ] 8.2 Score runs and candidates with the thinking level
+  - [x] 8.2 Score runs and candidates with the thinking level
     - `edge-cv-portal/frontend/src/pages/workflow-tuning/ScoreRunsTab.tsx`: `deviceMode` from `isDeviceScoredNodeType`; the header description and the Device field description in a Nibbler wording, with the sentence on the early stop. `edge-cv-portal/frontend/src/pages/workflow-tuning/CandidatesTab.tsx`: the `Prompt template` label and its description for both device-scored types; for a Nibbler node the field `Thinking (reasoning_effort)` with the node's levels, `reasoningEffort` in the bodies of save and duplicate, the level in the preview, the node's default for an empty `max_tokens`, and the thinking warning. `edge-cv-portal/frontend/src/pages/workflow-tuning/promptPreview.ts`: `projectMaxTokens` with a default argument, and the new `thinkingDraftWarning`.
     - _Requirements: 4.9, 7.3, 7.4, 7.7_
-  - [ ] 8.3 Write the frontend tests
+  - [x] 8.3 Write the frontend tests
     - A new file `edge-cv-portal/frontend/src/pages/workflow-tuning/nibblerTuning.test.tsx`: the type label; for a Nibbler node the `Prompt template` label, the thinking field with the node's levels, `reasoningEffort` in the bodies of save and duplicate, the thinking level and the warning in the preview, the device picker and its texts, and the Apply tab's texts; for a Bedrock node and a VLM node no thinking field, bodies without `reasoningEffort`, and the texts of today.
     - Run `npx vitest run src/pages/workflow-tuning` and `npx tsc --noEmit -p tsconfig.json` in `edge-cv-portal/frontend`.
     - _Requirements: 7.1, 7.3, 7.4, 7.5, 9.5_

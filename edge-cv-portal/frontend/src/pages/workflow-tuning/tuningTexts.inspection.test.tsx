@@ -65,24 +65,25 @@ vi.mock('../../contexts/UsecaseContext', () => ({ useUsecase: useUsecaseMock }))
 const TEXTS = {
   apply:
     'The target node no longer exists in the latest workflow version, or is '
-    + 'no longer an anomaly-mode Bedrock or VLM inspection node or an '
-    + 'inspection-format Bedrock node, so the prompt set cannot be applied.',
+    + 'no longer an anomaly-mode Bedrock, VLM or Nibbler inspection node or '
+    + 'an inspection-format Bedrock node, so the prompt set cannot be '
+    + 'applied.',
   noTunableWorkflows:
-    'No workflow in this use case has an anomaly-mode Bedrock or VLM '
-    + 'inspection node, or an inspection-format Bedrock node, in its latest '
-    + 'version.',
+    'No workflow in this use case has an anomaly-mode Bedrock, VLM or '
+    + 'Nibbler inspection node, or an inspection-format Bedrock node, in its '
+    + 'latest version.',
   preselected:
-    'Workflow wf-9 has no anomaly-mode Bedrock or VLM inspection node, or '
-    + 'inspection-format Bedrock node, in its latest version.',
+    'Workflow wf-9 has no anomaly-mode Bedrock, VLM or Nibbler inspection '
+    + 'node, or inspection-format Bedrock node, in its latest version.',
   header:
-    'Tune the prompts of anomaly-mode Bedrock and VLM inspection nodes, and '
-    + 'of inspection-format Bedrock nodes, against the images your devices '
-    + 'really sent',
+    'Tune the prompts of anomaly-mode Bedrock, VLM and Nibbler inspection '
+    + 'nodes, and of inspection-format Bedrock nodes, against the images '
+    + 'your devices really sent',
   landing:
-    'Collect the images your anomaly-mode Bedrock and VLM inspection nodes '
-    + 'and your inspection-format Bedrock nodes really sent, label them, '
-    + 'score candidate prompts against them, and apply the winner as a new '
-    + 'workflow version.',
+    'Collect the images your anomaly-mode Bedrock, VLM and Nibbler '
+    + 'inspection nodes and your inspection-format Bedrock nodes really '
+    + 'sent, label them, score candidate prompts against them, and apply '
+    + 'the winner as a new workflow version.',
   noSamples:
     'No sample matches these filters. Devices export samples after every '
     + 'anomaly-mode or inspection-format invocation that returns an answer; '
