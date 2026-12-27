@@ -15,7 +15,7 @@ unmodified, is the fix check at task 7.
 
 Incident replayed (verified evidence, account 123456789012,
 2026-09-17T14:26 UTC, pool `us-east-1_2r9jpbWIe`, source IP
-`12.148.187.67`, user agent `aws-cli/1.36.4`):
+`192.0.2.77`, user agent `aws-cli/1.36.4`):
 
     AdminCreateUser (custom:role=PortalAdmin) -> AdminSetUserPassword ->
     InitiateAuth (sub 74189498-9061-7062-a1e0-f9db61c506c2) ->
@@ -76,7 +76,7 @@ BUILD_SERVERS_TABLE = "test-registry-explore-build-servers"
 BUILD_SETTINGS_TABLE = "test-registry-explore-settings"
 
 # The incident's request metadata (CloudTrail, bugfix.md Incident Record).
-INCIDENT_SOURCE_IP = "12.148.187.67"
+INCIDENT_SOURCE_IP = "192.0.2.77"
 INCIDENT_USER_AGENT = "aws-cli/1.36.4"
 
 # The claim values that actually carry builds:submit today: PortalAdmin
