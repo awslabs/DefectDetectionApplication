@@ -302,8 +302,21 @@ RUN . /tmp/build-env.sh && \
 # Ubuntu 22.04 and does not support this base. Build flags and the
 # python-backend staging steps are unchanged from jp5/jp6; the Python3_* env
 # pins above make the Python-backend stub link libpython3.11.
+#
+# The Python backend is cloned here, from the branch that build.py takes for
+# this server tag (r25.11), and patched before build.py runs. --no-force-clone
+# makes build.py keep the clone. With the patch the backend's time limits for
+# a model's stub process run on the monotonic clock, and a stub that is
+# reported as not healthy is ended instead of being left to answer later.
+# Without it a step of the device's wall clock during a model call crashes
+# the stub and the process that hosts Triton
+# (.kiro/specs/triton-python-stub-clock-step-crash). The patch is written for
+# r25.11: a new server tag needs the branch of that tag and a patch for it.
+# The two grep lines for the patch stop the build when the patch is not in
+# the source or not in the built library.
 COPY patches/edgeml-triton-server.diff /tmp/edgeml-triton-server.diff
 COPY patches/edgeml-triton-core.diff /tmp/edgeml-triton-core.diff
+COPY patches/edgeml-triton-python-backend-r25.11.diff /tmp/edgeml-triton-python-backend-r25.11.diff
 RUN . /tmp/build-env.sh && \
     cd /dependencies && \
     git clone https://github.com/triton-inference-server/server.git && \
@@ -320,7 +333,12 @@ RUN . /tmp/build-env.sh && \
     # build. Mirror the same generator expression into the bindings.
     sed -i 's|^  ${repo-common_SOURCE_DIR}/include$|  ${repo-common_SOURCE_DIR}/include\n  $<TARGET_PROPERTY:libevhtp::evhtp,INTERFACE_INCLUDE_DIRECTORIES>|' src/python/tritonfrontend/CMakeLists.txt && \
     grep -q 'libevhtp::evhtp' src/python/tritonfrontend/CMakeLists.txt && \
+    git clone --single-branch --depth=1 -b r25.11 https://github.com/triton-inference-server/python_backend.git build/python && \
+    git -C build/python log --oneline -1 && \
+    git -C build/python apply /tmp/edgeml-triton-python-backend-r25.11.diff && \
+    grep -q "RunUntilSteadyDeadline" build/python/src/message_queue.h && \
     python3.11 build.py --enable-logging --enable-stats --enable-metrics --enable-cpu-metrics --no-container-build \
+        --no-force-clone \
         --build-parallel $TRITON_PARALLEL \
         --extra-core-cmake-arg=TRITON_ENABLE_ENSEMBLE=ON \
         --extra-core-cmake-arg=PYBIND11_FINDPYTHON=ON \
@@ -335,6 +353,7 @@ RUN . /tmp/build-env.sh && \
         --extra-core-cmake-arg=-DPYTHON_INCLUDE_DIR=/usr/include/python3.11 \
         --extra-core-cmake-arg=PYBIND11_PYTHON_VERSION=3.11 \
         --backend python --build-dir=$(pwd)/build && \
+    grep -a -q "It was ended when it stopped answering" build/python/install/backends/python/libtriton_python.so && \
     mv build/python/install/backends/python build/tritonserver/install/backends && \
     cp -a build/tritonserver/install/backends/python build/python/install/backends/python && \
     cd build/opt/ && \

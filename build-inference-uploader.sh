@@ -38,20 +38,54 @@ dda_ensure_owned_bucket "$BUCKET_NAME" "$REGION" "$ACCOUNT_ID" || exit 1
 
 # Determine the next available component version.
 # Find the latest published version and bump the minor number; if none exists, start at 1.0.0.
+# NOTE: --no-paginate is required. Without it the AWS CLI auto-paginates and,
+# with --output text, applies the query to *every* page of 100 versions: a
+# component with more than 100 versions then gives one value per page, which
+# breaks the arithmetic below. The API lists greater versions first, so [0]
+# of the first page is the latest registered version.
+#
+# A read that fails stops the script here. Only the answer "None", which the
+# CLI gives with status 0 for a component that has no version yet, starts the
+# component at 1.0.0. A failed read that was taken for "None" uploaded the
+# artifacts under 1.0.0 and, after each refusal of a version that exists,
+# under the next one, over the artifacts of every version that exists.
 echo "Determining component version..."
 COMPONENT_ARN="arn:aws:greengrass:${REGION}:${ACCOUNT_ID}:components:${COMPONENT_NAME}"
-LATEST_VERSION=$(aws greengrassv2 list-component-versions \
+if ! LATEST_VERSION=$(aws greengrassv2 list-component-versions \
     --arn "${COMPONENT_ARN}" \
     --region "${REGION}" \
+    --no-paginate \
     --query 'componentVersions[0].componentVersion' \
-    --output text 2>/dev/null || echo "None")
+    --output text); then
+    echo "❌ ERROR: Could not read the latest version of ${COMPONENT_NAME} (aws greengrassv2 list-component-versions failed, see its error above)."
+    echo "   Nothing was uploaded or published."
+    exit 1
+fi
 
-if [ "$LATEST_VERSION" = "None" ] || [ -z "$LATEST_VERSION" ]; then
+# Any other answer has to be three plain numbers, or the script stops as
+# well: the arithmetic below fails on another value, or works out a version
+# from a part of it.
+VERSION_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+COMPONENT_VERSION=""
+if [ "$LATEST_VERSION" = "None" ]; then
     COMPONENT_VERSION="1.0.0"
-else
+elif [[ "$LATEST_VERSION" =~ $VERSION_PATTERN ]]; then
     MAJOR=$(echo "$LATEST_VERSION" | cut -d. -f1)
     MINOR=$(echo "$LATEST_VERSION" | cut -d. -f2)
     COMPONENT_VERSION="${MAJOR}.$((MINOR + 1)).0"
+else
+    echo "❌ ERROR: Could not parse the latest version of ${COMPONENT_NAME} as MAJOR.MINOR.PATCH: '${LATEST_VERSION}'"
+    echo "   Nothing was uploaded or published."
+    exit 1
+fi
+# bash does not stop at an error in the arithmetic above, with or without
+# set -e: it gives up the block and goes on here, with no version. Without
+# this check the script then uploaded the artifacts under a key without a
+# version.
+if [ -z "$COMPONENT_VERSION" ]; then
+    echo "❌ ERROR: Could not work out the version to publish from the latest version '${LATEST_VERSION}' (see the error above)."
+    echo "   Nothing was uploaded or published."
+    exit 1
 fi
 echo "Publishing version: ${COMPONENT_VERSION}"
 echo ""
@@ -130,25 +164,20 @@ echo ""
 # Tag the component to ensure it's discoverable
 echo "Tagging component for portal discovery..."
 
-COMPONENT_ARN=$(aws greengrassv2 list-components \
-    --scope PRIVATE \
-    --region "${REGION}" \
-    --query "components[?componentName=='${COMPONENT_NAME}'].arn | [0]" \
-    --output text 2>/dev/null)
+# COMPONENT_ARN is the ARN built above for the version read. It is not looked
+# up with list-components: the CLI pages that list and, with --output text,
+# runs the query on every page of 100 components. An account with more than
+# 100 private components then gave one line for each page ("None" or the
+# ARN), tag-resource failed on that value, and the component stayed untagged.
+echo "Found component ARN: $COMPONENT_ARN"
 
-if [ -n "$COMPONENT_ARN" ] && [ "$COMPONENT_ARN" != "None" ]; then
-    echo "Found component ARN: $COMPONENT_ARN"
-
-    if aws greengrassv2 tag-resource \
-        --resource-arn "$COMPONENT_ARN" \
-        --tags "dda-portal:managed=true" \
-        --region "${REGION}" 2>/dev/null; then
-        echo "✓ Component tagged successfully"
-    else
-        echo "⚠ Warning: Could not tag component (this is non-critical)"
-    fi
+if aws greengrassv2 tag-resource \
+    --resource-arn "$COMPONENT_ARN" \
+    --tags "dda-portal:managed=true" \
+    --region "${REGION}" 2>/dev/null; then
+    echo "✓ Component tagged successfully"
 else
-    echo "⚠ Warning: Could not find component ARN for tagging (this is non-critical)"
+    echo "⚠ Warning: Could not tag component (this is non-critical)"
 fi
 
 echo ""

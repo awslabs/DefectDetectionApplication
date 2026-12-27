@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "about": [
+    "What the Portal writes into a Device_Score_Job manifest for a VLM/LLM Inference node, and what a device must send for it.",
+    "Each case is a node of the latest workflow version ('node', its parameters), a Candidate ('candidate', under the names the Tuning_API keeps it; 'baseline' true for the Baseline_Candidate, which the Portal derives from the node) and the three manifest members a device resolves its request from ('manifest').",
+    "Portal lane: tests/test_tuning_score_runs.py starts a score run for each case and compares the manifest it delivered with 'manifest'.",
+    "Device lane: test/backend-test/workflow_engine/test_tuning_score_job_candidate_fields.py runs each 'manifest' through the job runner on a device that has the node registered with other values, and checks that the request carries the Candidate's system prompt and max_tokens.",
+    "In 'promptSet' the names system_prompt and max_tokens repeat systemPrompt and maxTokens under the node's parameter names. The system prompt is always written, an empty one meaning none. max_tokens is written when the Candidate has one.",
+    "When the Tuning_API changes what it writes, change 'manifest' here by hand and keep both lanes passing."
+  ],
+  "cases": [
+    {
+      "name": "candidate_changes_both_fields",
+      "baseline": false,
+      "node": {
+        "modelName": "qwen2-vl",
+        "prompt_template": "Inspect part {trigger.payload_json.part} for scratches.",
+        "anomaly_mode": true,
+        "max_tokens": 512,
+        "temperature": 0.7,
+        "top_p": 1.0,
+        "system_prompt": "You inspect parts for the latest version."
+      },
+      "candidate": {
+        "prompt": "Compare part {trigger.payload_json.part} with the reference image.",
+        "systemPrompt": "You are the inspector this candidate asks for.",
+        "maxTokens": 64
+      },
+      "manifest": {
+        "nodeType": "llm_inference",
+        "nodeParameters": {
+          "modelName": "qwen2-vl",
+          "prompt_template": "Compare part {trigger.payload_json.part} with the reference image.",
+          "anomaly_mode": true,
+          "max_tokens": 64,
+          "temperature": 0.7,
+          "top_p": 1.0,
+          "system_prompt": "You are the inspector this candidate asks for."
+        },
+        "promptSet": {
+          "prompt": "Compare part {trigger.payload_json.part} with the reference image.",
+          "systemPrompt": "You are the inspector this candidate asks for.",
+          "maxTokens": 64,
+          "system_prompt": "You are the inspector this candidate asks for.",
+          "max_tokens": 64
+        }
+      }
+    },
+    {
+      "name": "candidate_with_an_empty_system_prompt",
+      "baseline": false,
+      "node": {
+        "modelName": "qwen2-vl",
+        "prompt_template": "Inspect part {trigger.payload_json.part} for scratches.",
+        "anomaly_mode": true,
+        "max_tokens": 512,
+        "temperature": 0.7,
+        "top_p": 1.0,
+        "system_prompt": "You inspect parts for the latest version."
+      },
+      "candidate": {
+        "prompt": "Compare part {trigger.payload_json.part} with the reference image.",
+        "systemPrompt": "",
+        "maxTokens": 96
+      },
+      "manifest": {
+        "nodeType": "llm_inference",
+        "nodeParameters": {
+          "modelName": "qwen2-vl",
+          "prompt_template": "Compare part {trigger.payload_json.part} with the reference image.",
+          "anomaly_mode": true,
+          "max_tokens": 96,
+          "temperature": 0.7,
+          "top_p": 1.0,
+          "system_prompt": ""
+        },
+        "promptSet": {
+          "prompt": "Compare part {trigger.payload_json.part} with the reference image.",
+          "systemPrompt": "",
+          "maxTokens": 96,
+          "system_prompt": "",
+          "max_tokens": 96
+        }
+      }
+    },
+    {
+      "name": "baseline_of_a_node_without_either_field",
+      "baseline": true,
+      "node": {
+        "modelName": "qwen2-vl",
+        "prompt_template": "Inspect part {trigger.payload_json.part} for scratches.",
+        "anomaly_mode": true,
+        "temperature": 0.7,
+        "top_p": 1.0
+      },
+      "candidate": {
+        "prompt": "Inspect part {trigger.payload_json.part} for scratches.",
+        "systemPrompt": "",
+        "maxTokens": null
+      },
+      "manifest": {
+        "nodeType": "llm_inference",
+        "nodeParameters": {
+          "modelName": "qwen2-vl",
+          "prompt_template": "Inspect part {trigger.payload_json.part} for scratches.",
+          "anomaly_mode": true,
+          "temperature": 0.7,
+          "top_p": 1.0,
+          "system_prompt": ""
+        },
+        "promptSet": {
+          "prompt": "Inspect part {trigger.payload_json.part} for scratches.",
+          "systemPrompt": "",
+          "maxTokens": null,
+          "system_prompt": ""
+        }
+      }
+    }
+  ]
+}

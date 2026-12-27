@@ -1190,6 +1190,19 @@ def _device_job_manifest():
 DEVICE_JOB_MANIFEST = _device_job_manifest()
 
 
+def _score_job_manifest_cases():
+    """The committed manifest cases, which the device's lane replays
+    (``test/backend-test/workflow_engine/
+    test_tuning_score_job_candidate_fields.py``)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "fixtures", "tuning_score_job_manifest_cases.json")
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)["cases"]
+
+
+SCORE_JOB_MANIFEST_CASES = _score_job_manifest_cases()
+
+
 class TestDeviceScoreJob:
 
     @staticmethod
@@ -1225,9 +1238,13 @@ class TestDeviceScoreJob:
         assert manifest["workflowId"] == llm_env.workflow_id
         assert manifest["nodeId"] == "llm_1"
         assert manifest["repeats"] == 1
+        # The Prompt_Set under the Portal's names, and its system prompt
+        # and token budget also under the node's names, which a LocalServer
+        # reads them by.
         assert manifest["promptSet"] == {
             "prompt": "Is this plate defective?",
-            "systemPrompt": "Answer as an inspector.", "maxTokens": 256}
+            "systemPrompt": "Answer as an inspector.", "maxTokens": 256,
+            "system_prompt": "Answer as an inspector.", "max_tokens": 256}
         # Node_Parameters with the Candidate's Prompt_Set laid over them.
         assert manifest["nodeParameters"]["modelName"] == "qwen2-vl"
         assert manifest["nodeParameters"]["temperature"] == 0.2
@@ -1272,6 +1289,47 @@ class TestDeviceScoreJob:
         assert parsed.unusable == 0
         assert parsed.total == 6
         assert parsed.node_parameters["modelName"] == "qwen2-vl"
+
+    @pytest.mark.parametrize("case", SCORE_JOB_MANIFEST_CASES,
+                             ids=lambda case: case["name"])
+    def test_the_manifest_carries_the_candidate_under_the_nodes_names(
+            self, env, case):
+        """The manifest members a device resolves its request from are the
+        committed ones, which the device's lane replays on a device that
+        has the node registered with other values.
+
+        A LocalServer lays the node's registered parameters over
+        ``nodeParameters`` and then reads the Candidate's system prompt and
+        token budget from ``promptSet`` as ``system_prompt`` and
+        ``max_tokens``. While the manifest carried the two as
+        ``systemPrompt`` and ``maxTokens`` only, the registered values
+        stood in for the Candidate's. At b639f66d ``promptSet`` holds
+        those two names and ``prompt``, and nothing else.
+        """
+        node = {"id": "llm_1", "type": "llm_inference",
+                "position": {"x": 0, "y": 200}, "parameters": case["node"]}
+        env.put_workflow([node])
+        env.node_id = node["id"]
+        session = env.session_id(node["id"])
+        if case["baseline"]:
+            candidate_id = env.module.BASELINE_CANDIDATE_ID
+        else:
+            candidate_id = env.candidate(
+                session, prompt=case["candidate"]["prompt"],
+                system_prompt=case["candidate"]["systemPrompt"],
+                max_tokens=case["candidate"]["maxTokens"])
+        env.index_sample(session, label="NOK", thing="dev-1")
+        env.deploy_workflow_to(["dev-1"])
+        status, body = env.start_run(session, candidate_id)
+        assert status == 202, body
+        item = env.run_item(session, body["runId"])
+        manifest = json.loads(env.s3.get_object(
+            Bucket=SAMPLE_BUCKET, Key=item["manifestKey"])["Body"].read())
+        assert {key: manifest[key] for key in case["manifest"]} == \
+            case["manifest"]
+        # The Score_Run keeps the Prompt_Set as the API returns it: the
+        # node's names are for the device, in the manifest only.
+        assert item["promptSet"] == case["candidate"]
 
     def test_ingests_batches_exactly_once_and_finalizes_completed(
             self, llm_env):

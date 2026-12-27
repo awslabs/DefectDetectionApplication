@@ -119,6 +119,12 @@ def _port_range(first_name: str, last_name: str,
 DEFAULT_LLAMA_SERVER_BIN = text_generation_engines.DEFAULT_LLAMA_SERVER_BIN
 LLAMA_SERVER_BIN = text_generation_engines.LLAMA_SERVER_BIN
 
+#: The directory of the ``ffmpeg`` and ``ffprobe`` programs that the image
+#: builds for the engine's video input. When it exists, it comes first on
+#: the ``PATH`` of every engine process (``engine_process.child_path``).
+LLAMACPP_FFMPEG_BIN_DIR = _path(
+    "LLAMACPP_FFMPEG_BIN_DIR", "/opt/dda/llama.cpp/ffmpeg/bin")
+
 #: Root of every staged llama.cpp repository on the device. Each model is
 #: at ``{LLAMACPP_MODEL_DIR}/{model_name}/model.json``.
 LLAMACPP_MODEL_DIR = _path(

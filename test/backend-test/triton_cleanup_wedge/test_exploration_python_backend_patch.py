@@ -116,6 +116,10 @@ def test_dockerfile_pre_clones_patches_and_checks_both_sentinels(dockerfile):
 
 
 def test_jp7_does_not_reference_the_backport():
+    # Dockerfile.jp7 clones python_backend r25.11 for a patch of its own and
+    # passes --no-force-clone for it (spec triton-python-stub-clock-step-crash,
+    # test/backend-test/build_save_pkgs/test_triton_python_backend_clock_step_patch.py).
+    # The backport for r24.04 is not applied there.
     text = _read(os.path.join(EDGEMLSDK, "Dockerfile.jp7"))
     assert PATCH_NAME not in text
-    assert "--no-force-clone" not in text
+    assert "-b r24.04" not in text

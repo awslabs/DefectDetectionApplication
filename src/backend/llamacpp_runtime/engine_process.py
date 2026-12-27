@@ -28,7 +28,10 @@ Pure parts:
   and runs as another user, who could read a copied environment, so nothing
   but the listed names is passed on: no ``AWS_*``, ``LLAMA_*`` or
   ``GGML_*`` variable, and no ``LD_LIBRARY_PATH``. The engine finds its own
-  libraries through its RUNPATH.
+  libraries through its RUNPATH. Its ``PATH`` is the one :func:`child_path`
+  gives: the backend's, behind the directory of the ``ffmpeg`` and
+  ``ffprobe`` programs that the image builds for the engine's video input,
+  when that directory exists.
 * :func:`working_directory_refusal`: the engine loads backend libraries
   from its working directory, so it runs in the directory of its binary,
   and only when no other user could have written there.
@@ -180,13 +183,36 @@ def build_argv(spec: RepositorySpec, weights_dir: str, port: int,
     return argv
 
 
+def child_path(base: Mapping[str, str]) -> Optional[str]:
+    """The ``PATH`` of an engine process for ``base``, the backend's
+    environment, or ``None`` when the engine gets none.
+
+    The engine looks ``ffprobe`` and ``ffmpeg`` up on its own ``PATH`` when
+    a request carries a video. When ``constants.LLAMACPP_FFMPEG_BIN_DIR`` is
+    a directory, it comes first, before the backend's ``PATH``, or alone
+    when the backend has none. While it is not a directory, the result is
+    the backend's ``PATH`` as it is. The constant is read at each call.
+    """
+    path = base.get("PATH")
+    directory = constants.LLAMACPP_FFMPEG_BIN_DIR
+    if not os.path.isdir(directory):
+        return path
+    if path is None:
+        return directory
+    return directory + os.pathsep + path
+
+
 def build_env(base: Mapping[str, str], gpu_uuid: str,
               state_dir: Optional[str] = None,
               cuda_cache_dir: Optional[str] = None) -> Dict[str, str]:
     """The engine's environment: the allow-listed names that are set in
     ``base``, the backend's environment, and four names set here. Nothing
-    else is copied, and there is no ``LD_LIBRARY_PATH``."""
+    else is copied, and there is no ``LD_LIBRARY_PATH``. ``PATH`` is the
+    one :func:`child_path` gives."""
     environment = {name: base[name] for name in ENV_ALLOW_LIST if name in base}
+    path = child_path(base)
+    if path is not None:
+        environment["PATH"] = path
     environment["CUDA_VISIBLE_DEVICES"] = gpu_uuid
     environment["CUDA_CACHE_PATH"] = (
         cuda_cache_dir or constants.LLAMACPP_CUDA_CACHE_DIR)

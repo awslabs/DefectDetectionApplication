@@ -16,7 +16,7 @@ directory.
 
 **Feature: llamacpp-engine-support, Property 3: Engine command construction**
 
-**Validates: Requirements 3.7, 5.1, 5.5, 7.6, 17.1, 17.7, 17.9**
+**Validates: Requirements 1.6, 3.7, 5.1, 5.5, 7.6, 9.5, 17.1, 17.7, 17.9**
 
 * The command. For any valid repository, port and key file, ``build_argv``
   is exactly the engine's command line: ``-c`` with the configured
@@ -29,6 +29,14 @@ directory.
   exactly the allow-listed names that are set and the names it sets itself,
   with the chosen GPU as the only visible one, and holds no
   ``LD_LIBRARY_PATH`` and no variable of the backend's secrets.
+* The ``PATH``. When the directory of the ``ffmpeg`` and ``ffprobe``
+  programs that the image builds for the engine exists, the child's
+  ``PATH`` starts with it: the backend's ``PATH`` follows, or the directory
+  stands alone when the backend has none. While it does not exist, the
+  child's ``PATH`` is the backend's. These tests point the directory's
+  constant at a temporary place. The tests of the environment above read it
+  as it is, so they hold where that directory does not exist, which is
+  every host but the image.
 * The working directory. For any list of directory entries and any run-as
   user, ``working_directory_refusal`` refuses exactly when the list is
   empty, the first entry is not a directory or is a symbolic link, an
@@ -58,12 +66,14 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from llamacpp_fakes import ChildScript, FakePopen, free_port_range
+from llamacpp_runtime import constants
 from llamacpp_runtime.constants import ENGINE_UID
 from llamacpp_runtime.engine_process import (
     EngineProcess,
     EngineStartError,
     build_argv,
     build_env,
+    child_path,
     working_directory_refusal,
 )
 from llamacpp_runtime.repository import parse_document
@@ -307,6 +317,86 @@ def test_the_default_directories_are_the_runtimes_own():
         "CUDA_CACHE_MAXSIZE": "1073741824",
         "HOME": "/aws_dda/llamacpp/run",
     }
+
+
+# ---------------------------------------------------------------------------
+# The PATH
+# ---------------------------------------------------------------------------
+
+#: A backend with a ``PATH``, with an empty one and with none.
+backend_paths = pytest.mark.parametrize(
+    "backend_path", ["/usr/local/bin:/usr/bin", "", None],
+    ids=["a-path", "an-empty-path", "no-path"])
+
+
+def backend_environment(backend_path):
+    """A backend environment with ``backend_path`` as its ``PATH``, or
+    without a ``PATH`` when that is ``None``."""
+    environment = {"LANG": "C.UTF-8", "HOME": "/root", "SVCUID": "ipc-token"}
+    if backend_path is not None:
+        environment["PATH"] = backend_path
+    return environment
+
+
+#: What ``build_env`` gives for ``backend_environment`` beside the ``PATH``.
+BESIDE_THE_PATH = {
+    "LANG": "C.UTF-8",
+    "CUDA_VISIBLE_DEVICES": GPU_UUID,
+    "CUDA_CACHE_PATH": "/aws_dda/llamacpp/cuda_cache",
+    "CUDA_CACHE_MAXSIZE": "1073741824",
+    "HOME": "/aws_dda/llamacpp/run",
+}
+
+
+def test_the_ffmpeg_directory_is_the_one_the_image_build_installs_into():
+    assert constants.LLAMACPP_FFMPEG_BIN_DIR == "/opt/dda/llama.cpp/ffmpeg/bin"
+
+
+@backend_paths
+def test_the_ffmpeg_directory_comes_first_on_the_path_when_it_exists(
+        backend_path, tmp_path, monkeypatch):
+    """**Validates: Requirements 1.6, 9.5**
+
+    When the directory of the engine's ``ffmpeg`` and ``ffprobe`` exists,
+    the child's ``PATH`` is that directory followed by the backend's
+    ``PATH``, an empty one included, or the directory alone when the
+    backend has none. Every other name is as without the directory.
+    """
+    directory = tmp_path / "ffmpeg" / "bin"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(constants, "LLAMACPP_FFMPEG_BIN_DIR", str(directory))
+    base = backend_environment(backend_path)
+    before = dict(base)
+
+    expected = (str(directory) if backend_path is None
+                else str(directory) + os.pathsep + backend_path)
+    assert child_path(base) == expected
+    assert build_env(base, GPU_UUID) == dict(BESIDE_THE_PATH, PATH=expected)
+    assert base == before
+
+
+@backend_paths
+@pytest.mark.parametrize("found", ["nothing", "a-file"])
+def test_the_path_is_the_backends_while_the_ffmpeg_directory_does_not_exist(
+        backend_path, found, tmp_path, monkeypatch):
+    """**Validates: Requirements 1.6, 9.5**
+
+    While nothing is at the directory's path, or something that is not a
+    directory, the child's ``PATH`` is the backend's as it is, and the
+    child has none when the backend has none.
+    """
+    path = tmp_path / "ffmpeg" / "bin"
+    if found == "a-file":
+        path.parent.mkdir()
+        path.write_text("", encoding="utf-8")
+    monkeypatch.setattr(constants, "LLAMACPP_FFMPEG_BIN_DIR", str(path))
+    base = backend_environment(backend_path)
+
+    assert child_path(base) == backend_path
+    expected = dict(BESIDE_THE_PATH)
+    if backend_path is not None:
+        expected["PATH"] = backend_path
+    assert build_env(base, GPU_UUID) == expected
 
 
 # ---------------------------------------------------------------------------

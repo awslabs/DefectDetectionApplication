@@ -3560,6 +3560,30 @@ def run_outcomes_prefix(session_id: str, run_id: str) -> str:
     return f"{session_runs_prefix(session_id)}runs/{run_id}/"
 
 
+def manifest_prompt_set(prompt_set: Dict[str, Any]) -> Dict[str, Any]:
+    """The Candidate's Prompt_Set as a Device_Score_Job manifest carries
+    it: under the Portal's names, and its system prompt and token budget
+    also under the node's parameter names, ``system_prompt`` and
+    ``max_tokens``.
+
+    The LocalServer lays the node's parameters as the device has them
+    registered over the manifest's ``nodeParameters`` and then applies the
+    Candidate from ``promptSet``. A LocalServer from before it read the
+    Portal's names reads the system prompt and the token budget under
+    these two names only, so without them the registered values stood in
+    for the Candidate's and the run did not score the Candidate it names.
+    Both are written by the rule of :func:`invocation_parameters`: the
+    system prompt always, an empty one sending none, and the token budget
+    when the Candidate has one, so a Candidate without one keeps the
+    budget the device resolves.
+    """
+    document = dict(prompt_set)
+    document['system_prompt'] = prompt_set.get('systemPrompt') or ''
+    if prompt_set.get('maxTokens') is not None:
+        document['max_tokens'] = prompt_set['maxTokens']
+    return document
+
+
 def build_job_manifest(session: Dict, run: Dict,
                        samples: List[Dict]) -> Dict[str, Any]:
     """The Device_Score_Job manifest.
@@ -3594,7 +3618,7 @@ def build_job_manifest(session: Dict, run: Dict,
         'nodeId': session.get('nodeId'),
         'nodeType': run.get('nodeType'),
         'nodeParameters': parameters,
-        'promptSet': prompt_set,
+        'promptSet': manifest_prompt_set(prompt_set),
         'repeats': int(run.get('repeats') or DEFAULT_REPEATS),
         'samples': manifest_samples,
     }

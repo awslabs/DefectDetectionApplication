@@ -58,6 +58,14 @@ The rules behind the table:
 * The engine's user owns no model file. The owner of a file can change
   its mode, write to it and set its modification time back, which the
   record of a verified file would not notice (``weights``).
+* A model file that the repair changes loses that record, its marker
+  ``{file}.dda-verified.json``. With a marker that fits, the weights step
+  counts the file as verified without hashing it, for as long as the file
+  keeps its size and its modification time. Another user who owned the
+  file for a time can have changed its content and set that time back,
+  so the marker says nothing about such a file. The repair removes it,
+  and the weights step hashes the file again. A file that is left keeps
+  its marker, whoever owns it, and so does a file that is refused.
 * A file with a second name is never handed over or opened up. A hard
   link shares its owner and mode with every other name of the file, so a
   change through the name in the runtime's directory would change a file
@@ -78,11 +86,13 @@ by the engine's user.
 **The walk.** :func:`repair_runtime_directory` looks at the root; at the
 store and, below it, at the directories on the way to each file of the
 model and at those files; and at the state directory and the CUDA cache
-directory with everything in them. It looks at nothing else: the files of
-other models are examined when those models load. A root, store, state or
-CUDA cache directory that is missing is made with its row's owner and
-mode. A directory or a file of the model that is missing is left to the
-weights step of the load.
+directory with everything in them. Beside a file of the model that it
+changes, it reads and removes the name of that file's marker. It looks at
+nothing else: the files of other models are examined when those models
+load, and the marker of a file that is left or refused is not read. A
+root, store, state or CUDA cache directory that is missing is made with
+its row's owner and mode. A directory or a file of the model that is
+missing is left to the weights step of the load.
 
 No link is followed and nothing is changed by a path. The root's kind is
 read with ``lstat``, and the root is opened by its path with ``O_RDONLY |
@@ -99,6 +109,20 @@ never opened: each is refused, or removed by its name relative to the
 parent's descriptor. A directory is listed with ``scandir`` on its
 descriptor.
 
+When the table's answer for a file of the model is to set its owner and
+mode, the walk first removes the file's marker, and then changes the
+file. It reads the marker's name in the file's directory with
+``stat(name, dir_fd=<parent>, follow_symlinks=False)`` and removes it with
+``unlink(name, dir_fd=<parent>)``. Nothing at that name is opened or
+followed: a symbolic link there is removed as a name, and its target is
+left. A marker that is not there, or that is gone when it is removed, is
+skipped. The removal is one of the changes that the run returns, right
+before the change of the file. In that order a run that stops between the
+two steps leaves a file without a marker, and never a changed file with
+one. Both runs of a load do this. After the first one the weights step of
+the same load hashes the file. After the second one the load goes on with
+the file that its weights step verified, and the next load hashes it.
+
 The store, the state directory and the CUDA cache directory each have a
 configured path. One whose path is the root's path and one more name,
 which is every device's case, is opened relative to the root's descriptor.
@@ -110,10 +134,12 @@ and remove files in the state directory and in the CUDA cache directory.
 An entry inside one of those two that no longer exists when the walk
 examines, opens or removes it is skipped. Every other error of a call is
 raised, as an ``OSError`` of its class whose file name is the path of the
-entry it concerns.
+entry it concerns, which for a call on a marker is the marker's path.
 
 The module imports the standard library only, and reads no constant of a
-device: the directories and the two users are arguments.
+device: the directories and the two users are arguments. The suffix of a
+marker's name is a constant of its own here, :data:`MARKER_SUFFIX`, with
+the value that ``weights`` has for it.
 """
 import os
 import stat
@@ -153,6 +179,10 @@ LEAVE = "leave"
 SET = "set"
 REMOVE = "remove"
 REFUSE = "refuse"
+
+#: What the name of a model file's marker adds to the file's name: the
+#: value of ``weights.MARKER_SUFFIX``.
+MARKER_SUFFIX = ".dda-verified.json"
 
 #: The modes of the table.
 DIRECTORY_MODE = 0o755
@@ -549,6 +579,10 @@ class _Walk:
             return True
         has = found
         if action.verb == SET:
+            if role == ROLE_MODEL_FILE:
+                # Before the file changes: a run that stops in between
+                # leaves a file without a marker.
+                self._remove_marker(parent, name, path)
             # The owner first: a change of the owner can clear mode bits.
             if (found.owner, found.group) != (action.owner, action.group):
                 self._call("fchown", path, descriptor, action.owner,
@@ -562,6 +596,26 @@ class _Walk:
         elif action.verb == SET:
             self.changes.append(Change(path, found, has))
         return False
+
+    def _remove_marker(self, parent: Optional[int], name: str,
+                       path: str) -> None:
+        """Remove the marker of the model file ``name`` at ``path``, whose
+        owner or mode is about to change, and record the removal. What
+        has the marker's name in the file's directory is read and removed
+        by that name, relative to the directory's descriptor ``parent``:
+        nothing is opened and no link is followed. A marker that is not
+        there, or that is gone when it is removed, is skipped. Any other
+        error of the two calls is raised with the marker's path."""
+        marker = name + MARKER_SUFFIX
+        marker_path = path + MARKER_SUFFIX
+        try:
+            had = _found(self._call(
+                "stat", marker_path, marker, dir_fd=parent,
+                follow_symlinks=False))
+            self._call("unlink", marker_path, marker, dir_fd=parent)
+        except FileNotFoundError:
+            return
+        self.changes.append(Change(marker_path, had, None))
 
     def _directory(self, parent: Optional[int], name: str, path: str,
                    role: str, make: bool) -> Optional[int]:
