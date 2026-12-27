@@ -107,10 +107,11 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - [x] 5.2 Write the backfill tests
     - **Property 9: Backfill pairs a Nibbler run by the local node's rules**
     - **Property 13: One fingerprint for one request** (the backfilled sample)
+    - **Property 11: Nothing changes for the other node types** (the Backfill)
     - **Validates: Requirements 4.4, 6.1 to 6.8**
-    - A new file `test/backend-test/workflow_engine/test_nibbler_tuning_backfill.py`: a registration with a Nibbler node in anomaly mode and executions with a verdict, with an error, with a missing frame and with a reference frame; a node in freeform mode; a node with `send_images` off; an answer that contains the key; a second start; the fingerprint of the backfilled sample.
+    - A new file `test/backend-test/workflow_engine/test_nibbler_tuning_backfill.py`: a registration with a Nibbler node in anomaly mode and executions with a verdict, with an error, with a missing frame and with a reference frame; a node in freeform mode; a node with `send_images` off; an answer that contains the key; a second start; the fingerprint of the backfilled sample; a Bedrock node and a local node, which keep their fingerprint and are neither skipped for `send_images` nor compared with a key.
 
-- [ ] 6. Checkpoint: the device suites
+- [x] 6. Checkpoint: the device suites
   - Run `PYTHONPATH=src/backend:test/backend-test python3.9 -m pytest test/backend-test/workflow_engine -q -p no:cacheprovider --continue-on-collection-errors -rfE` from the repository root and compare with the result of the commit before task 2. No case that passed there may fail. On the development host used for the node, three cases of `test/backend-test/workflow_engine/test_clip_engine_wiring.py` fail (they need Python 3.10) and `test/backend-test/workflow_engine/test_mqtt_publish_retain.py` does not collect (no `awsiot` package); both exist before this feature.
   - Run `python3.9 -m pytest test/backend-test/csi_nvargus_optional/test_preservation_csi_surface.py -q -p no:cacheprovider --noconftest` and `PYTHONPATH=src/backend:test/backend-test python3.9 -m pytest test/backend-test/test_py310_compat.py -q -p no:cacheprovider`.
   - Ask the owner when a failure is not explained by this plan.
@@ -181,7 +182,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
 
 ## Notes
 
-- Every design property has a test task: Property 1 in 2.3 to 2.5; Properties 2 and 3 in 3.5; Properties 4 to 7 in 4.5; Property 8 in 3.5, 4.5 and 7.5; Property 9 in 5.2; Property 10 in 7.5; Property 11 in 2.6, 4.5 and 7.5 and in the unchanged existing files run by tasks 6 and 10.1; Property 12 in 4.5 and 7.5; Property 13 in 2.6, 3.5, 4.5, 5.2 and 7.5.
+- Every design property has a test task: Property 1 in 2.3 to 2.5; Properties 2 and 3 in 3.5; Properties 4 to 7 in 4.5; Property 8 in 3.5, 4.5 and 7.5; Property 9 in 5.2; Property 10 in 7.5; Property 11 in 2.6, 4.5, 5.2 and 7.5 and in the unchanged existing files run by tasks 6 and 10.1; Property 12 in 4.5 and 7.5; Property 13 in 2.6, 3.5, 4.5, 5.2 and 7.5.
 - Baseline-pinned files: only `src/backend/workflow_engine/pipeline_executor.py` (task 3.4). `.kiro/steering/builds.md` asks that the commit names the hash that moved.
 - No test of the suites needs a GPU, a Nibbler server, AWS or the network. Task 10.2 is a run by hand and no test of a suite.
 - A LocalServer that has the node and not this feature exports no Nibbler samples, so the Portal never offers it for a score run.
