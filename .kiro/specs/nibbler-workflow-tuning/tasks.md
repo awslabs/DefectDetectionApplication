@@ -174,7 +174,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `edge-cv-portal/backend/tests/test_tuning_nibbler.py`: the whole message for a Nibbler node; the whole message for an `llm_inference` node, as it was; and, for the Portal's side of task 4.6, a job that the device reports `failed` at `done` 0 because it has not registered the node ends the Score_Run as failed with the device's reason and frees the session, which needs no change of the Tuning_API.
     - _Requirements: 7.10_
 
-- [ ] 8. Portal frontend
+- [x] 8. Portal frontend
   - [x] 8.1 Type, label and messages
     - `edge-cv-portal/frontend/src/pages/workflow-tuning/types.ts`: `TuningNodeType` gains `'nibbler_inference'`, and the optional fields of the thinking level. `edge-cv-portal/frontend/src/pages/workflow-tuning/AnomalyTuningOverview.tsx`: `nodeTypeLabel` returns `Nibbler (local server)`; `NO_TUNABLE_WORKFLOWS_MESSAGE`, the header description and the empty state name the node. `edge-cv-portal/frontend/src/pages/workflow-tuning/ApplyTab.tsx` and `edge-cv-portal/frontend/src/pages/workflow-tuning/WorkflowTuningLanding.tsx`: the texts that list the tunable kinds, and for a Nibbler session a note and a confirmation sentence of the Apply tab that name four settings. `edge-cv-portal/frontend/src/pages/UseCases.tsx`: the description of tuning sample export names the Nibbler node.
     - Moved pin: five of the seven texts of `edge-cv-portal/frontend/src/pages/workflow-tuning/tuningTexts.inspection.test.tsx`.
@@ -188,7 +188,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - A new file `edge-cv-portal/frontend/src/pages/workflow-tuning/nibblerTuning.test.tsx`: the type label; for a Nibbler node the `Prompt template` label, the thinking field with the node's levels, `reasoningEffort` in the bodies of save and duplicate, the thinking level and the warning in the preview, the device picker and its texts, and the Apply tab's texts; for a Bedrock node and a VLM node no thinking field, bodies without `reasoningEffort`, and the texts of today.
     - Run `npx vitest run src/pages/workflow-tuning` and `npx tsc --noEmit -p tsconfig.json` in `edge-cv-portal/frontend`.
     - _Requirements: 7.1, 7.3, 7.4, 7.5, 9.5_
-  - [ ] 8.4 Keep the node's default budget when the starter template is inserted
+  - [x] 8.4 Keep the node's default budget when the starter template is inserted
     - Finding F4 of the review. In `edge-cv-portal/frontend/src/pages/workflow-tuning/CandidatesTab.tsx`, `insertStarter` writes the node view's `defaultMaxTokens` into the draft's `max_tokens` for a Nibbler node, and 512 (`STARTER_CANDIDATE.maxTokens`) for the other node types, as before. `edge-cv-portal/frontend/src/pages/workflow-tuning/promptPreview.ts` is not edited.
     - **Property 11: Nothing changes for the other node types** (the Tuning_UI)
     - **Validates: Requirements 7.9, 9.5**

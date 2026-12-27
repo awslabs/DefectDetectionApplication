@@ -1,18 +1,20 @@
 /**
  * The workflow tuning pages for a Nibbler Inference node
- * (nibbler-workflow-tuning, task 8.3 — Requirements 4.9, 7.1, 7.3, 7.4, 7.5
- * and 9.5).
+ * (nibbler-workflow-tuning, tasks 8.3 and 8.4 — Requirements 4.9, 7.1, 7.3,
+ * 7.4, 7.5, 7.9 and 9.5).
  *
  * For a `nibbler_inference` node: the type label of the overview; the
  * Candidates tab's `Prompt template` label, its thinking field with the
  * levels the node view names, `reasoningEffort` in the bodies of save and
- * duplicate, and the thinking level and the thinking warning in the
- * preview; the Score runs tab's device picker and its texts; the Apply
- * tab's texts, which name four settings.
+ * duplicate, the thinking level and the thinking warning in the preview,
+ * and the starter template, which keeps the node's default token budget;
+ * the Score runs tab's device picker and its texts; the Apply tab's texts,
+ * which name four settings.
  *
  * For a `bedrock_inference` node and an `llm_inference` node, as the
  * unchanged side: no thinking field, request bodies without
- * `reasoningEffort`, and the texts those pages had before the feature.
+ * `reasoningEffort`, the starter template's 512 tokens, and the texts those
+ * pages had before the feature.
  *
  * No AWS and no network: `apiService` and `useNavigate` are mocked.
  */
@@ -38,6 +40,7 @@ import ScoreRunsTab, {
 import {
   DEFAULT_MAX_TOKENS,
   INSTRUCTION_SEPARATOR,
+  STARTER_CANDIDATE,
   VERDICT_INSTRUCTION,
   projectMaxTokens,
   thinkingDraftWarning,
@@ -593,6 +596,66 @@ describe('Requirement 7.4: the Candidates tab of a Nibbler node', () => {
   });
 });
 
+// --------------------------------------------------------------- Requirement 7.9
+
+describe('Requirement 7.9: the starter template on a Nibbler node', () => {
+  /** A Nibbler node whose own level is `high`, so that a new candidate thinks. */
+  const THINKING_NODE: TuningNodeView = {
+    ...NIBBLER_NODE,
+    promptSet: { ...NIBBLER_NODE.promptSet, reasoningEffort: 'high' },
+  };
+
+  async function insertStarterIntoANewCandidate(node: TuningNodeView) {
+    await renderCandidates(node, [NIBBLER_BASELINE, nibblerCandidate()]);
+    fireEvent.click(screen.getByTestId('new-candidate'));
+    fireEvent.click(screen.getByTestId('insert-starter'));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('candidate-prompt').querySelector('textarea')!.value
+      ).toBe(STARTER_CANDIDATE.prompt)
+    );
+  }
+
+  function maxTokensField(): string {
+    return screen.getByTestId('candidate-max-tokens').querySelector('input')!.value;
+  }
+
+  it('keeps the node\'s default budget, 1024, and shows no thinking warning at the level high', async () => {
+    await insertStarterIntoANewCandidate(THINKING_NODE);
+    expect(maxTokensField()).toBe('1024');
+    expect(screen.getByTestId('preview-max-tokens').textContent).toBe('1024');
+    expect(screen.getByTestId('preview-reasoning-effort').textContent).toBe('high');
+    expect(
+      screen.queryByTestId('preview-warning-reasoning_effort_shares_max_tokens')
+    ).toBeNull();
+  });
+
+  it('writes the default that the node view names, not a number of its own', async () => {
+    await insertStarterIntoANewCandidate({ ...THINKING_NODE, defaultMaxTokens: 2048 });
+    expect(maxTokensField()).toBe('2048');
+    expect(screen.getByTestId('preview-max-tokens').textContent).toBe('2048');
+  });
+
+  it('saves the starter with the node\'s default budget', async () => {
+    await insertStarterIntoANewCandidate(THINKING_NODE);
+    fireEvent.click(screen.getByTestId('save-candidate'));
+    await waitFor(() =>
+      expect(createTuningCandidate).toHaveBeenCalledWith('ts-1', {
+        name: 'Candidate 2',
+        prompt: STARTER_CANDIDATE.prompt,
+        systemPrompt: null,
+        maxTokens: 1024,
+        reasoningEffort: 'high',
+      })
+    );
+  });
+
+  it('writes the starter\'s own 512 when the node view names no default', async () => {
+    await insertStarterIntoANewCandidate({ ...THINKING_NODE, defaultMaxTokens: undefined });
+    expect(maxTokensField()).toBe('512');
+  });
+});
+
 // --------------------------------------------------------------- Requirement 7.3
 
 describe('Requirement 7.3: the Score runs tab of a Nibbler node', () => {
@@ -746,6 +809,34 @@ describe('Property 11: Nothing changes for the other node types', () => {
       await waitFor(() =>
         expect(screen.getByTestId('preview-max-tokens').textContent).toBe('256')
       );
+    });
+
+    it(`${name}: the starter template sets max_tokens to 512, as before`, async () => {
+      await renderCandidates(node, [candidate()]);
+      fireEvent.click(screen.getByTestId('insert-starter'));
+      await waitFor(() =>
+        expect(
+          screen.getByTestId('candidate-prompt').querySelector('textarea')!.value
+        ).toBe(STARTER_CANDIDATE.prompt)
+      );
+      expect(STARTER_CANDIDATE.maxTokens).toBe(512);
+      expect(
+        screen.getByTestId('candidate-max-tokens').querySelector('input')!.value
+      ).toBe('512');
+      expect(screen.getByTestId('preview-max-tokens').textContent).toBe('512');
+    });
+
+    it(`${name}: a node view that names a default budget does not change the starter`, async () => {
+      await renderCandidates({ ...node, defaultMaxTokens: 1024 }, [candidate()]);
+      fireEvent.click(screen.getByTestId('insert-starter'));
+      await waitFor(() =>
+        expect(
+          screen.getByTestId('candidate-prompt').querySelector('textarea')!.value
+        ).toBe(STARTER_CANDIDATE.prompt)
+      );
+      expect(
+        screen.getByTestId('candidate-max-tokens').querySelector('input')!.value
+      ).toBe('512');
     });
 
     it(`${name}: the Apply tab names three settings`, async () => {

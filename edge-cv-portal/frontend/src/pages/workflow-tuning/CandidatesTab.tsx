@@ -221,11 +221,16 @@ export default function CandidatesTab({
 
   /** Requirement 5.6: the starter is inserted only on this action. */
   const insertStarter = () => {
+    // The starter asks for reasoning before the verdict, and a Nibbler
+    // node's thinking counts toward max_tokens. For such a node the starter
+    // keeps the node's own default budget, which the node view names. For
+    // every other node type it writes the starter's budget, as before.
+    const nodeDefault = nibbler ? node?.defaultMaxTokens : undefined;
     setDraft((current) => ({
       ...current,
       name: current.name || STARTER_CANDIDATE.name,
       prompt: STARTER_CANDIDATE.prompt,
-      maxTokens: `${STARTER_CANDIDATE.maxTokens}`,
+      maxTokens: `${nodeDefault ?? STARTER_CANDIDATE.maxTokens}`,
     }));
     setDirty(true);
   };
