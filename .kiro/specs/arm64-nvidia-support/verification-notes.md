@@ -4,7 +4,7 @@ Results of the spike (task 1), the device validation (task 16) and the stream ca
 
 ## Reference_Device
 
-ASUS ProArt P14 (NVIDIA RTX Spark), Ubuntu 24.04.5 LTS under WSL2, reached through AWS Systems Manager Run Command (hybrid node `mi-0cb267be35c55999b`, us-west-2). Commands run as root.
+ASUS ProArt P14 (NVIDIA RTX Spark), Ubuntu 24.04.5 LTS under WSL2, reached through AWS Systems Manager Run Command (hybrid node `<managed-node-id>`, us-west-2). Commands run as root.
 
 ## Task 1.1: the host under WSL2 (2026-12-22, read-only)
 
