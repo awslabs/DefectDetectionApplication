@@ -29,7 +29,7 @@ and must never accept an action it cannot attribute afterwards.
 
 ### Incident Record (verified evidence, account 123456789012)
 
-CloudTrail, source IP `12.148.187.67`, user agent `aws-cli/1.36.4`, all
+CloudTrail, source IP `<host>`, user agent `aws-cli/1.36.4`, all
 against user pool `us-east-1_2r9jpbWIe` (`dda-portal-users`):
 
 | Time (UTC) | Event | Note |

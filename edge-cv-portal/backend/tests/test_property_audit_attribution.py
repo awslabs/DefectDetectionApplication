@@ -97,7 +97,7 @@ USERNAMES = ("demoDataScientist", "admin", "ryan-labeler", "cli-created",
 EMAIL_VALUES = (None, "user@example.com", "first.last@sub.example.co",
                 UNKNOWN, "", "   ")
 
-SOURCE_IPS = (None, "12.148.187.67", "203.0.113.9", "::1", "")
+SOURCE_IPS = (None, "192.0.2.77", "203.0.113.9", "::1", "")
 USER_AGENTS = (None, "aws-cli/1.36.4", "Mozilla/5.0 (X11; Linux x86_64)",
                "", UNKNOWN)
 
@@ -413,12 +413,12 @@ class TestProperty5EveryAuditEntryCarriesDurableAttribution:
                                 min_size=1, max_size=4, unique=True),
            nested=st.booleans())
     # The recorded incident's own request metadata on the accepted-action
-    # helper: source IP 12.148.187.67, user agent aws-cli/1.36.4.
+    # helper: source IP 192.0.2.77, user agent aws-cli/1.36.4.
     @example(shape={"username_claim": "cognito:username",
                     "username": "cli-created",
                     "email": "cli-created@example.com",
                     "has_identity_block": True,
-                    "source_ip": "12.148.187.67",
+                    "source_ip": "192.0.2.77",
                     "user_agent": "aws-cli/1.36.4",
                     "provisioned": True},
              path="helper_log_identity", denied_keys=["password"],
@@ -429,7 +429,7 @@ class TestProperty5EveryAuditEntryCarriesDurableAttribution:
                     "username": "cli-created",
                     "email": "cli-created@example.com",
                     "has_identity_block": True,
-                    "source_ip": "12.148.187.67",
+                    "source_ip": "192.0.2.77",
                     "user_agent": "aws-cli/1.36.4",
                     "provisioned": False},
              path="deny_rbac", denied_keys=["password"], nested=False)
