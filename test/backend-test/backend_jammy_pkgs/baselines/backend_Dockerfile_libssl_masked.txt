@@ -4,7 +4,7 @@ ARG OS
 # that is older than the base image's own packages. Any other value of OS
 # gives that release's tag, as before. The substitution needs the Dockerfile
 # syntax 1.7 (Docker Engine 26 or later).
-FROM public.ecr.aws/ubuntu/ubuntu:${OS/22.04/22.04@sha256:bea3e9ce454d8bbd1fc005efd77dd06e9ac3bcdeceb3efd9d2e0c7d6fc1a11e7}
+FROM public.ecr.aws/ubuntu/ubuntu:${OS/22.04/22.04@sha256:6b9a65177e10e66138afa53e4d7d6d501e294980ef532adc55af51eaf459e398}
 ENV DEBIAN_FRONTEND=noninteractive
 # ── Pinned system packages ──────────────────────────────────────────────────
 # This file builds two images: the amd64 component on Ubuntu 22.04, which the
