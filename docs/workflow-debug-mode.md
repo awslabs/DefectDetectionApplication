@@ -123,7 +123,7 @@ One `run` record per finished run of the workflow on the device:
   `manual`, or `unknown` for a trigger kind the record format does not know
   yet, in which case the whole trigger context is shown serialized;
 - the **nodes** with status, duration and detail, the **detections** (label,
-  confidence, box), the LLM and Bedrock outputs, the anomaly verdict, the
+  confidence, box), the LLM, Nibbler and Bedrock outputs, the anomaly verdict, the
   **bindings** (outputs sent to MQTT, OPC UA, Modbus and the like with their
   result), the **error** and **traceback** of a failed run and the failing
   node;

@@ -115,9 +115,9 @@ export default function RunStatusGraph(): JSX.Element {
 
   // Run-metadata query for the preview card (output-node-preview-popover
   // design): fetched lazily, only when the selected node's preview actually
-  // needs metadata — an llm_inference/bedrock_inference/model_inference node
-  // whose status is terminal. Computed from raw query data because hooks must
-  // run before the early returns below.
+  // needs metadata — an llm_inference/nibbler_inference/bedrock_inference/
+  // model_inference node whose status is terminal. Computed from raw query
+  // data because hooks must run before the early returns below.
   const selectedNode = graph?.nodes?.find((node) => node.id === selectedNodeId);
   const selectedStatus =
     selectedNodeId !== null ? statusMap[selectedNodeId]?.status : undefined;
@@ -125,6 +125,7 @@ export default function RunStatusGraph(): JSX.Element {
   const metadataEnabled =
     selectedNode !== undefined &&
     (selectedNode.type === "llm_inference" ||
+      selectedNode.type === "nibbler_inference" ||
       selectedNode.type === "bedrock_inference" ||
       selectedIsModel) &&
     (selectedStatus === "success" ||

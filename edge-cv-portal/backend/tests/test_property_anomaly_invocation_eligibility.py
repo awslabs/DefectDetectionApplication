@@ -82,6 +82,12 @@ ABSENT = object()
 BEDROCK = "bedrock_inference"
 LLM = "llm_inference"
 
+#: A catalog node type that declares ``anomaly_mode`` without being an
+#: Inspection_Node: the Nibbler Inference node has the VLM/LLM node's
+#: anomaly mode (off by default), but the rule does not know the type, so
+#: the node is never tunable.
+NIBBLER = "nibbler_inference"
+
 
 def ref_coerce(value):
     """``output_bindings._coerce``, restated.
@@ -512,13 +518,17 @@ def test_absent_matches_the_catalog_default_and_only_inspection_nodes():
         assert ai.is_tunable_node(node_type, None) is (
             _catalog_anomaly_mode_default(node_type))
 
-    # No other catalog node type declares anomaly_mode, and none is
-    # tunable for any value in the table.
+    # No other catalog node type is tunable for any value in the table,
+    # and none declares anomaly_mode except ``nibbler_inference``, whose
+    # default is the freeform path, like the VLM/LLM node's.
+    assert _catalog_anomaly_mode_default(NIBBLER) is False
     for descriptor in NODE_CATALOG:
         if descriptor.type_id in (BEDROCK, LLM):
             continue
-        assert not any(parameter.name == "anomaly_mode"
-                       for parameter in descriptor.parameters)
+        declares_anomaly_mode = any(parameter.name == "anomaly_mode"
+                                    for parameter in descriptor.parameters)
+        assert declares_anomaly_mode is (descriptor.type_id == NIBBLER), (
+            descriptor.type_id)
         for _, value, _ in TABLE_ANOMALY_MODES:
             raw = None if value is ABSENT else value
             assert ai.is_tunable_node(descriptor.type_id, raw) is False
