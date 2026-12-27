@@ -229,7 +229,7 @@ def _fail_if_called(label):
 
 @contextmanager
 def stubbed_environment(post, wait_for_server=True, allow_staging=True):
-    """requests.post / wait_for_server / time.sleep / staging stubs; yields
+    """post_to_runtime / wait_for_server / time.sleep / staging stubs; yields
     the recorded backoff sleeps."""
     sleeps = []
     staging_dir = tempfile.mkdtemp(prefix="prep-preservation-staged-")
@@ -240,7 +240,7 @@ def stubbed_environment(post, wait_for_server=True, allow_staging=True):
                 mock.patch.object(prep, "stage_repository", stage), \
                 mock.patch.object(prep, "wait_for_server",
                                   lambda *a, **k: wait_for_server), \
-                mock.patch.object(prep.requests, "post", post):
+                mock.patch.object(prep, "post_to_runtime", post):
             yield sleeps
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
@@ -261,7 +261,7 @@ class TestValidationDefectPathsUnchanged:
         """
         missing = str(tmp_path / "does-not-exist")
         with capture_logs() as logs, stubbed_environment(
-                post=_fail_if_called("requests.post"),
+                post=_fail_if_called("post_to_runtime"),
                 allow_staging=False):
             exit_code = prep.prepare(make_args(missing))
 
@@ -283,7 +283,7 @@ class TestValidationDefectPathsUnchanged:
             f.write('backend: "onnx"\n')
 
         with capture_logs() as logs, stubbed_environment(
-                post=_fail_if_called("requests.post"),
+                post=_fail_if_called("post_to_runtime"),
                 allow_staging=False):
             exit_code = prep.prepare(make_args(repo))
 
@@ -307,7 +307,7 @@ class TestValidationDefectPathsUnchanged:
             f.write("unexpected")
 
         with capture_logs() as logs, stubbed_environment(
-                post=_fail_if_called("requests.post"),
+                post=_fail_if_called("post_to_runtime"),
                 allow_staging=False):
             exit_code = prep.prepare(make_args(repo))
 
@@ -337,7 +337,7 @@ class TestWeightsPathFailurePathUnchanged:
         missing_weights = str(tmp_path / "weights" / "gone")
 
         with capture_logs() as logs, stubbed_environment(
-                post=_fail_if_called("requests.post"),
+                post=_fail_if_called("post_to_runtime"),
                 allow_staging=False):
             exit_code = prep.prepare(
                 make_args(repo, weights_path=missing_weights))

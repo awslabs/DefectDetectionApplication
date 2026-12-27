@@ -1065,10 +1065,21 @@ and
 
 ### 23.5 Greengrass network proxy: the model component needs `127.0.0.1` exempted
 
-A device whose Greengrass nucleus is configured with a network proxy
-(`networkProxy`) needs `127.0.0.1` exempted in
-`networkProxy.noProxyAddresses` of the nucleus's configuration before
-it runs a vLLM model component. Without that entry the component sends
+**A LocalServer with the changed `vllm_model_prep.py` needs no entry.** The
+script now sends the load request and the unload request over a connection
+that reads no proxy setting of the environment, so both go to the backend's
+runtime server whatever `networkProxy` holds. An entry that is already there
+does no harm. No version number names these builds, because each account
+numbers its own LocalServer versions. The device shows which script it has:
+the backend writes the script to `/aws_dda` each time it starts, and
+`grep -c trust_env /aws_dda/vllm_model_prep.py` prints `0` for a script
+without the change and a higher number for one with it. The rest of this
+section describes a LocalServer without the change.
+
+With a LocalServer without the change, a device whose Greengrass nucleus is
+configured with a network proxy (`networkProxy`) needs `127.0.0.1` exempted
+in `networkProxy.noProxyAddresses` of the nucleus's configuration before it
+runs a vLLM model component. Without that entry the component sends
 the load request of its Startup and the unload request of its Shutdown
 to the proxy instead of the backend's runtime server. Nucleus 2.12.0
 gave a component's lifecycle steps `NO_PROXY=localhost` with no entry
@@ -1117,6 +1128,30 @@ where there was one. Under the nucleus the entry was absent or
 `127.0.0.1`. The other forms of the entry were run only without a
 nucleus. No backend took part, so the runs do not show what the device
 then reports for the model.
+The change to the script is later than these runs. It rests on the script's
+tests, which send both requests to a stand-in for the runtime server on a
+loopback socket while the proxy variables name a second stand-in
+(`test/backend-test/dda_triton/test_vllm_prep_proxy_variables.py`).
+
+**A proxy for the LocalServer containers is another setting.**
+`networkProxy` does not reach them: `docker compose` hands none of the
+nucleus's proxy variables on to a container. Docker's client configuration
+does (`proxies` in the `config.json` of the user that runs `docker compose`;
+[Use a proxy server with the Docker CLI](https://docs.docker.com/engine/cli/proxy/)).
+With `httpProxy` set there, both containers' health checks and some of the
+backend's requests to services on the device, such as the load of a vLLM
+model after a backend restart, go to the proxy. With `httpsProxy` and no
+`httpProxy`, none of them does. `noProxy: localhost,127.0.0.1` beside
+`httpProxy` exempts the backend's requests and its health check, and not
+the health check of the web UI container (the `frontend` service), which no
+`noProxy` exempts. So with `httpProxy` set, the `docker compose up --wait`
+of LocalServer's Startup fails: on the `amd64Nvidia` and `arm64Nvidia`
+targets LocalServer does not start, and on the other targets it starts with
+that container reported as unhealthy. This was shown on 2026-12-26 in
+containers on a development host, without a nucleus and with stand-ins for
+the services and for a proxy that answered with an error or not at all, and
+on no device. Read in the code and not run: with token authentication the
+backend's health check uses HTTPS, and `httpsProxy` then applies to it.
 
 ## 24. RF-DETR-Seg (instance and semantic modes)
 

@@ -35,6 +35,8 @@ those of a clock that a sleep moves on, so no test waits for one.
 * The exit codes, against a fake Control_Server that accepts the load,
   rejects it, answers nothing, or does not listen. Each classification and
   each reason of a rejection is logged.
+* The requests under proxy variables: the load and the unload arrive at
+  the Control_Server, and nothing arrives at the proxy.
 * The staging: the validated file and the owner marker, renamed into
   place, in place of what an earlier Startup staged.
 * Two components with one model name: the lock, the owner marker, and a
@@ -1301,13 +1303,13 @@ def test_a_port_that_closes_between_two_attempts_is_unreachable(
 
 def test_each_request_has_the_limit_of_its_constant(device, monkeypatch):
     posted = []
-    post = requests.post
+    post = prep.post_to_runtime
 
     def recording(url, **options):
         posted.append((url, options))
         return post(url, **options)
 
-    monkeypatch.setattr(prep.requests, "post", recording)
+    monkeypatch.setattr(prep, "post_to_runtime", recording)
     server = device.serve(LOADING, UNLOADED)
 
     assert device.startup() == 0
@@ -1319,6 +1321,77 @@ def test_each_request_has_the_limit_of_its_constant(device, monkeypatch):
          {"timeout": prep.LOAD_REQUEST_TIMEOUT_SECONDS}),
         (base + UNLOAD_PATH.format(MODEL),
          {"timeout": prep.UNLOAD_REQUEST_TIMEOUT_SECONDS})]
+
+
+# ---------------------------------------------------------------------------
+# The requests under proxy variables
+# ---------------------------------------------------------------------------
+
+#: The variables that name a proxy by its URL.
+URL_VARIABLES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
+                 "ALL_PROXY", "all_proxy")
+
+
+def nucleus_variables(monkeypatch, proxy):
+    """What a Greengrass nucleus with a network proxy gives a component's
+    lifecycle step: the proxy's URL in the six variables, and ``localhost``
+    as the one exempt address when its ``noProxyAddresses`` has no entry
+    (``docs/multi-runtime-inference.md``, section 23.5)."""
+    for name in URL_VARIABLES:
+        monkeypatch.setenv(name, proxy.base_url)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "localhost")
+
+
+def variables_from_elsewhere(monkeypatch, proxy):
+    """Proxy variables that do not come from a nucleus: those for HTTP and
+    HTTPS alone, and no exemption."""
+    for name in URL_VARIABLES[:4]:
+        monkeypatch.setenv(name, proxy.base_url)
+    for name in URL_VARIABLES[4:] + ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+
+VARIABLE_SETS = (nucleus_variables, variables_from_elsewhere)
+
+
+@pytest.fixture
+def proxy(device):
+    """A stand-in for the proxy on a loopback port of its own. It answers
+    every request with 503 and records it."""
+    server = FakeControlServer(Raw(b"stand-in proxy", 503, "text/plain"))
+    device.servers.append(server)
+    return server
+
+
+@pytest.mark.parametrize("variables", VARIABLE_SETS)
+def test_the_load_and_the_unload_arrive_at_the_control_server(
+        device, proxy, monkeypatch, variables):
+    variables(monkeypatch, proxy)
+    server = device.serve(LOADING, UNLOADED)
+
+    assert device.startup() == 0
+    assert device.cleanup() == 0
+
+    assert server.calls() == [("POST", LOAD_PATH.format(MODEL)),
+                              ("POST", UNLOAD_PATH.format(MODEL))]
+    assert proxy.calls() == []
+
+
+@pytest.mark.parametrize("variables", VARIABLE_SETS)
+def test_a_plain_request_under_these_variables_goes_to_the_proxy(
+        device, proxy, monkeypatch, variables):
+    """The control of the test above: ``requests.post`` follows the
+    variables, so that test tells a request that follows them from one
+    that does not."""
+    variables(monkeypatch, proxy)
+    server = device.serve(LOADING)
+    url = server.base_url + LOAD_PATH.format(MODEL)
+
+    assert requests.post(url, timeout=10).status_code == 503
+
+    assert proxy.calls() == [("POST", url)]
+    assert server.calls() == []
 
 
 # ---------------------------------------------------------------------------

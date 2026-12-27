@@ -177,7 +177,7 @@ class TestRequestLoadHttpError:
             urls.append(url)
             return _Resp(409, KV_CACHE_409_BODY)
 
-        monkeypatch.setattr(mp.requests, "post", scripted_post)
+        monkeypatch.setattr(mp, "post_to_runtime", scripted_post)
         with caplog.at_level(logging.ERROR):
             outcome = mp.request_load(
                 "model-vllm-qwen-2-5-7b",
@@ -214,7 +214,7 @@ class TestRequestLoadHttpError:
                 return _Resp(409, KV_CACHE_409_BODY)
             return _Resp(200)
 
-        monkeypatch.setattr(mp.requests, "post", scripted_post)
+        monkeypatch.setattr(mp, "post_to_runtime", scripted_post)
         with caplog.at_level(logging.ERROR):
             outcome = mp.request_load(
                 "model-vllm-qwen-2-5-7b",
@@ -234,7 +234,7 @@ class TestRequestLoadHttpError:
             urls.append(url)
             return _Resp(400, '{"error": "unknown model"}')
 
-        monkeypatch.setattr(mp.requests, "post", scripted_post)
+        monkeypatch.setattr(mp, "post_to_runtime", scripted_post)
         with caplog.at_level(logging.ERROR):
             outcome = mp.request_load("model-x")
         assert outcome == mp.LOAD_HTTP_ERROR
@@ -247,7 +247,7 @@ class TestRequestLoadHttpError:
 
 def test_request_load_200_unchanged(monkeypatch):
     monkeypatch.setattr(mp, "wait_for_server", lambda *a, **k: True)
-    monkeypatch.setattr(mp.requests, "post", lambda url, timeout=None: _Resp(200))
+    monkeypatch.setattr(mp, "post_to_runtime", lambda url, timeout=None: _Resp(200))
     assert mp.request_load("model-x") == mp.LOAD_OK
 
 
