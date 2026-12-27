@@ -3,8 +3,8 @@
 # test, the vLLM HF cache suites, the amd64Nvidia lifecycle parity test, the
 # workflow clip suites, the build script suites, the vLLM model reload suites,
 # the JP6 vLLM KV cache OOM suites, the dda_triton suites, the Stream URL rule
-# suites, the vendored workflow_core mirror test and the text template rule
-# suites.
+# suites, the vendored workflow_core mirror test, the text template rule
+# suites, and the tracked credentials check with its tests.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -16,7 +16,8 @@
 # suites, the amd64Nvidia lifecycle parity test, the workflow clip suites, the
 # build script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
 # suites, the dda_triton suites, the Stream URL rule suites, the vendored
-# workflow_core mirror test and the text template rule suites.
+# workflow_core mirror test, the text template rule suites, and the tracked
+# credentials check with its tests.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -443,3 +444,59 @@ jobs:
           PYTHONPATH=src/backend "$RUNNER_TEMP/venv/bin/python" -m pytest \
             --noconftest -p no:cacheprovider -v \
             test/backend-test/workflow_engine/test_text_template_rule_matches_device.py
+
+      # The tracked credentials check, which no build runs: no tracked file
+      # holds a login's password written out in a command, in an assignment
+      # or in a note behind `sudo`. A password gets into a file most easily
+      # as part of a command that was run and then written down.
+      # .github/scripts/check_tracked_credentials.py reads every file of the
+      # commit and fails on a literal in one of five forms: behind the
+      # password option of sshpass, as the value of SSHPASS, on the standard
+      # input of `sudo -S`, on the standard input of chpasswd, and as one
+      # word in a code span behind `sudo` in a note. A placeholder such as
+      # <password>, a variable, and a read from a file or from the
+      # environment pass. The top of the script lists the forms, what
+      # passes, how to write a line that fails without holding a password,
+      # and what the check does not see: a password in a sentence or in a
+      # URL, a host name, a login name. The rule for those is in
+      # .kiro/steering/builds.md ("Device access in tracked files").
+      #
+      # The check knows forms and no value. A finding names the file, the
+      # line and the form, and never the text that stands there. For a pull
+      # request the commit is the merge of the pull request with its base
+      # branch, so the check judges the files as the merge would leave them.
+      # It does not judge the commits of the pull request one by one: a
+      # literal that one commit adds and a later one takes out is on GitHub
+      # and is not named here.
+      #
+      # A password that this step finds has been pushed already. It counts as
+      # known and has to be changed where it is used: taking it out of the
+      # file does not take it out of the history.
+      #
+      # The step is in this job, and not in a job of its own, for two
+      # reasons. The check needs the whole tree, which this job has checked
+      # out. And this job is a required check of main, so a pull request
+      # whose merge holds such a literal cannot be merged. The script
+      # imports the standard library alone.
+      - name: Tracked credentials check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python .github/scripts/check_tracked_credentials.py
+
+      # The tests of the tracked credentials check, by file:
+      # .github/scripts/tests/test_check_tracked_credentials.py. They put a
+      # made-up password into each way of writing the five forms, and the
+      # check has to fail on each. It has to pass on what may stand in the
+      # place: a placeholder, a variable, and a read from a file or from the
+      # environment. Further lines state what the check leaves unread on
+      # purpose. The last tests of the file run the script as the step
+      # above does, on the commits of a repository that they make in a
+      # temporary directory, and need git for that.
+      #
+      # The tests need pytest, so the step runs in the job's interpreter. The
+      # file is not under test/backend-test, so the step has no
+      # --noconftest, and its folder has no conftest.
+      - name: Tracked credentials check tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          python -m pytest -p no:cacheprovider -v \
+            .github/scripts/tests/test_check_tracked_credentials.py

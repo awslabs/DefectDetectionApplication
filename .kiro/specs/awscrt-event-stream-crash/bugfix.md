@@ -115,7 +115,7 @@ Verification so far (host):
   source-mode local proxy; tokens are SINGLE-USE, so a bare retry loop fails
   with "The access token was previously used". `.dda_tunnel_keepalive.sh`
   rotates the source token via `rotate_tunnel_access_token` before every
-  reconnect — use that. SSH: `sshpass -p lookout ssh -p <port> aws@localhost`,
-  sudo password `lookout`.
+  reconnect — use that. SSH: `sshpass -p <password> ssh -p <port> <user>@localhost`,
+  sudo password `<password>`.
 - The `aws` CLI's `ssm` subcommand is broken on the dev host ("badly formed
   help string"); use boto3 for SSM.

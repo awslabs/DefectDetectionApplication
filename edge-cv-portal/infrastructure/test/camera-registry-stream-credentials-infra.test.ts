@@ -232,13 +232,15 @@ describe('camera registry Lambda (single-account setups, design component 7)', (
 
 describe('stream feature floor (Requirement 9.7)', () => {
   // The first LocalServer builds verified on hardware with the feature (spec
-  // task 26.3). arm64_cpu has no verified build, and x86_64_nvidia's
+  // task 26.3). arm64_nvidia is the entry of the arm64-nvidia-support spec's
+  // task 17. arm64_cpu has no verified build, and x86_64_nvidia's
   // aws.edgeml.dda.LocalServer.amd64Nvidia lineage has none either, so both
   // stay out and fail closed with STREAM_CAMERAS_UNSUPPORTED_ARCH.
   const VERIFIED_FLOOR = {
     arm64_jp5: '1.0.51',
     arm64_jp6: '1.0.74',
     arm64_jp7: '1.0.52',
+    arm64_nvidia: '1.0.0',
     x86_64: '1.0.47',
   };
   test.each([['workflow_packaging.handler'], ['deployments.handler']])(

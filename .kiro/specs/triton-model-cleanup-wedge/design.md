@@ -43,7 +43,9 @@ The fix closes the deletion window from both sides and adds a safety net:
   frame grab). No run is ever held, and the quiesce ends on every path that
   does not restart, by itself after 120 s at the latest. It re-checks every
   safeguard immediately before its point of no return, marks the runs it
-  interrupts as failed, and stays under a persisted rate limit.
+  interrupts as failed, and stays under a persisted rate limit. On a Jetson
+  it does not restart while the GPU's `load` file gives no answer (Addendum,
+  2026-12-25).
 - **A SOFT CLI dependency.** LocalServer's dependency on the CLI becomes SOFT, so
   a configuration merge no longer restarts LocalServer and the model components.
 - **Portal visibility.** The Portal's view of the latest deployment lists the
@@ -113,6 +115,8 @@ safeguard:
 - it never acts during load activity: stub CPU vetoes the stall verdict, and
   GPU load, where readable, defers the restart, so a TensorRT engine build is
   never cut off;
+- it does not act while the Jetson GPU's `load` file gives no answer, which a
+  restart cannot change (D7 rule 7a, added on 2026-12-25: Addendum);
 - it never interrupts a run that the wedge does not block, and it marks the
   blocked runs that it interrupts as failed;
 - it restarts at most once per 30 min and three times per 24 h, then reports
@@ -156,6 +160,12 @@ safeguard:
   (`triton_python_backend_stub`) of the models that are `LOADING`, which vetoes
   a stall verdict; and, for self-heal only, Jetson GPU load, which defers a
   restart (D6, D7).
+- **No answer** (of the Jetson GPU's `load` file): the watchdog's latest read
+  of the file was given up. Either the read did not come back within
+  `GPU_READ_TIMEOUT_S`, or the GPU's power status named a transition, during
+  which the file is not read (D6 step 6). A read that failed is not that.
+  While the file gives no answer there is no GPU reading, and self-heal does
+  not restart the backend (D7 rule 7a).
 - **Stalled**: the watchdog's verdict for a `LOADING` model with positive wedge
   evidence and no load activity (D6). It is distinct from the continuous
   ModelGate's time-only `ModelWait.stalled` flag, which stays unchanged.
@@ -1091,6 +1101,11 @@ proc = subprocess.Popen(logs_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDO
 - At start it closes out the self-heal record (D7, "After the restart"), looks
   for the Jetson GPU load node once (step 6), and reads the self-heal switch
   once, for its start line.
+- **No read of the GPU's `load` file can hold up the start or the thread.**
+  Containment covers a call that raises, not one that does not return, and
+  the kernel can make a read of that file wait for hours. So every read of
+  it, the one at start included, is given up after a time limit (step 6,
+  "Reads that get no answer").
 - **Every tick is contained too.** The thread's loop calls the tick inside
   `try/except Exception`. The first failing tick of a streak logs one ERROR
   with the traceback (log catalogue), later ones log at DEBUG, and the loop
@@ -1197,19 +1212,71 @@ never make a model look stalled.
    - The window counts as covered only once the oldest retained sample is at
      least `ACTIVITY_WINDOW_S` old by the monotonic clock. Before that,
      activity is "unknown".
-   - **GPU load (Jetson; used by self-heal only, D7 rule 7).** At start the
-     watchdog looks once for the integrated GPU's devfreq node: the first
-     entry of `/sys/class/devfreq/`, in sorted order, whose
+   - **GPU load (Jetson; used by self-heal only, D7 rules 7 and 7a).** At
+     start the watchdog looks once for the integrated GPU's devfreq node: the
+     first entry of `/sys/class/devfreq/`, in sorted order, whose
      `device/of_node/name` is `gv11b` (Xavier), `ga10b` (Orin), `gb10b` (Thor),
      `gp10b` or `gpu`, and whose `os.path.realpath(<entry>/device)/load` is
-     readable. The backend containers are privileged, so sysfs is visible. On
-     each sampled tick the watchdog reads that file `GPU_SAMPLE_READS = 5`
-     times, `GPU_SAMPLE_GAP_S = 0.1` s apart (the value is the GPU's busy share
-     in per mille over a short recent window), and keeps the tick's maximum in
-     a deque that covers `ACTIVITY_WINDOW_S`. A failed read is skipped. With no
-     node, or no successful read in the window, the GPU signal is
-     **unavailable**. x86 hosts have no such node, so there the stub-CPU veto
-     applies alone.
+     readable or gives no answer (below). The backend containers are
+     privileged, so sysfs is visible. On each sampled tick the watchdog reads
+     that file `GPU_SAMPLE_READS = 5` times, `GPU_SAMPLE_GAP_S = 0.1` s apart
+     (the value is the GPU's busy share in per mille over a short recent
+     window), and keeps the tick's maximum in a deque that covers
+     `ACTIVITY_WINDOW_S`. A failed read is skipped. With no node, or no
+     successful read in the window, the GPU signal is **unavailable**. x86
+     hosts have no such node, so there the stub-CPU veto applies alone.
+   - **Reads that get no answer (Jetson; added on 2026-12-25, Addendum).**
+     The kernel answers a read of `load` only once no power transition of the
+     GPU is running. It waits for a running one without a time limit and
+     takes no signal meanwhile, and a defect of NVIDIA's `nvgpu` driver on
+     JetPack 5 and 6 can keep a transition from ending for hours. A plain
+     read at start would then stop LocalServer's start, and a plain read in a
+     tick would stop the watchdog's thread, whose view goes stale after
+     `WATCHDOG_STALE_S`. So every read of the file goes through the
+     watchdog's one `GpuLoadReader`: the read at start, the reads of a
+     sampled tick and those of the re-check before a commit (D7 step 5).
+     - **A thread of its own.** The read is made on a daemon thread named
+       `triton-load-watchdog-gpu-read`, and the caller waits for it for at
+       most `GPU_READ_TIMEOUT_S = 2` s.
+     - **The power status first.** Before it reads `load`, that thread reads
+       `power/runtime_status` in the same directory, which waits for
+       nothing. While the status is `suspending` or `resuming`
+       (`GPU_POWER_TRANSITIONS`), the file is not read, because a read that
+       has started holds its thread until the transition ends. The caller
+       looks again every `GPU_POWER_POLL_S = 0.05` s, for at most 2 s, and
+       the file is read once the transition has ended. That takes the place
+       of the wait that the read would have made in the kernel. Any other
+       status, and a status that cannot be read, reads the file.
+     - **One read at most is left waiting.** A read that did not come back
+       stays the only one: until it returns no other is started, and what it
+       returns is dropped. Its thread cannot be ended, and the kernel keeps
+       the backend process until the read returns. The status check narrows
+       that to a transition that begins between the check and the read, and
+       to a device whose status cannot be read.
+     - **How long a call takes.** At most about 4 s: up to 2 s for a
+       transition to end, and up to 2 s for the read. While the file gives no
+       answer, a call looks once and does not wait for a transition, so the
+       five reads of a burst do not add up to five waits.
+     - **No answer.** A read that is given up, for either reason, raises
+       `GpuLoadUnanswered`. The file **gives no answer** from the first such
+       read until a read comes back, with the file's content or with the
+       error of the read. `GpuLoadReader.unanswered_for_s()` is the time
+       since that first read was given up, and `None` otherwise. The reader
+       logs one WARNING when the file stops answering and one INFO when it
+       answers again (log catalogue).
+     - **Without a reading** the watchdog goes on as after a read that
+       failed. The read is skipped, and a burst keeps the readings that it
+       got. A burst without a reading adds no sample, so the GPU signal is
+       unavailable once the window holds no reading, and a reading that is
+       still in the window counts until it leaves it. A node whose file gives
+       no answer at start is the node all the same: the start line names it,
+       and every sample tries it again.
+     - **What the tick hands to self-heal.** The GPU window carries
+       `unanswered_for_s`, the reader's value after the burst of a sampled
+       tick. So it is set exactly when the latest read of that burst was
+       given up, and it is `None` on a tick that did not sample, on a device
+       without the node, and when that read came back or failed. D7 rule 7a
+       uses it. The stall verdict does not.
 7. **F3 resolution.** Delete the load outcome record of every model that is
    `READY`.
 8. **Verdict.** Run the pure `evaluate_wedge(…)` (below), hand it to the
@@ -1276,7 +1343,14 @@ build, which shows CPU or GPU activity.
   load in the window defers the restart. That can only delay an action that
   already requires a stall, which is the conservative side.
 - **Where the GPU cannot be read** (x86, or a missing node), the stub-CPU veto
-  and the two 15-minute windows apply alone.
+  and the two 15-minute windows apply alone. The same holds while every read
+  of the node fails.
+- **A `load` file that gives no answer defers the restart too** (D7 rule
+  7a). That is not a GPU that cannot be read. It can be the sign of a power
+  transition of the GPU that does not end, which a backend restart cannot
+  end, so self-heal waits for the file. The verdict stays as it is: a model
+  that makes no progress and uses no CPU for 15 minutes is reported as
+  stalled, with the reason why self-heal waits.
 
 **Thresholds:**
 
@@ -1290,6 +1364,8 @@ build, which shows CPU or GPU activity.
 | `ACTIVITY_CPU_THRESHOLD_S` | 5.0 | About 1.7 % of one core. A stuck stub's 300 ms health loop uses far less; any real load uses far more |
 | `GPU_SAMPLE_READS`, `GPU_SAMPLE_GAP_S` | 5, 0.1 s | A burst per sampled tick, because the node reports only a short recent window |
 | `GPU_ACTIVITY_PERMILLE` | 1 | Any non-zero GPU load in the window defers self-heal. An idle Jetson reads 0; the MIC-730's GPU was idle (GR3D 0 %) during the 2026-10-14 wedge |
+| `GPU_READ_TIMEOUT_S` | 2.0 | How long a caller waits for a read of the GPU's `load` file, and before that for a power transition of the GPU to end. A read that answers takes milliseconds. How long a healthy transition takes on a device was not measured: one that takes longer costs that reading and holds self-heal back until the next read that comes back (D7 rule 7a) |
+| `GPU_POWER_TRANSITIONS`, `GPU_POWER_POLL_S` | `suspending` and `resuming`, 0.05 s | The two values of `power/runtime_status` during which the kernel makes a read of `load` wait, and how often the reader looks at the status while it waits for a transition to end |
 
 **Detection output.**
 
@@ -1372,7 +1448,8 @@ with the default configuration the surfaces report `enabled: true` and
 
 **The policy.** `decide_self_heal(verdict, switch, history, activity, gpu,
 vllm, local, now_wall, now_mono)` is a pure function that returns one
-decision. `gpu` is the GPU window of D6 step 6, `vllm` the mapped vLLM states
+decision. `gpu` is the GPU window of D6 step 6, which also says whether the
+GPU's `load` file gives no answer, `vllm` the mapped vLLM states
 (below), and `local` this process's hold-offs: the time and the `deferredBy`
 of its latest deferral after quiescing (at the drain, at the re-check or at
 the commit, the action, steps 4-5) and the time of its latest aborted attempt
@@ -1388,7 +1465,8 @@ refused). It applies the first rule that matches:
 | 5 | the newest attempt's age is under `SELF_HEAL_MIN_INTERVAL_S` (1800 s), or this process aborted an attempt less than 1800 s ago by the monotonic clock | `cooldown` until 1800 s after the later of the two | WARNING once per episode |
 | 6 | a vLLM model reports `LOADING` through the feature-config mapping, or the vLLM manager cannot list its models | `deferred`, `deferredBy: "vllm"` | WARNING at most every 10 min |
 | 7 | the GPU signal is available and its maximum in the activity window is at least `GPU_ACTIVITY_PERMILLE` | `deferred`, `deferredBy: "gpu"` | WARNING at most every 10 min |
-| 8 | an unblocked run is in flight, a continuous workflow is running (below), or this process deferred after quiescing less than `QUIESCE_RETRY_AFTER_S` (300 s) ago | `deferred`, `deferredBy: "runs"`; during the hold-off, the `deferredBy` that the deferral recorded (`runs`, `vllm`, `gpu` or `recheck`) | WARNING at most every 10 min, naming the workflows |
+| 7a | the GPU's `load` file gives no answer: the watchdog's latest read of it was given up (D6 step 6; "Rule 7a in detail" below) | `deferred`, `deferredBy: "gpu_unanswered"` | WARNING at most every 10 min |
+| 8 | an unblocked run is in flight, a continuous workflow is running (below), or this process deferred after quiescing less than `QUIESCE_RETRY_AFTER_S` (300 s) ago | `deferred`, `deferredBy: "runs"`; during the hold-off, the `deferredBy` that the deferral recorded (`runs`, `vllm`, `gpu`, `gpu_unanswered` or `recheck`) | WARNING at most every 10 min, naming the workflows |
 | 9 | otherwise | `act`, attempt number = attempts in the 24 h window + 1 | the action's lines |
 
 **Rule 6 in detail.** `feature_configs_utils.get_vllm_manager()` returns
@@ -1405,6 +1483,65 @@ defers it. `vllmModelsDropped` lists every vLLM model that the restart drops,
 with the manager's own state: `READY`, `LOADING` or `STAGED` (mapped `READY`
 or `LOADING`). `FAILED` and `UNLOADED` models hold nothing that a restart
 could drop.
+
+**Rule 7a in detail** (added on 2026-12-25, Addendum). Rule 7 needs a
+reading. Without one the GPU signal is unavailable and defers nothing, which
+fits a device without the node. It does not fit a device whose GPU gives no
+answer: there the missing reading can be the sign of a power transition of
+the GPU that does not end.
+
+- **When it applies.** The GPU's `load` file gives no answer (D6 step 6):
+  the watchdog's latest read of it was given up, because the read did not
+  come back within `GPU_READ_TIMEOUT_S` or because the GPU's power status
+  named a transition. A stalled model has been `LOADING` for 15 minutes, so
+  the tick that decides on it has sampled the GPU, and the rule sees the
+  outcome of a read of that same tick. In the re-check before a commit (the
+  action, step 5) it sees the outcome of a read made there. A read that
+  failed is not "no answer": it is skipped as before and defers nothing.
+- **Why.** By the driver's and the kernel's source nothing in user space
+  ends such a transition, so a backend restart cannot. A process with a task
+  that waits for the GPU cannot end while the transition lasts, so the
+  restart can leave the backend container unable to come back. A model that
+  loads meanwhile waits for the GPU, makes no progress and uses no CPU, so
+  after 15 minutes it is stalled (D6). Without this rule self-heal would
+  restart the backend for it, up to 3 times in 24 h. That a load waits in
+  this way, and what such a restart leads to, follow from the source.
+  Neither has been seen on a device.
+- **Its place.** After rules 1 to 7 and before rules 8 and 9, so it takes
+  the place of those two alone. Rules 1 to 7 decide as before: an opt-out,
+  an unreadable record, the two limits, a vLLM model that loads, and a GPU
+  reading with load that is still in the window. Where rule 8 would report
+  runs in flight, or its hold-off, the device reports `gpu_unanswered`
+  instead. A run that uses the GPU waits for it too while a transition does
+  not end, and pausing its workflow, which rule 8's recovery text suggests,
+  would not bring the restart. Both decisions are `deferred`: the rule adds
+  no restart and no quiesce, and the only ones it takes away are those of
+  rule 9.
+- **When the file answers again.** At the first sampled tick whose latest
+  read comes back, the rule no longer applies, and rules 1 to 9 decide
+  alone. A hold at a tick leaves nothing behind: no hold-off, no counter and
+  no attempt. A hold at the re-check leaves the 300 s hold-off that every
+  deferral at the commit leaves (step 5).
+- **A stall that began during the hold** is a stall like any other. The
+  verdict does not use the GPU, so the model is reported as stalled during
+  the hold: the WARNING "is stalled", `loadHealth`, `notReady` and the run
+  gate's error, with `selfHeal.state: "deferred"`. Its 15 minutes run during
+  the hold and are not asked for again. At the first tick at which the file
+  answers, self-heal decides on it, and the restart can follow at that tick,
+  as the next attempt within the limits. What can still hold it back is what
+  holds any restart back. Of rule 7 that is less than usual: once the file
+  has given no answer for 5 minutes the window is empty, so it holds only
+  the readings made since the file answers again. A load that goes on once
+  the GPU is back is therefore restarted all the same, unless a burst of
+  that tick or of its re-check shows GPU load, or the stubs have used
+  5 CPU-s in the window by then.
+- **One read that is given up is enough.** A healthy power transition that
+  takes longer than the 2 s limit holds a restart back until the next
+  sampled tick, 30 s later, or for the 300 s hold-off when it meets the
+  re-check. How long a healthy transition takes was not measured.
+- **Where it ends.** At the re-check, as for rules 6 and 7 (step 5, "The
+  boundary"). A file that stops answering after the re-check's reads does
+  not stop the restart.
 
 **An attempt's age, and wall-clock steps.** The history must survive the
 restarts it causes, so a monotonic clock cannot measure it. Jetsons without a
@@ -1780,7 +1917,8 @@ internal error is logged and the run proceeds as today.
      - the kill file, and the configuration switch with one IPC read (a failed
        read keeps the last successful value);
      - the vLLM models (`list_models()`, mapped as in rule 6);
-     - one GPU burst, added to the GPU window (rule 7);
+     - one GPU burst, added to the GPU window (rule 7), and whether the
+       `load` file gives no answer after it (rule 7a);
      - one `client.index_states()` read and one `/proc` sample, from which it
        re-runs `evaluate_wedge` as a tick would.
 
@@ -1788,8 +1926,9 @@ internal error is logged and the run proceeds as today.
      treated as idle, because the tickets are `commit_restart`'s job. The
      reads take at most about 25 s: the IPC read is bounded by its 10 s
      timeout (20 s when it must first discover the component name), the GPU
-     burst by 0.5 s, and the index read and the `/proc` sample take well
-     under a second each.
+     burst by 0.5 s while the file answers, and the index read and the
+     `/proc` sample take well under a second each. A GPU read that is given
+     up adds 2 to 4 s, once (D6 step 6).
    - **A read that fails cannot confirm the stall.** A tick skips itself when
      its index read fails (D6 step 3); the re-check cannot, so it decides:
      - when `client.index_states()` raises (for example the
@@ -1806,7 +1945,8 @@ internal error is logged and the run proceeds as today.
      `deferred` rather than `idle`: the published `loadHealth` still shows
      the model stalled, and `selfHeal.state` must not claim that nothing is
      wedged. A failed IPC read keeps the last successful value (above), a
-     failed GPU read skips that read, a `list_models()` that raises defers as
+     failed GPU read skips that read, a GPU read that gets no answer defers
+     as `gpu_unanswered` (rule 7a), a `list_models()` that raises defers as
      `vllm` (rule 6), and an unreadable record gives `blocked_record` (rule
      3), so every other read failure already has its decision.
    - **Anything but `act` ends the attempt before the commit.** That covers:
@@ -1814,6 +1954,7 @@ internal error is logged and the run proceeds as today.
      - a vLLM model that is now `LOADING` or `STAGED`, or a vLLM manager that
        cannot list its models (`deferred`, `vllm`);
      - GPU load (`deferred`, `gpu`);
+     - a GPU `load` file that gives no answer (`deferred`, `gpu_unanswered`);
      - a failed index read or `/proc` listing (`deferred`, `recheck`);
      - a verdict without a stalled model: a stalled model left `LOADING`, or
        load progress or stub CPU now rules the stall out (`idle`);
@@ -1822,11 +1963,11 @@ internal error is logged and the run proceeds as today.
 
      The watchdog logs the WARNING "SELF-HEAL deferred at commit" with the
      reason and publishes the new decision; the block's `finally` ends the
-     quiesce, so continuous workflows resume. After a `vllm`, `gpu` or
-     `recheck` deferral it records the 300 s hold-off of rule 8 with that
-     `deferredBy` and its recovery text (D8), which the surfaces show until
-     the hold-off ends; `disabled` and `idle` need none. No attempt is
-     recorded, because none was made.
+     quiesce, so continuous workflows resume. After a `vllm`, `gpu`,
+     `gpu_unanswered` or `recheck` deferral it records the 300 s hold-off of
+     rule 8 with that `deferredBy` and its recovery text (D8), which the
+     surfaces show until the hold-off ends; `disabled` and `idle` need none.
+     No attempt is recorded, because none was made.
    - **Commit.** `commit_restart(is_blocked, refusal)` applies the expiry,
      then re-checks the tickets under the condition's lock.
      - If an unblocked ticket is registered, it returns `"runs"`. The decision
@@ -1852,8 +1993,8 @@ internal error is logged and the run proceeds as today.
        pipeline. The engine marks its row failed with the refusal text; a
        classic run gets the 503; a capture task and a digital-input trigger
        log the INFO refusal.
-   - **The boundary.** The kill file, the configuration switch, rule 6 and
-     rule 7 stop an attempt up to this re-check, which comes at most about
+   - **The boundary.** The kill file, the configuration switch, rules 6, 7
+     and 7a stop an attempt up to this re-check, which comes at most about
      85 s after the "SELF-HEAL quiescing" line (the 60 s drain plus the
      re-check), and never later than 120 s after it, because an older quiesce
      has expired and the commit then returns `"not_quiescing"`. From the
@@ -2128,6 +2269,14 @@ nothing.
   GPU shows no load for 5 min (it reached <x>% in the last 5 min, which can be
   a long model load such as a TensorRT engine build). Restart the LocalServer
   backend manually to clear the wedge now."
+- **deferred, gpu_unanswered:** "Self-heal will restart the LocalServer
+  backend once the GPU load file answers again. A file that gives no answer
+  can mean a power transition of the GPU that does not end, which a backend
+  restart does not end: reboot the device if the file stays without an
+  answer." The text offers no manual backend restart, for the reason of D7
+  rule 7a. By the kernel's source an ordinary reboot waits for the same
+  transition until the hardware watchdog resets the device. On the one
+  device where that was seen, it took about twelve minutes.
 - **deferred, recheck:** "Self-heal will check the wedge again after <ts>:
   immediately before restarting it could not confirm the stall (<the Triton
   model index could not be read|the stub processes could not be read|the
@@ -2240,8 +2389,10 @@ Out of Scope).
     (a running watchdog reports such a record as `blocked_record`, D7).
 - **The `selfHeal.state` values** map one-to-one from D7's decisions:
   - `idle`;
-  - `deferred`, with `deferredBy: "runs" | "vllm" | "gpu" | "recheck"`
-    (`recheck`: the re-check before the commit could not confirm the stall,
+  - `deferred`, with
+    `deferredBy: "runs" | "vllm" | "gpu" | "gpu_unanswered" | "recheck"`
+    (`gpu_unanswered`: the GPU's `load` file gives no answer, D7 rule 7a;
+    `recheck`: the re-check before the commit could not confirm the stall,
     D7 step 5);
   - `cooldown`;
   - `restarting` (decision `act`);
@@ -2744,6 +2895,7 @@ Append this bullet to the "Revision history" list of
 | Watchdog: `/proc` read or parse | any | yes | activity unknown, so not stalled | DEBUG |
 | Watchdog: GPU node | none found at start | yes | GPU signal unavailable; the stub-CPU veto applies alone | — (the start line names it) |
 | Watchdog: GPU read | `OSError` or a value that is not an integer 0-1000 | yes | that read skipped; no read in the window means unavailable | DEBUG |
+| Watchdog: GPU read | no answer: the read did not come back within 2 s, or `power/runtime_status` named a transition for 2 s (D6 step 6) | yes | that read skipped, as a failed one; no read in the window means unavailable; while the latest read got no answer, a stalled model gets the decision `deferred` (`gpu_unanswered`) unless one of rules 2 to 7 applies | WARNING once when the file stops answering, INFO when it answers again; the deferral's WARNING at most every 10 min |
 | Watchdog: switch read | exception, non-dict, empty dict, or no `StreamShadowName` | yes | last successful value; before any success, off (`config_unreadable`); the periodic refresh retries no sooner than 60 s later (the reads at an attempt's start and before its commit are always made) | WARNING once per streak; `get_component_config` also logs its own ERROR line for each failed read (at most one per minute from the refresh) |
 | Watchdog: switch value | unrecognized | yes | off (`config`), as an opt-out | WARNING once per value |
 | Watchdog: record read | unreadable or invalid | yes (no self-heal) | decision `blocked_record`; file preserved | ERROR once per episode |
@@ -2754,7 +2906,7 @@ Append this bullet to the "Revision history" list of
 | Self-heal: drain | an unblocked ticket still registered after 60 s | yes | `end_quiesce()`; decision `deferred` (`runs`); no new quiesce for 300 s | WARNING "deferred after quiescing" |
 | Self-heal: re-check reads (step 5) | `client.index_states()` raises, or `/proc` cannot be listed | yes (no action) | the stall cannot be confirmed: `end_quiesce()`; decision `deferred` (`recheck`); no new quiesce for 300 s; no attempt recorded | WARNING "SELF-HEAL deferred at commit: … could not be read" |
 | Self-heal: commit (step 5) | the quiesce expired (more than 120 s since `begin_quiesce()`) | yes (no action) | `commit_restart` returns `"not_quiescing"`; decision `deferred` (`recheck`); no new quiesce for 300 s; no attempt recorded | WARNING "SELF-HEAL deferred at commit: the quiesce expired …" |
-| Self-heal: re-check before the commit (step 5) | the kill file or an opt-out appeared, a vLLM model is `LOADING`/`STAGED` or cannot be listed, GPU load, the stall no longer holds, or the record changed | yes (no action) | `end_quiesce()`; the re-decided outcome (`disabled`, `deferred`, `idle`, …); a `vllm`, `gpu` or `recheck` deferral holds off a new quiesce for 300 s; no attempt recorded | WARNING "SELF-HEAL deferred at commit" |
+| Self-heal: re-check before the commit (step 5) | the kill file or an opt-out appeared, a vLLM model is `LOADING`/`STAGED` or cannot be listed, GPU load, a GPU `load` file that gives no answer, the stall no longer holds, or the record changed | yes (no action) | `end_quiesce()`; the re-decided outcome (`disabled`, `deferred`, `idle`, …); a `vllm`, `gpu`, `gpu_unanswered` or `recheck` deferral holds off a new quiesce for 300 s; no attempt recorded | WARNING "SELF-HEAL deferred at commit" |
 | Self-heal: vLLM list at step 6 | `list_models()` raises | yes | `vllmModelsDropped: null`; the attempt continues | WARNING |
 | Self-heal: vLLM refresh before the signal (step 11) | `list_models()` raises, or the rewrite fails | yes | the record stays as written; the signal is sent | WARNING |
 | Self-heal: steps 6-8 after the commit | any exception, including a failed attempt write | yes (no action) | `abort_restart()`, so runs are accepted again at once; a written attempt is rewritten as `not_performed`; this process holds off for 30 min (rule 5) | ERROR "SELF-HEAL not performed" |
@@ -2793,6 +2945,7 @@ Append this bullet to the "Revision history" list of
 | Hidden directory names | — | stamped: the two patterns of D4; unstamped: `.staging-<name>-*` or `.trash-*` | an unstamped name is aged by its mtime and the wall clock |
 | Boot id | — | `/proc/sys/kernel/random/boot_id`; its first 8 characters must be lower-case hex | unreadable or malformed: no stamp, so unstamped names (D4) and wall-clock attempt ages (D7) |
 | GPU load node | no | the stripped content is an integer 0-1000 (per mille) | that read skipped (DEBUG); no successful read in the window: GPU signal unavailable |
+| GPU `power/runtime_status`, beside the load node | no | at most 32 bytes, stripped; `suspending` and `resuming` mean a power transition of the GPU | any other content, and a file that cannot be read: the load node is read |
 | `/proc/<pid>/cmdline`, `/proc/<pid>/stat` | — | NUL-separated argv; `stat` parsed after the last `)` | that pid ignored |
 | Reported `dda-model-status` document (retirements) | — | `reported.models` an object; its keys strings ≤ 255 characters | not an object: nothing retired, WARNING; at most 100 retirements kept |
 | Shadow document (Portal F6) | no | `modelReadiness.notReady` a list of objects with a string `model`; `selfHeal` an object; strings ≤ 200 characters | malformed entries skipped |
@@ -2810,9 +2963,11 @@ Append this bullet to the "Revision history" list of
 | Self-heal never acts on a device that opted out, or in a process that has not yet read its configuration | `decide_self_heal` rule 2 plus the fresh read before acting | The switch is parsed in one place, and a failed read can never override an opt-out |
 | At most 3 self-heal restarts per 24 h, at least 30 min apart, across restarts | the persisted record plus `decide_self_heal`; persisted before the signal | Only state on the host volume survives the restart it causes |
 | Self-heal never acts on `LOADING` time alone, or during load activity | `evaluate_wedge` (evidence and the stub-CPU veto) and `decide_self_heal` rule 7 (GPU load), both pure functions | Testable exhaustively; there is no other way to reach `act` |
+| No read of the Jetson GPU's `load` file holds its caller for more than about 4 s, so none stops LocalServer's start or the watchdog's thread | `GpuLoadReader`, through which `find_gpu_load_node` and `read_gpu_burst` make every read (D6 step 6) | The kernel's wait has no time limit and takes no signal, so only the caller can stop waiting; one reader keeps the reads that are left waiting to one |
+| Self-heal never restarts the backend while the GPU's `load` file gives no answer | `decide_self_heal` rule 7a, a pure function, on the reader's state after the reads of the same tick, and again in the action's re-check (D7 step 5) | A restart cannot end a power transition of the GPU, and the reader is the one place that knows whether the file answers |
 | No unblocked workflow run, including one that is still capturing or preparing, is registered when the self-heal signal is sent | `run_activity.commit_restart`, one critical section with every registration, plus a registration at the start of every workflow run path, a digital-input trigger's before its frame grab (D7) | Registration and the final check share one lock, and a run is visible from its first step |
 | No workflow run is ever held, so a triggered run always captures its frame when it is triggered | `run_activity.start_run`, which never waits | A held run would inspect a later scene, often another part, and record a wrong result |
-| Self-heal never commits when, immediately before the commit, the kill file or an opt-out exists, a vLLM model is loading or cannot be listed, the GPU shows load, no model is stalled, the stall cannot be confirmed because a read failed, or the record forbids it | the action's re-check (D7 step 5), which re-runs `evaluate_wedge` and `decide_self_heal` on fresh inputs | The quiesce takes up to about 85 s (never more than 120 s), during which each of these can change |
+| Self-heal never commits when, immediately before the commit, the kill file or an opt-out exists, a vLLM model is loading or cannot be listed, the GPU shows load or its `load` file gives no answer, no model is stalled, the stall cannot be confirmed because a read failed, or the record forbids it | the action's re-check (D7 step 5), which re-runs `evaluate_wedge` and `decide_self_heal` on fresh inputs | The quiesce takes up to about 85 s (never more than 120 s), during which each of these can change |
 | Readers never see a half-updated watchdog state | the watchdog's single published `WatchdogView` (D6) | Gate threads, the thread pool and the endpoints read while the watchdog thread works |
 | A failure before the point of no return leaves the backend accepting runs and continuous workflows running | before the commit, the guarded block of steps 3-5, whose `finally` calls `end_quiesce()` unless the commit succeeded, plus `run_activity`'s expiry of QUIESCING after 120 s; after it, the `try` around steps 6-8, which always calls `abort_restart()`, the only way out of RESTARTING | Otherwise a live backend could pause continuous workflows, or refuse every run, until something restarted it; the expiry also covers a watchdog thread that dies or hangs mid-attempt |
 | Every triggered or manual run that a self-heal restart cuts off is marked failed before the signal, within the 10 s budget of step 10; a run that the budget skips is counted in a WARNING | `run_activity.interrupt_all` with the callbacks the executor registers; continuous runs by the startup reconciliation | Only the process that holds the registrations knows which runs it interrupts, and nothing reconciles triggered or manual rows at start |
@@ -2874,6 +3029,8 @@ INFO  The load request for Triton model <triton_model> was refused: its reposito
 
 # load_watchdog
 INFO  Triton model-load watchdog started (self-heal <on (default)|on (ModelLoadSelfHealEnabled=<v>)|off (ModelLoadSelfHealEnabled=<v>)|off (file /aws_dda/dda_triton/model_status/self-heal.disabled)|off until the LocalServer configuration is read>; GPU load signal <path|unavailable>; stall after 15m, at most 3 restarts per 24h and 30m apart)
+WARNING The GPU load file <path> gave no answer within 2s (<the read has not returned|the GPU's power status is <suspending|resuming>>); the watchdog goes on without a GPU reading and tries the file again at every sample. The stall verdict does not use the GPU, and self-heal does not restart the backend while the file gives no answer (once, until the file answers again)
+INFO  The GPU load file <path> answers again after <dur>
 ERROR Triton model-load watchdog tick failed (<error>); detection and self-heal resume at the next tick in 30s (followed by the traceback; once per streak)
 INFO  Removed stale staging directory <name> (<<age> old|from an earlier boot>; left by an interrupted publish)
 INFO  Removed stale trash directory <name> (<<age> old|from an earlier boot>)
@@ -2893,12 +3050,13 @@ ERROR SELF-HEAL EXHAUSTED: the Triton model load is wedged (models LOADING: <m> 
 WARNING SELF-HEAL waiting: the Triton model load is wedged (models LOADING: <…>); the last self-heal restart was at <ts> and self-heal restarts at most once per 30m; next possible restart at <ts>
 WARNING SELF-HEAL deferred: the Triton model load is wedged (models LOADING: <…>); waiting because <n> workflow run(s) or capture task(s) not blocked by the wedge are in flight (<workflow_id vN, …|none>) and continuous workflow(s) <workflow_id vN, …|none> are running on READY models. Pause those workflows, or restart the LocalServer backend manually, to clear the wedge. Re-checking every 30s
 WARNING SELF-HEAL deferred after quiescing: <n> run(s) or capture task(s) not blocked by the wedge were <still in flight after 60s|in flight at the commit> (<workflow_id vN, …>); the quiesce ends and continuous workflows resume. Not quiescing again for 5m
-WARNING SELF-HEAL deferred at commit: <the kill file /aws_dda/dda_triton/model_status/self-heal.disabled exists|ModelLoadSelfHealEnabled=<v>|the vLLM model <name> is <LOADING|STAGED>|the vLLM runtime could not list its models (<error>)|the GPU was busy (up to <x.x>%)|no model is stalled any more (<m> is <state>|load progress|stub CPU <x.x> CPU-s)|the self-heal record changed (<decision>)|the Triton model index could not be read (<error>)|the stub processes under /proc could not be read (<error>)|the quiesce expired after 120s before the commit>; the quiesce ends and continuous workflows resume<. Not quiescing again for 5m (vllm, gpu and the last three reasons only)>
+WARNING SELF-HEAL deferred at commit: <the kill file /aws_dda/dda_triton/model_status/self-heal.disabled exists|ModelLoadSelfHealEnabled=<v>|the vLLM model <name> is <LOADING|STAGED>|the vLLM runtime could not list its models (<error>)|the GPU was busy (up to <x.x>%)|the GPU load file <path> gives no answer|no model is stalled any more (<m> is <state>|load progress|stub CPU <x.x> CPU-s)|the self-heal record changed (<decision>)|the Triton model index could not be read (<error>)|the stub processes under /proc could not be read (<error>)|the quiesce expired after 120s before the commit>; the quiesce ends and continuous workflows resume<. Not quiescing again for 5m (vllm, gpu, the GPU load file and the last three reasons only)>
 WARNING SELF-HEAL could not list the vLLM models (<error>); the attempt records vllmModelsDropped as unknown
 WARNING SELF-HEAL could not refresh vllmModelsDropped before the restart (<error>); the record keeps the list taken at the commit
 WARNING SELF-HEAL deferred: the Triton model load is wedged (models LOADING: <…>); waiting because the vLLM model <name> is <LOADING|STAGED>
 WARNING SELF-HEAL deferred: the Triton model load is wedged (models LOADING: <…>); waiting because the vLLM runtime could not list its models (<error>)
 WARNING SELF-HEAL deferred: the Triton model load is wedged (models LOADING: <…>); waiting because the GPU was busy in the last 5m (up to <x.x>%), which can be a long model load such as a TensorRT engine build. Restart the LocalServer backend manually to clear the wedge now. Re-checking every 30s
+WARNING SELF-HEAL deferred: the Triton model load is wedged (models LOADING: <…>); waiting because the GPU load file <path> has given no answer for <dur>, which can mean a power transition of the GPU that does not end. A backend restart does not end one: reboot the device if the file stays without an answer. Re-checking every 30s
 WARNING Triton model load wedge detected (models LOADING: <…>; evidence: <…>); self-heal is off on this device (<ModelLoadSelfHealEnabled=<v>|file /aws_dda/dda_triton/model_status/self-heal.disabled|LocalServer configuration not read yet>). Restart the LocalServer backend manually.
 ERROR SELF-HEAL not performed: <building|recording|logging> the attempt failed (<error>); new workflow runs are accepted again, the attempt <is recorded as not performed|could not be recorded>, and self-heal waits 30m before it acts again. Restart the LocalServer backend manually to clear the wedge.
 ERROR SELF-HEAL off: the record <path> is unreadable (<error>); delete or repair it to re-enable self-heal
@@ -2998,11 +3156,13 @@ record re-read from disk), aborted attempts and clock advances or steps:
   within 300 s of a deferral after quiescing;
 - it is never `act` while an unblocked run is in flight, a continuous workflow
   started an execution in the last 60 s, a vLLM model maps to `LOADING`
-  (including `STAGED`), the vLLM manager cannot list its models, or the GPU
-  signal is available with a non-zero maximum in the window;
+  (including `STAGED`), the vLLM manager cannot list its models, the GPU
+  signal is available with a non-zero maximum in the window, or the GPU's
+  `load` file gives no answer (Property 17);
 - a kill file, an opt-out, a vLLM model mapped to `LOADING`, a vLLM manager
-  that cannot list, a GPU sample of at least 1 per mille, a change that leaves
-  no model stalled, or a record that forbids acting, any of which appears
+  that cannot list, a GPU sample of at least 1 per mille, a GPU `load` file
+  that stops answering, a change that leaves no model stalled, or a record
+  that forbids acting, any of which appears
   between `begin_quiesce` and `commit_restart`, and an index read or `/proc`
   listing that fails at the re-check, each mean that `commit_restart` is not
   called, `end_quiesce()` is, and no attempt is recorded;
@@ -3127,6 +3287,26 @@ entry when edgemlsdk does not list the model) and in the snapshot's
 listed entries are unchanged apart from the additive fields.
 **Validates: 2.7**
 
+**Property 17: a GPU that gives no answer holds nothing up, and self-heal
+does not restart for it (F4; added on 2026-12-25, Addendum).** For any
+behavior of the Jetson GPU's `load` file (a read comes back, fails or does
+not come back) and of its `power/runtime_status`:
+
+- a `GpuLoadReader.read` returns or raises within about twice
+  `GPU_READ_TIMEOUT_S`, at most one read is left waiting at a time, and a
+  file that answers is read as often as without the reader, with the same
+  bytes;
+- the stall verdict is that of a device without the node;
+- for any other inputs of `decide_self_heal`, a window whose
+  `unanswered_for_s` is set gives the decision of rules 1 to 7 where one of
+  them matches, and otherwise `deferred` with `deferredBy: "gpu_unanswered"`.
+  It is never `act`. A window whose `unanswered_for_s` is not set gives the
+  decision of rules 1 to 9;
+- `unanswered_for_s` is not set on a device whose file answers, on a device
+  without the node, and after a read that failed.
+
+**Validates: 2.5, 2.6**
+
 ## Fix Implementation — Changes Required
 
 **New, host-shared** (copied to `/aws_dda/dda_triton/`; Python 3.8; stdlib
@@ -3155,8 +3335,9 @@ only):
    - The constants of D6/D7/D8.
    - The pure functions `evaluate_wedge`, `decide_self_heal`,
      `parse_self_heal_switch` and the snapshot size ladder.
-   - The GPU sampler (`find_gpu_load_node(sys_root)`, `read_gpu_burst(path)`)
-     and the shadow retirement read (D8).
+   - The GPU sampler (`find_gpu_load_node(sys_root)`, `read_gpu_burst(path)`),
+     the `GpuLoadReader` through which it makes every read of the `load` file
+     (D6 step 6), and the shadow retirement read (D8).
    - `LoadWatchdog(client_provider, repo_has_models, clock, wall, proc_root,
      sys_root, config_reader, vllm_states, run_activity, shadow_reader,
      killer, exiter, records_dir)`, with its contained tick loop, the action,
@@ -3467,6 +3648,8 @@ They live under `test/backend-test/triton_cleanup_wedge/` (with a local
 | `test_exploration_cli_dependency.py` | It parses the seven recipes and asserts SOFT. On F, the type is missing (HARD) (Property 10). |
 | `test_exploration_python_backend_patch.py` | It checks the patch file and the Dockerfile lines, and that every `git -C build/python apply` argument in the three Dockerfiles is an absolute path equal to that Dockerfile's `COPY` destination for the patch. On F, they are absent (Property 11). |
 | `test_exploration_wedge_report.py` | It feeds a stalled scenario to `/feature-configurations` and the shadow builder and asserts `loadHealth.state == "stalled"`. On F, the field is absent (Property 6). |
+| `test_exploration_gpu_load_read_hang.py` (2026-12-25) | With the GPU's `load` file as a FIFO that nobody writes to, so that a read of it is a real read that does not come back, it runs `start_model_load_watchdog()`, the watchdog's thread, and the tick that re-checks before a self-heal, and asserts that each comes back. On the code without `GpuLoadReader` each still waits for the file after 10 s (Property 17). |
+| `test_exploration_self_heal_gpu_unanswered.py` (2026-12-25) | It ticks a wedged model for 15 minutes and two more hours while the file gives no answer, once as a read that does not come back and once as a power status in a transition, and asserts that no restart signal is sent and no attempt begins. On the code with `GpuLoadReader` and without rule 7a the signal is sent at the tick at which the model becomes stalled (Property 17). |
 
 ### Fix checking
 
@@ -3704,6 +3887,44 @@ All are host-side under `test/backend-test/triton_cleanup_wedge/` unless noted.
   - Hypothesis, Property 7: random timelines of verdicts, switch reads and
     restarts, with a new `LoadWatchdog` per simulated restart reading the same
     records directory.
+- **`test_gpu_load_read_guard.py`** (2026-12-25). `GpuLoadReader` and the
+  watchdog without a reading, against a fake `sys_root` whose `load` file can
+  be made a FIFO that nobody writes to (`watchdog_fakes.SilentFile`).
+  - A read that does not come back is given up after the limit, with the
+    WARNING; one read at most is left waiting; the reads go on once the file
+    answers, with the INFO.
+  - A power status of `suspending` or `resuming` that does not end is given
+    up without a read of the file; one that ends is waited for; any other
+    status, and none, reads the file; a read that fails raises its error.
+  - A node whose file gives no answer is still the node, and a burst keeps
+    the readings that it got.
+  - Without a reading the watchdog finds the stall as a device without the
+    node does, and a reading with load that is still in the window defers as
+    `gpu` until it has left the window.
+  - A file that answers is read as often as before, and a device without the
+    node reads nothing and starts no thread.
+- **`test_self_heal_gpu_unanswered.py`** (2026-12-25). Rule 7a, with the same
+  fake file.
+  - The reader's `unanswered_for_s()` for both kinds of "no answer", and that
+    a read that fails is not one.
+  - `decide_self_heal`: the rule's decision and recovery text, and its place
+    after rules 1 to 7 and before rules 8 and 9. Over a grid of every other
+    input, setting `unanswered_for_s` changes no decision but those of rules
+    8 and 9, and never gives `act` (Property 17).
+  - During the hold: a load that stalls is reported as stalled, with the
+    reason, in `loadHealth`, in the shadow's `selfHeal` and in the run gate's
+    stall, and the log has the WARNING at most every 10 min. Over two hours
+    no quiesce begins and no record is written. With a run in flight the
+    hold is reported, and not the run.
+  - After the hold: the restart follows at the first tick whose reads come
+    back, without a new 15 minutes. One read without an answer costs one
+    tick. GPU load, the kill file, a vLLM model that loads, a run in flight
+    and a recent attempt then decide as before.
+  - The re-check: a file that stops answering after the tick's reads gives
+    the WARNING "SELF-HEAL deferred at commit", no commit, no attempt and the
+    300 s hold-off.
+  - Unchanged: a device whose file answers decides tick by tick as a device
+    without the node, and a read that fails or is malformed defers nothing.
 - **`test_run_activity.py`.**
   - Tickets, nested no-op tickets, model parsing from launch strings,
     blocked-ticket classification, `set_details`, and that instrumentation
@@ -3898,9 +4119,16 @@ They cannot prove:
   deployment for that reason);
 - ShadowManager's merge behavior on the device (the fake accessor encodes the
   documented semantics);
-- the restart policy.
+- the restart policy;
+- the kernel's wait for a power transition of the GPU (a FIFO stands in for
+  the `load` file, and a signal could end a read on a FIFO), what
+  `power/runtime_status` reads inside the backend container, and how long a
+  healthy transition takes against the 2 s limit;
+- what a model load does while a power transition of the GPU does not end,
+  and what a backend restart would lead to then.
 
-On-device verification covers each of these, or records it as unverified.
+On-device verification covers each of these, or records it as unverified. The
+last two are unverified (Addendum).
 
 ## On-Device Verification (MIC-730, JP5)
 
@@ -4096,7 +4324,63 @@ In addition:
 
 - native stack capture of a live wedge;
 - GPU load as a veto on the stall verdict (D6 explains why it defers only the
-  restart).
+  restart);
+- ending a power transition of the GPU that does not end, or keeping a device
+  out of one (the driver's defect, Addendum). The watchdog bounds its own
+  reads of the GPU and does not restart the backend meanwhile, and no more.
+
+## Addendum (2026-12-25): the Jetson GPU's `load` file can give no answer
+
+Two changes to the watchdog, made after this design was implemented and
+verified on devices. Neither has run on a device.
+
+**What was found.** By the source of NVIDIA's `nvgpu` driver and of its
+kernel, a read of the GPU's `load` file waits while a power transition of the
+GPU is running, without a time limit and without taking a signal, and a
+defect of the driver on JetPack 5 and 6 can keep a transition from ending for
+hours. On 2026-12-24 a JetPack 6 Orin stood in such a transition:
+`power/runtime_status` of its GPU read `suspending` in every record taken
+over five hours, and its reboot ended after about twelve minutes, by the
+hardware watchdog. The watchdog of this design read the file with a plain
+read, once on the thread that starts the backend and five times in every
+sampled tick. Such a read would have stopped LocalServer's start or the
+watchdog's thread. That follows from the source and was not seen: on that
+day no model was loading on the device, and its backend had been up for
+hours.
+
+**1. Every read of the file is given up after a time limit**
+(`GpuLoadReader`, D6 step 6). The start and the watchdog's thread go on, and
+without a reading the watchdog goes on as after a read that failed.
+
+**2. Self-heal does not restart the backend while the file gives no answer**
+(D7 rule 7a). The first change keeps the watchdog alive during such a
+transition. By the rules of this design it would then have restarted the
+backend for a load that stalls meanwhile, because no reading defers nothing,
+and a restart cannot end the transition. The owner chose on 2026-12-25 that
+the watchdog holds self-heal back instead.
+
+**Where this document changed:** the Overview's watchdog item, the
+safeguards under Owner Decisions, the Glossary ("No answer"); D6 (startup
+and containment, step 6, "Why the verdict uses stub CPU", the thresholds);
+D7 (the policy and its table, "Rule 7a in detail", step 5 of the action);
+D8 (the recovery texts, the `deferredBy` values); Error Handling, Input
+Validation, Invariants, the Log Line Catalogue; Property 7 and the new
+Property 17; item 5 of the changes; the Testing Strategy; Out of Scope.
+
+**What is as before.** A device whose file answers gets the same readings
+and the same decisions, and a device without the node reads nothing. The
+stall verdict, the limits, the switch and rules 1 to 9 are unchanged.
+
+**Not verified.** Nothing of the two changes has run on a device, so the
+On-Device Verification section does not cover them. Open are: what
+`power/runtime_status` reads inside the backend container and on JetPack 5
+and 7, how long a healthy transition takes against the 2 s limit, and the
+behavior during a transition that does not end, which host tests replace
+with a FIFO.
+
+**bugfix.md is unchanged.** Its requirement 2.6 lists the conditions under
+which self-heal does not act, and its Operator notes repeat them. Rule 7a is
+one more such condition, which they do not name.
 
 ## Review responses: design review, iteration 1 (2026-10-15)
 

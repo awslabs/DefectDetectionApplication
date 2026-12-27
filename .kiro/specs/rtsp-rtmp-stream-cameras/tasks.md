@@ -158,7 +158,7 @@ Remaining work, in order:
 5. **Portal deploy, then an end-to-end Portal check (both done 2026-10-02).**
    - The deploy from `26c892b` shipped this spec's Portal changes: Camera_Registry stream cameras with Secrets Manager credentials, sync, deployments, packaging, IAM and frontend, plus the 26.3 floor.
    - **End-to-end check: passed (2026-10-02, 19:24–20:52Z)** on the Orin (`ryanorinagxdevkithomelabjp622`, JP6 `1.0.74`, use case "cookies"). Every step went through the Portal REST API, as the temp user with a temporary UseCaseAdmin row in "cookies" (owner-approved). Helper: `~/rtsp-verify/e2e_portal_stream.py`, with its state in `e2e/state.json`.
-     1. **Camera.** POST `/devices/{thing}/cameras`: type RTSP, the MediaMTX credentialed path `rtsp://192.168.88.237:8554/secure`, and a username and password. The response was 201. The camera synced in 15 s as `cfg-pmr7q3yb`, with credentials configured, and streamed H.264 1920x1080 on the hardware decoder. The first attempt hit finding 21.
+     1. **Camera.** POST `/devices/{thing}/cameras`: type RTSP, the MediaMTX credentialed path `rtsp://<host>:8554/secure`, and a username and password. The response was 201. The camera synced in 15 s as `cfg-pmr7q3yb`, with credentials configured, and streamed H.264 1920x1080 on the hardware decoder. The first attempt hit finding 21.
      2. **Workflow.** `rtsp_camera_source` → `model_inference` → `capture`. Version 1 failed validation with `MODEL_REF_UNRESOLVED`, because I used the device component's name `yolo-test` instead of the registry's `yolo_test`. Version 2 passed.
      3. **Package.** For `arm64_jp6`: `dda.workflow.dfec035c-5825-450f-bb56-5fac7b831eed` `2.0.0`. The 26.3 floor allowed it, since the Orin runs `1.0.74`.
      4. **Deploy.** With `camera_bindings` `{cam: cfg-pmr7q3yb}`: 201, bindings delivered, no warnings. The Portal merged it into the Orin's deployment: the revision differs from the previous one only by the new component. COMPLETED in 3.5 minutes.
@@ -185,7 +185,7 @@ Remaining work, in order:
 - Then run:
   - `install_test_workflows.sh <host> <jp5|jp6|jp7>` file-drops the `rtsp-verify-*` workflows.
   - Harness: `DDA_HARNESS_STREAM_SECRET="ddatest:$(cat ~/rtsp-verify/mediamtx-secure-pass)" DDA_HARNESS_CONFIG=~/rtsp-verify/devices.yaml DDA_HARNESS_DEVICE=<orin-jp6|mic730-jp5|thor-jp7> ~/.venvs/dda-edge-tests/bin/python -m pytest test/on-hardware/harness/stages/test_35_stream_cameras.py -p no:cacheprovider -q`. Copy `test/on-hardware/harness/harness-results/` elsewhere before deleting it.
-  - Amcrest: `CAM_USER=... CAM_PASS=... python3 camera_check.py http://localhost:<port> <label> "rtsp://192.168.88.80:554/cam/realmonitor?channel=1&subtype=0" results/amcrest` for the main stream, then again with `subtype=1`. Never write the camera password to a file.
+  - Amcrest: `CAM_USER=... CAM_PASS=... python3 camera_check.py http://localhost:<port> <label> "rtsp://<host>:554/cam/realmonitor?channel=1&subtype=0" results/amcrest` for the main stream, then again with `subtype=1`. Never write the camera password to a file.
   - 2-hour soak: `soak_sampler.py <host> http://localhost:<port> 125 results/<name>.jsonl --registrations rtsp-verify-cont-people:1,rtsp-verify-cont-people-max:1 --outage-at 20 --outage-s 90 --outage-container dda-src-rtsp-people`, with `leak_watch.py <host> <jp> http://localhost:<port> 150 results/<name>-leak.jsonl` running beside it.
 - Pass criteria:
   - no restart beyond the start-up one (RestartCount unchanged)
@@ -212,10 +212,10 @@ Remaining work, in order:
 - The Dell:
   - `~/dda-mediamtx/stop.sh` ran.
   - The two `dda-src-*-people` publishers were removed too; stop.sh does not list them.
-  - Both `dda-rtsp-verify` UFW rules were deleted (1935, 1936, 8322 and 8554/tcp, and 8000:8001/udp, from 192.168.88.0/24). Nothing listens on those ports any more.
+  - Both `dda-rtsp-verify` UFW rules were deleted (1935, 1936, 8322 and 8554/tcp, and 8000:8001/udp, from the lab's network). Nothing listens on those ports any more.
 - Access:
   - The `kiro-rtsp-verify@dda-build-host` key was removed from thor1, the Orin, the MIC-730 and the Dell. It had been added for this spec on 2026-09-28/29.
-  - `aws` was removed from thor1's docker group.
+  - `<user>` was removed from thor1's docker group.
   - A new login with the key is refused ("Permission denied (publickey,password)").
 - Deleted:
   - the temp Cognito user `kiro-rtsp-build-temp` and its last role row (`admin-get-user`: "User does not exist"; 0 role rows);
@@ -229,8 +229,8 @@ Remaining work, in order:
   - `~/dda-mediamtx` on the Dell, to restart the sources;
   - `/tmp/dda-baseline-hd` (another spec's worktree, from 2026-08-24);
 - Security follow-ups for the owner:
-  - thor1's public SSH port (ryan.120v.ac:9997) still accepts passwords.
-  - Rotate the device and camera passwords shared in chat: thor1 and the Orin (`aws`), the MIC-730 (`mic-730ai`), the Dell (`ryvan`) and the Amcrest (`admin`). The Amcrest and the Dell share one password.
+  - thor1's public SSH port (`<host>:<port>`) still accepts passwords.
+  - Rotate the device and camera passwords shared in chat: thor1 and the Orin (`<user>`), the MIC-730 (`<user>`), the Dell (`<user>`) and the Amcrest (`<user>`). The Amcrest and the Dell share one password.
 ## Task Dependency Graph
 
 ```mermaid
@@ -1580,7 +1580,7 @@ graph TD
     - RTSP sources: H.264, H.265, and a credentialed RTSP path
     - RTMP sources: H.264 and E-RTMP H.265, published with FFmpeg ≥ 6.1 and with OBS
     - _Requirements: 17.6_
-    - **PROGRESS (2026-09-28)**: MediaMTX v1.21.1 and FFmpeg 9.0 publishers run in Docker on the lab workstation (192.168.88.237; scripts in `~/rtsp-verify/mediamtx/`). Everything except OBS is in place.
+    - **PROGRESS (2026-09-28)**: MediaMTX v1.21.1 and FFmpeg 9.0 publishers run in Docker on the lab workstation (`<host>`; scripts in `~/rtsp-verify/mediamtx/`). Everything except OBS is in place.
       - RTSP 8554: `h264`, `h265` (1080p15 test pattern), `people` (OpenCV `vtest.avi` looped, 768x576 at 10 fps, for real detections), `vp9` (unsupported codec), `secure` (credentialed).
       - RTSPS 8322 and RTMPS 1936 with a self-signed certificate. RTMP 1935: `live/h264`, E-RTMP `live/h265` and `live/people` (H.265).
       - `nosuchpath` is readable but never published (wrong path). Only 127.0.0.1 may publish; the LAN may read.
@@ -1777,7 +1777,7 @@ graph TD
           - The error is not a denial, so the change fails at once, as designed. The probe's retry checks fail on the Dell for that reason.
           - The harness stream stage passes 7 of 7 on the Dell, because its credentialed source goes through the local API, without Secrets Manager.
           - **Fix: task 30** (30.5).
-    - **Real camera (Amcrest PTZ, `rtsp://192.168.88.80:554/cam/realmonitor?channel=1&subtype=0|1`)**: H.264 Main, 1280x720 (main) and 640x480 (sub), no VUI timing, with an audio track. On JP5 with the current code, both streams connect with `nvv4l2decoder` and preview: the main stream (about 7 fps) in 7–9 s, the sub stream (30 fps) in 2–5 s. A wrong password gives `authentication_failed`, and the right one streams again. No response carries the password.
+    - **Real camera (Amcrest PTZ, `rtsp://<host>:554/cam/realmonitor?channel=1&subtype=0|1`)**: H.264 Main, 1280x720 (main) and 640x480 (sub), no VUI timing, with an audio track. On JP5 with the current code, both streams connect with `nvv4l2decoder` and preview: the main stream (about 7 fps) in 7–9 s, the sub stream (30 fps) in 2–5 s. A wrong password gives `authentication_failed`, and the right one streams again. No response carries the password.
     - **Current code, hot-patched on the MIC-730 (JP5), 2026-09-29**: the Amcrest check passes. The harness stream stage passes 7 of 7, including the triggered stream workflow and the continuous rate, pause and resume. Every source the harness and the Amcrest check deleted left the shadow (8 retirements, no rejected report).
       - The 2-hour soak at 1 fps and 10 fps passed: 30,276 runs, none failed, no restart, the 10 fps workflow steady at 3.0–3.2 runs/s (it fell to 0.95 before fix 6), and the 90 s source outage recovered by the next 1-minute sample.
       - The backend still grew about 2.3 KB per run. Left running for 12 hours, that turned out to be fix 12 (a leaked IPC connection per MQTT message), not a per-run cost.
