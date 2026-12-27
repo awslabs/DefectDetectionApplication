@@ -24,6 +24,9 @@
 # and a triton_python_backend_stub that replace the image's own for this run.
 #
 # The container has no network, writes no core file and is removed at the end.
+# It is also removed when the time limit ends the run (LIMIT_S seconds,
+# default 300): an image without the fix can hang instead of ending, with the
+# stub process busy, and the output file then ends with "exit=docker-137".
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ $# -ge 2 ] || { echo "usage: run-scenario.sh <image> <output file> [VAR=value ...]" >&2; exit 64; }
@@ -39,7 +42,11 @@ if [ -n "${PYTHON_BACKEND_DIR:-}" ]; then
 fi
 envs=()
 for pair in "$@"; do envs+=(-e "$pair"); done
-timeout "${LIMIT_S:-300}" docker run --rm --network none --shm-size 512m --ulimit core=0 -w /tmp \
+# The limit is enforced with SIGKILL on the docker client: SIGTERM would be
+# passed on to the container's first process, which does not act on it. The
+# container outlives the client, so it is removed by its name afterwards.
+name="triton-clock-step-$$-$RANDOM"
+timeout -s KILL "${LIMIT_S:-300}" docker run --rm --name "$name" --network none --shm-size 512m --ulimit core=0 -w /tmp \
     "${mounts[@]}" "${envs[@]}" \
     -e LD_LIBRARY_PATH=/opt/tritonserver/lib:/usr/local/cuda/lib64 \
     --entrypoint bash "$image" -c '
@@ -48,5 +55,8 @@ timeout "${LIMIT_S:-300}" docker run --rm --network none --shm-size 512m --ulimi
             stdbuf -oL -eL python3 -u /work/harness.py /work/models 2>&1
         echo "exit=$?"' > "$out" 2>&1 < /dev/null
 rc=$?
-[ $rc -eq 0 ] || echo "exit=docker-$rc" >> "$out"
+if [ $rc -ne 0 ]; then
+    docker rm -f "$name" > /dev/null 2>&1
+    echo "exit=docker-$rc" >> "$out"
+fi
 exit 0

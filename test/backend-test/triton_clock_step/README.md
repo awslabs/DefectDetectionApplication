@@ -18,13 +18,15 @@ test/backend-test/triton_clock_step/run-scenarios.sh <image> unfixed
 - `fixed`: no scenario ends the process, and every run that should complete does.
 - `unfixed`: the fault is reproduced. Use it to see that the reproduction works on an image without the fix.
 
+An image without the fix does not show the fault in one way. After Triton has reported the stub, the two processes work on shared memory that the other has released, and what happens next differs from try to try: the process ends with a signal (6 or 11), or it hangs with the stub process busy, or it keeps failing its runs with `Failed to retrieve the response error` until the model is loaded again. `unfixed` counts each of these as the fault. A scenario that hangs is ended after `LIMIT_S` seconds (150 in `run-scenarios.sh`), its container is removed, and its line reads `exit docker-137`.
+
 | Scenario | What happens to a run | Image with the fix | Image without it (Triton 2.63.0) |
 |---|---|---|---|
 | `plain` | nothing | every run completes | every run completes |
-| `step-forward` | the wall clock is set forward by 1.5 s during the model call | every run completes | the run fails with `Stub process '...' is not healthy`, the runs after it fail, the process ends with a signal |
+| `step-forward` | the wall clock is set forward by 1.5 s during the model call | every run completes | the run fails with `Stub process '...' is not healthy`, the runs after it fail, and the process ends with a signal or hangs |
 | `step-back` | the wall clock is set back by 1.5 s | every run completes | every run completes |
 | `step-900ms` | the wall clock is set forward by 0.9 s, less than the backend's time limit of one second | every run completes | every run completes |
-| `stall` | the stub is stopped for 2.5 s and continued: alive, no answer | the run fails after 1.7 s and names the stub, the stub is ended, later runs fail at once and say so, and the runs complete after the model is loaded again | the run fails, and the process ends with a signal once the stub continues |
+| `stall` | the stub is stopped for 2.5 s and continued: alive, no answer | the run fails after 1.7 s and names the stub, the stub is ended, later runs fail at once and say so, and the runs complete after the model is loaded again | the run fails; once the stub continues, the runs after it fail with `Failed to retrieve the response error`, and the process ends with a signal, hangs, or goes on failing until the model is loaded again, which leaves the old stub process behind |
 | `kill` | the stub is killed | as `stall` | the run and every later run fail after one second each, until the model is loaded again |
 | `freeze`, `freeze-stub-first` | the stub and the process that hosts Triton are stopped together for 2.5 s | every run completes | when the hosting process continues first: as `step-forward` |
 
@@ -36,7 +38,7 @@ An image with Triton 2.45.0 (the JetPack 5, JetPack 6, amd64 and arm64 component
 test/backend-test/triton_clock_step/run-scenario.sh <image> <output file> RUNS=20 GAP_S=0.3 STEP_AT=5,10,15 STEP_MS=1500
 ```
 
-The pairs after the output file are the variables of `harness.py`; its first lines list them. The output file ends with `exit=<status of the harness>`: 0 when the process ended in order, 134 or 139 when Triton ended it with a signal.
+The pairs after the output file are the variables of `harness.py`; its first lines list them. The output file ends with `exit=<status of the harness>`: 0 when the process ended in order, 134 or 139 when Triton ended it with a signal, and `docker-137` when the time limit ended a run that hung (`LIMIT_S` seconds, 300 unless set).
 
 To compare run times, give the model no work and many runs:
 

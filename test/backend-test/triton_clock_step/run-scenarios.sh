@@ -23,6 +23,12 @@
 #
 # Exit status: 0 when every scenario shows what is expected of that kind of
 # image. With `unfixed` that means that the fault is reproduced. 1 otherwise.
+#
+# An image without the fix does not show the fault in one way: after the report
+# the two processes work on memory that the other has released, and the
+# process ends with a signal, or hangs with the stub process busy, or keeps
+# failing its runs. Each of these counts as the fault. A scenario that hangs is
+# ended after LIMIT_S seconds (default 150) and reads `exit docker-137`.
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ $# -ge 2 ] || { echo "usage: run-scenarios.sh <image> <fixed|unfixed> [output directory]" >&2; exit 64; }
@@ -49,12 +55,13 @@ count() { grep -a -c -- "$1" "$2"; }
 # expect <scenario> <file>: prints the verdict, returns 0 when it holds.
 expect() {
     local name=$1 file=$2
-    local completed failed status cut ended
+    local completed failed status cut ended retrieve
     completed=$(count ' run [0-9]* completed in ' "$file")
     failed=$(count ' run [0-9]* FAILED after ' "$file")
     status=$(grep -a '^exit=' "$file" | tail -n 1 | cut -d= -f2)
     cut=$(count '1 wait cut short' "$file")
     ended=$(count 'It was ended when it stopped answering' "$file")
+    retrieve=$(count 'Failed to retrieve the response error' "$file")
     local verdict="FAIL" note=""
     case "$kind:$name" in
         fixed:plain|unfixed:plain)
@@ -63,8 +70,8 @@ expect() {
             note="three runs with a step, all complete"
             [ "$completed" = 20 ] && [ "$failed" = 0 ] && [ "$status" = 0 ] && [ "$cut" = 3 ] && verdict="ok" ;;
         unfixed:step-forward)
-            note="the fault: the run with the step fails or the process ends with a signal"
-            { [ "$failed" -gt 0 ] || [ "$status" != 0 ]; } && verdict="ok (fault reproduced)" ;;
+            note="the fault: the run with the step fails, and the process ends with a signal, hangs or keeps failing its runs"
+            { [ "$failed" -gt 0 ] || [ "$status" != 0 ]; } && [ "$ended" = 0 ] && verdict="ok (fault reproduced)" ;;
         fixed:step-back|unfixed:step-back|fixed:step-900ms|unfixed:step-900ms)
             note="no fault with or without the fix"
             [ "$completed" = 12 ] && [ "$failed" = 0 ] && [ "$status" = 0 ] && verdict="ok" ;;
@@ -72,8 +79,8 @@ expect() {
             note="runs 4 to 9 fail and name the cause, runs 10 to 16 complete after the reload"
             [ "$completed" = 10 ] && [ "$failed" = 6 ] && [ "$status" = 0 ] && [ "$ended" -ge 1 ] && verdict="ok" ;;
         unfixed:stall)
-            note="the fault: the process ends with a signal"
-            [ "$status" != 0 ] && verdict="ok (fault reproduced)" ;;
+            note="the fault: once the stub continues, the runs fail with 'Failed to retrieve the response error', or the process ends with a signal or hangs"
+            { [ "$status" != 0 ] || [ "$retrieve" -gt 0 ]; } && [ "$ended" = 0 ] && verdict="ok (fault reproduced)" ;;
         fixed:kill)
             note="runs 4 to 8 fail and name the cause, runs 9 to 14 complete after the reload"
             [ "$completed" = 9 ] && [ "$failed" = 5 ] && [ "$status" = 0 ] && verdict="ok" ;;
@@ -84,7 +91,7 @@ expect() {
             note="recorded, not judged"
             verdict="ok (not judged)" ;;
     esac
-    printf '%-18s completed %-3s failed %-3s exit %-4s %s%s\n' "$name" "$completed" "$failed" "${status:-?}" "$verdict" "${note:+  [$note]}"
+    printf '%-18s completed %-3s failed %-3s exit %-10s %s%s\n' "$name" "$completed" "$failed" "${status:-?}" "$verdict" "${note:+  [$note]}"
     [ "$verdict" != "FAIL" ]
 }
 
@@ -93,7 +100,7 @@ all=0
 while IFS='|' read -r name vars; do
     [ -n "$name" ] || continue
     # shellcheck disable=SC2086  # the variables are separate words
-    "$here/run-scenario.sh" "$image" "$out/$name.txt" $vars
+    LIMIT_S="${LIMIT_S:-150}" "$here/run-scenario.sh" "$image" "$out/$name.txt" $vars
     expect "$name" "$out/$name.txt" || all=1
 done <<< "$scenarios"
 if [ $all -eq 0 ]; then
