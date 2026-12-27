@@ -266,7 +266,7 @@ The answers do not decide the points below. Each is the reading this document is
 
 The answers on the review's findings left these points, which are readings of the same kind:
 
-- **A setting that the registered node leaves out is the node's default** (3.5). Answer F1 says where the address, the model and the key file come from. Where the registered node names none of them, the replay uses the default of the node's catalog descriptor: the default address, the default model, no Key_File. That is what a run of the registered node does.
+- **The address, the model or the key file that the registered node leaves out is the node's default** (3.5). Answer F1 says where the address, the model and the key file come from. Where the registered node names none of them, the replay uses the default of the node's catalog descriptor: the default address, the default model, no Key_File. That is what a run of the registered node does.
 - **Which registrations are read** (3.5, 3.11). The ones the Job_Runner read before: every registration of the workflow on the device, the newest first, whatever its status, and of these the first whose `workflow.json` holds the node as a Tunable_Node. No rule on the status of a registration is added.
 - **Registrations that cannot be read fail the job as well** (3.11). Answer F1 names a node that the device has not registered. A device whose registrations cannot be read has no registered address either, so its job fails too, with a reason of its own.
 - **The manifest stays as it is** (3.3). The Tuning_API keeps writing the Node_Parameters of the latest Workflow_Definition into the manifest, `base_url`, `model` and `api_key_file` among them, as it does for an `llm_inference` node. The device does not read these three.
