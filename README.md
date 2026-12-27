@@ -1280,7 +1280,7 @@ A Windows camera through an RTSP bridge. Under WSL2 a camera of the Windows mach
   - After a start of the bridge the webcam's stream was `streaming` again after 17 seconds at one start and after 41 at another: DDA waits up to 30 seconds between its attempts to connect. A continuous workflow on an RTMP stream of the same MediaMTX was `running` again after 33 seconds.
   - A triggered run on a 1920x1080 webcam frame, with the test detector, completed in 0.5 to 0.6 seconds.
 - **Cost.** At 1920x1080 and 15 frames a second, `ffmpeg.exe` used 1.1 of the laptop's 20 logical processors while a reader was connected, and MediaMTX 5 % of one. At 30 frames a second ffmpeg used 2. ffmpeg does not run while no reader is connected. DDA decoded the stream on the GPU (`nvh264dec`).
-- **The clock.** The reference device's workflow runs with this camera were made with the distribution's time service stopped or, on 2026-12-25, switched off. See "A step of the wall clock during a model call restarts the backend" above.
+- **The clock.** The reference device's workflow runs with this camera were made with the distribution's time service stopped or, on 2026-12-25, switched off. See "A step of the wall clock during a model call no longer restarts the backend, in a build with the fix" above.
 - **Not tested:** USB passthrough of the camera into WSL (usbipd-win), WSL's default NAT networking, another camera or machine, another version or build of the two programs, and starting the bridge with Windows. The start script was run with `cmd.exe` from the distribution, not with a double-click on the desktop, and every stop ended the bridge's processes from the distribution: a stop by closing the window or with Ctrl+C was not tried.
 
 ## Deploy DDA Application to Edge Device
