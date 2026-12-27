@@ -28,8 +28,18 @@ calls that the LocalServer's own stop and start of a model use.
   ``utils.edgemlsdk_trace_listener`` hands every Error trace to
   :func:`note_trace`. :func:`stub_report` takes the report of a stub and
   the refusal, in the wording of both patched backends (python_backend
-  r24.04 and r25.11). A load error with the same words is traced from
-  ``triton_server.cpp`` and is not taken.
+  r24.04 and r25.11): ``Stub process '<instance>' is not healthy``,
+  ``Stub process is not healthy`` and ``Failed to obtain the health
+  mutex``. The error of a model's own code is traced from the same line,
+  so the words ``is not healthy`` alone are no report. A load error with
+  the words of a report is traced from ``triton_server.cpp`` and is not
+  taken.
+* **A report that names no model instance** starts no reload. r25.11
+  writes ``Failed to obtain the health mutex.`` without one. The stub is
+  ended all the same and Triton keeps the model ``READY``, so the next
+  request is refused with the instance named, and that starts the reload.
+  Without the name the reloader would not know which step of an ensemble
+  Triton 2.63.0 keeps ``UNLOADING`` (below).
 * **The hand-over.** The SDK's tracer holds its lock while it calls a
   listener. :func:`note_trace` therefore only parses, queues and returns:
   it calls nothing of the SDK and never raises.
@@ -38,6 +48,12 @@ calls that the LocalServer's own stop and start of a model use.
   it has work: it unloads a model that a report names, waits until the
   model and its ``base_`` and ``marshal_`` steps have left ``READY`` and
   ``UNLOADING``, requests the load, and waits for ``READY``.
+* **The unload is requested inside** ``TRITON_NATIVE_LOCK``
+  (``dda_triton.native_calls``). Both pipeline starts hold that lock while
+  the SDK's GStreamer element reads the model's state and then creates its
+  request, and the SDK ends the process when a request is created for a
+  model that is unloading. The reload asks for its unload just after a run
+  has failed, which is when a workflow starts its next one.
 * **The model whose stub was ended** is not waited for longer than
   :data:`ENDED_STUB_UNLOAD_GRACE_S`. Triton 2.45.0 shows it ``UNAVAILABLE``
   within a second. Triton 2.63.0 does not finish its unload, shows it
@@ -67,14 +83,19 @@ import time
 from typing import Any, Callable, Deque, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 from dda_triton import model_locks
+from dda_triton.native_calls import TRITON_NATIVE_LOCK
 from utils import run_activity
 
 logger = logging.getLogger(__name__)
 
 #: The SDK source file that traces the error of an inference response.
 TRACE_FILE = "triton_cpu_request.cpp"
-#: What the Python backend says of a stub that it reports, or has ended.
-REPORT_TEXTS = ("is not healthy", "Failed to obtain the health mutex")
+#: What the Python backend says of a stub that it reports, or has ended:
+#: ``Stub process '<instance>' is not healthy.``, which is also how the
+#: refusal begins, ``Stub process is not healthy.`` and ``Failed to obtain
+#: the health mutex.`` Nothing wider: the text of a model's own error
+#: reaches the same trace line.
+REPORT = re.compile(r"Stub process (?:'[^']*' )?is not healthy|Failed to obtain the health mutex")
 
 MAX_RELOADS_PER_WINDOW = 3
 RELOAD_WINDOW_S = 3600.0
@@ -128,7 +149,7 @@ def stub_report(message_file: Any, message: Any) -> Optional[StubReport]:
     if os.path.basename(str(message_file or "")) != TRACE_FILE:
         return None
     text = str(message or "").strip()
-    if not any(part in text for part in REPORT_TEXTS):
+    if REPORT.search(text) is None:
         return None
     ensemble = _ENSEMBLE.search(text)
     instance = _INSTANCE.search(text)
@@ -197,7 +218,8 @@ class _Reload:
     def __init__(self, component: str, ended: Optional[str], noted_at: float, now: float,
                  handle):
         self.component = component
-        #: The model whose stub was ended, when the report names it.
+        #: The model whose stub was ended: the one of Triton's index that
+        #: the report's instance belongs to, or None when it fits none.
         self.ended = ended
         self.phase = _UNLOADING
         self.noted_at = noted_at
@@ -298,17 +320,18 @@ class StubReloader:
 
     def _consider(self, key, report: StubReport, noted_at: float,
                   states: Dict[str, Tuple[Any, Any]], now: float) -> None:
+        if report.instance is None:
+            # The stub is ended all the same, and the refusal of the next
+            # request names it (see the module's description).
+            logger.debug("A stub report names no model instance, so it starts no reload: %s",
+                         _cut(report.text))
+            return
         component = component_for(report, states)
         if component is None:
             logger.debug("A stub report names no model of Triton's index: %s", _cut(report.text))
             return
-        active = self._active.get(component)
-        if active is not None:
-            # Its reload is under way. A first report may not have named
-            # the stub's model.
-            if active.ended is None:
-                active.ended = stub_model(report, states)
-            return
+        if component in self._active:
+            return  # its reload is under way
         activity = self._activity()
         if activity == run_activity.STATE_RESTARTING:
             self._hold_back(
@@ -354,11 +377,14 @@ class StubReloader:
         logger.warning(
             "Triton model %s: the stub process of instance %s was ended (%s). Loading the "
             "model again: automatic reload %d of at most %d in an hour",
-            component, report.instance or "(not named)", _cut(report.text), len(history),
-            MAX_RELOADS_PER_WINDOW)
+            component, report.instance, _cut(report.text), len(history), MAX_RELOADS_PER_WINDOW)
         reload = _Reload(component, stub_model(report, states), noted_at, now, handle)
         try:
-            self._client().stop_triton_model(component)
+            # Not between the state read and the request of a pipeline that
+            # starts (see the module's description). The native unload does
+            # not wait for the model.
+            with TRITON_NATIVE_LOCK:
+                self._client().stop_triton_model(component)
         except Exception as exc:  # noqa: BLE001 - the next report tries again
             self._release(reload)
             logger.error(

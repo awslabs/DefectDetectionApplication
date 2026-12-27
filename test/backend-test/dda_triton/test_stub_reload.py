@@ -15,12 +15,13 @@
 after Triton's Python backend ended its stub process
 (triton-python-stub-clock-step-crash, design "Loading a model again").
 
-Nothing here starts Triton or a thread. The client is a fake with the three
-calls the reloader makes (``index_states``, ``stop_triton_model``,
+Nothing here starts Triton. The client is a fake with the three calls the
+reloader makes (``index_states``, ``stop_triton_model``,
 ``start_triton_model``), the clock and the run activity are fakes, and the
 reload thread never runs: ``ensure_thread`` is replaced and ``tick()`` is
 called. The model locks are real ``flock`` files in a temporary directory;
-the exclusive holder is another process.
+the exclusive holder is another process. ``TRITON_NATIVE_LOCK`` is the
+backend's own, and a second thread asks whether it is held.
 
 The texts of the reports are the lines that the reproduction
 (``test/backend-test/triton_clock_step``) printed with both patched Python
@@ -32,11 +33,13 @@ import logging
 import os
 import re
 import sys
+import threading
 import types
 
 import pytest
 
 from dda_triton import load_tracker, model_locks, stub_reload
+from dda_triton.native_calls import TRITON_NATIVE_LOCK
 from dda_triton.stub_reload import (
     StubReloader,
     StubReport,
@@ -71,6 +74,23 @@ ENSEMBLE_REFUSAL = ENSEMBLE_REPORT + ENDED
 REPORT = StubReport("model-a", "base_model-a_0_0", ENSEMBLE_REPORT)
 
 
+def native_lock_is_held():
+    """Whether a thread holds ``TRITON_NATIVE_LOCK``, asked from another
+    thread: the lock is re-entrant, so its holder could always take it."""
+    answer = []
+
+    def ask():
+        free = TRITON_NATIVE_LOCK.acquire(blocking=False)
+        if free:
+            TRITON_NATIVE_LOCK.release()
+        answer.append(not free)
+
+    thread = threading.Thread(target=ask)
+    thread.start()
+    thread.join()
+    return answer[0]
+
+
 class Client:
     """What the reloader calls of ``TritonEdgeClient``."""
 
@@ -79,6 +99,8 @@ class Client:
         self.index = dict(index if index is not None else {name: "READY" for name in STEPS})
         self.stops, self.starts, self.reads = [], [], 0
         self.stop_raises = self.start_raises = self.index_raises = None
+        #: Whether TRITON_NATIVE_LOCK was held at each stop and each start.
+        self.stops_locked, self.starts_locked = [], []
 
     def index_states(self):
         self.reads += 1
@@ -89,11 +111,13 @@ class Client:
 
     def stop_triton_model(self, model_id):
         self.stops.append(model_id)
+        self.stops_locked.append(native_lock_is_held())
         if self.stop_raises is not None:
             raise self.stop_raises
 
     def start_triton_model(self, model_id):
         self.starts.append(model_id)
+        self.starts_locked.append(native_lock_is_held())
         if self.start_raises is not None:
             raise self.start_raises
 
@@ -204,9 +228,13 @@ def reload_once(reloader, client, clock, report=REPORT):
      "model-a", "base_model-a_0_0"),
     (PREFIX + "Failed to process the request(s) for model instance 'slow_0_0', message: "
      "Failed to obtain the health mutex.", None, "slow_0_0"),
+    # What SendMessageToStub says, in both backends, without the name.
+    (PREFIX + "Failed to process the request(s) for model instance 'slow_0_0', message: "
+     "Stub process is not healthy.", None, "slow_0_0"),
     # r25.11 names no instance with this text; the refusal of the next
     # request does.
     (PREFIX + "Failed to obtain the health mutex.", None, None),
+    (PREFIX + "in ensemble 'model-a', Failed to obtain the health mutex.", "model-a", None),
 ])
 def test_stub_report_takes_the_report_and_the_refusal_of_both_backends(text, ensemble, instance):
     report = stub_report(FILE, text)
@@ -222,6 +250,18 @@ def test_stub_report_takes_the_report_and_the_refusal_of_both_backends(text, ens
                           "'slow_0_0' is not healthy."),
     (FILE, PREFIX + "Failed to retrieve the response error."),
     (FILE, PREFIX + "in ensemble 'model-a', [request id: 1] input size does not match"),
+    # The error of a model's own code is traced from the same line. Its words
+    # are the model's: an exception, as the stub of each backend wraps it,
+    # and the text of an error that a model sets on its response.
+    (FILE, PREFIX + "in ensemble 'model-a', Failed to process the request(s) for model "
+                    "'base_model-a_0_0', message: RuntimeError: the upstream service is not "
+                    "healthy\n\nAt:\n  /aws_dda/dda_triton/triton_model_repo/base_model-a/1/"
+                    "model.py(41): execute\n"),
+    (FILE, PREFIX + "Failed to process the request(s) for model 'slow_0_0', message: "
+                    "ValueError: camera 'cam-1' is not healthy"),
+    (FILE, PREFIX + "in ensemble 'model-a', the upstream service is not healthy"),
+    (FILE, PREFIX + "in ensemble 'model-a', the camera's stub process is not healthy."),
+    (FILE, PREFIX + "is not healthy"),
     (FILE, ""),
     (FILE, None),
     (None, R2511_REPORT),
@@ -435,6 +475,25 @@ def test_no_reload_while_another_process_holds_the_lock_exclusive(
     assert client.stops == [M]
 
 
+def test_the_unload_is_requested_inside_the_native_lock(reloader, client, clock):
+    # Both pipeline starts hold TRITON_NATIVE_LOCK while the SDK's element
+    # reads the model's state and creates its request, and the SDK ends the
+    # process when a request is created for a model that is unloading. So the
+    # unload waits for a start that is under way. The load is not held in it.
+    assert not native_lock_is_held()
+    reload_once(reloader, client, clock)
+    assert (client.stops, client.stops_locked) == ([M], [True])
+    assert (client.starts, client.starts_locked) == ([M], [False])
+    assert not native_lock_is_held()
+    # An unload that raises leaves the lock free as well.
+    clock.advance(1)
+    client.stop_raises = RuntimeError("native unload failed")
+    reloader.request(REPORT)
+    assert reloader.tick() is False
+    assert client.stops_locked == [True, True]
+    assert not native_lock_is_held()
+
+
 def test_the_reload_goes_on_without_a_lock_that_cannot_be_opened(reloader, client, tmp_path):
     (tmp_path / "locks").write_text("a file where the lock directory would be")
     reloader.request(REPORT)
@@ -535,21 +594,26 @@ def test_a_model_that_is_no_ensemble_and_stays_unloading_is_loaded_after_the_gra
     assert client.starts == ["slow"]
 
 
-def test_a_step_is_waited_for_when_the_report_does_not_name_the_stub(
+def test_a_report_that_names_no_instance_starts_no_reload_and_the_refusal_does(
         reloader, client, clock, lines):
-    # r25.11 names no instance with "Failed to obtain the health mutex".
+    # r25.11 names no instance with "Failed to obtain the health mutex". For
+    # an ensemble the reloader would then not know which step Triton 2.63.0
+    # keeps UNLOADING, and would wait for it until it gives up.
     text = PREFIX + "in ensemble 'model-a', Failed to obtain the health mutex."
-    reloader.request(stub_report(FILE, text))
-    reloader.tick()
-    assert client.stops == [M]
-    client.set(("UNAVAILABLE", None), names=(M, "marshal_" + M))
-    client.set("UNLOADING", names=("base_" + M,))
-    clock.advance(30)
-    assert reloader.tick() is True
-    assert client.starts == []
-    # The refusal of a later request names it.
+    for _ in range(2):
+        reloader.request(stub_report(FILE, text))
+        assert reloader.tick() is False
+    assert (client.stops, lines()) == ([], [])
+    assert lock_is_free(client)
+    # The stub is ended all the same and Triton keeps the model READY, so the
+    # next request is refused with the instance named.
     reloader.request(stub_report(FILE, ENSEMBLE_REFUSAL))
     assert reloader.tick() is True
+    assert client.stops == [M]
+    assert "the stub process of instance base_model-a_0_0 was ended" in lines()[0][1]
+    client.set(("UNAVAILABLE", None), names=(M, "marshal_" + M))
+    client.set("UNLOADING", names=("base_" + M,))
+    clock.advance(5)
     assert reloader.tick() is True
     assert client.starts == [M]
 
