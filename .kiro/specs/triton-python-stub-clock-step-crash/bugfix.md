@@ -52,6 +52,10 @@ What is interpretation: that Triton's Python backend waits for a stub's answer a
 
 2.3 WHEN a stub has been reported as not healthy although its process is alive THEN the system SHALL NOT read from or write to the shared memory pool of that stub in a way that crashes either process
 
+2.4 WHEN a model's stub process has been ended because it was reported as not healthy THEN the system SHALL load that model again by itself, without a restart of the backend, and the runs that follow SHALL complete [owner's decision of 2026-12-27]
+
+2.5 WHEN the stub of one model is ended again and again THEN the system SHALL load that model again at most three times in an hour, and SHALL log each reload and the point at which it stops
+
 ### Unchanged Behavior (Regression Prevention)
 
 3.1 WHEN the wall clock is not stepped THEN the system SHALL CONTINUE TO return the same model results in the same time as today
@@ -59,6 +63,10 @@ What is interpretation: that Triton's Python backend waits for a stub's answer a
 3.2 WHEN a stub process has really ended or does not answer THEN the system SHALL CONTINUE TO report it and fail the run
 
 3.3 WHEN the backend process ends for another reason THEN the system SHALL CONTINUE TO be started again by Docker, and a continuous workflow SHALL CONTINUE TO resume by itself
+
+3.4 WHEN no stub has been reported as not healthy THEN the system SHALL NOT unload or load a model for this reason, and starting and stopping a model through the LocalServer SHALL CONTINUE TO work as today
+
+3.5 WHEN a model load stalls THEN the load watchdog and self-heal SHALL CONTINUE TO decide by their own rules
 
 ## Not known
 
@@ -69,9 +77,13 @@ What is interpretation: that Triton's Python backend waits for a stub's answer a
 
 [2026-12-26: `design.md` answers the first, the second and the fourth point, and has what is known of the third under "Variants".]
 
+[2026-12-27: the components with Triton 2.45.0 are affected, and more widely: the process that hosts Triton ends at every report of a stub, also of a stub that really stalled or ended. `design.md`, "Triton 2.45.0: the cause, read in the source".]
+
 ## What is in place until a fix
 
 [2026-12-27: fixed for `aws.edgeml.dda.LocalServer.arm64Nvidia` in builds from this change on; `verification-notes.md` has the check. The Reference_Device was put back on the build it ran before, which has no fix, so its time service stays off.]
+
+[2026-12-27, the work that follows: the patch for the components with Triton 2.45.0 and the LocalServer's reload of a model after its stub was ended are in the repository (`design.md`). No component is built with them yet, and no device has them: tasks 12 to 15 of `tasks.md`.]
 
 - On the Reference_Device the time service is switched off (`systemctl disable --now systemd-timesyncd`), so its clock takes no step. The clock after the laptop sleeps or the distribution restarts has not been observed with the service off.
 - README 7.7 and the user guide (26.1) tell an owner of such a device how to see the steps in the journal and how the Reference_Device was set.
@@ -80,6 +92,8 @@ What is interpretation: that Triton's Python backend waits for a stub's answer a
 ## What a fix needs
 
 [2026-12-27: done for `arm64Nvidia`: `design.md`, `tasks.md`, `verification-notes.md`.]
+
+[2026-12-27, the work that follows: for the components with Triton 2.45.0 the fault and its absence with the patch are shown in a container, and so is the reload, with Triton 2.45.0 and with Triton 2.63.0 (`design.md`). The builds and the checks on devices are tasks 13 and 14 of `tasks.md`.]
 
 - A change in the LocalServer image, in Triton's Python backend or in how the backend calls it, and a build of the component. Nothing was built for the device run that found the fault.
 - A way to reproduce the fault on demand. None was tried. On the Reference_Device the fault came with the time service running (`systemctl enable --now systemd-timesyncd` starts it again) under a continuous workflow at 2 runs a second, after 2 and after 6 minutes.

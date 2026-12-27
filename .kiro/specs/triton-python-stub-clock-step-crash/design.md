@@ -10,9 +10,14 @@ The fix is a patch of the Python backend, applied where the EdgeML SDK builder i
 2. Before a stub is reported as not healthy, the backend looks at its health flag once more, 0.7 s later.
 3. A stub that is reported as not healthy during a request is ended before the request is given up, and every later request for that model instance is refused with an error that says so, until the model is loaded again. The two processes can no longer fall out of step.
 
-The patch is in `src/edgemlsdk/Dockerfile.jp7`, which builds Triton 2.63.0 for `aws.edgeml.dda.LocalServer.arm64Nvidia` and `aws.edgeml.dda.LocalServer.arm64JP7`. This change builds and checks `arm64Nvidia`. The components with Triton 2.45.0 have a related fault and are not changed here ("Variants").
+The patch is in `src/edgemlsdk/Dockerfile.jp7`, which builds Triton 2.63.0 for `aws.edgeml.dda.LocalServer.arm64Nvidia` and `aws.edgeml.dda.LocalServer.arm64JP7`. The first change (pull request 287, merged on 2026-12-27) built and checked `arm64Nvidia`. It changed no file of the LocalServer backend (`src/backend`), no recipe and no Portal code.
 
-No file of the LocalServer backend (`src/backend`), no recipe and no Portal code changes.
+Two things follow that change, by the owner's decisions of 2026-12-27:
+
+- **The components with Triton 2.45.0** (`arm64JP5`, `arm64JP6`, `amd64`, `amd64Nvidia` and `arm64`) get a patch of their own, `src/edgemlsdk/patches/edgeml-triton-python-backend-r24.04-clock-step.diff`. Their Python backend (`r24.04`) has the same wait and the same report. What it does after a report is different: it starts the stub again in place, and that ends the process that hosts Triton at once, at every report ("Triton 2.45.0: the cause, read in the source"). The patch holds the three rules above and takes that restart out ("The fix for `r24.04`").
+- **The LocalServer backend loads a model again by itself** after its stub was ended ("Loading a model again"). That is a change of `src/backend`, so every component gets it with its next build, the two with Triton 2.63.0 included.
+
+No recipe and no Portal code changes.
 
 ## Owner Decisions
 
@@ -21,6 +26,12 @@ Given on 2026-12-26, for this change.
 - **The device check and what the Reference_Device runs afterwards.** The check runs on the Reference_Device with a build of this branch. Afterwards the device is put back on the LocalServer version it ran before. That version was built from a branch that is not on `main` and has no fix. So the device's time service stays switched off, as the owner left it on 2026-12-25.
 - **Which components take the fix.** The patch goes into the build file that `arm64Nvidia` and `arm64JP7` share. Only `arm64Nvidia` is built and checked on a device in this change. `arm64JP7` takes the fix at its next build and is not checked on a JetPack 7 device until then. This is an exception to `.kiro/steering/builds.md` ("test on every arch the change touches"), and the owner agreed to it.
 - **The time service.** "If the fix hold, you can restore previous services": once a device runs a build with the fix and the check has passed on it, its time service may be switched on again. The Reference_Device does not end this change on such a build.
+
+Given on 2026-12-27, for the work that follows the first change.
+
+- **The components with Triton 2.45.0** get their own patch, builds and device checks, and the check of `arm64JP7` on a JetPack 7 device is part of that work (tasks 8.1 and 8.2).
+- **The reload.** The LocalServer loads a model again by itself after its stub was ended (task 8.3).
+- **Builds and devices.** Which component is built where, which device stands for it, what is deployed to it, how the clock steps and the ended stub are produced on it and undone, and what it runs afterwards is put to the owner before the first build and before anything is changed on a device (task 12). The owner's word is added here when it is given.
 
 ## The cause, read in the source
 
@@ -71,9 +82,11 @@ What follows the report differs from try to try, because from then on each proce
 
 `run-scenarios.sh <image> unfixed` counts each of these outcomes as the fault, and its time limit ends a scenario that hangs. The built image showed one outcome in every try (`verification-notes.md`).
 
+Since 2026-12-27 the scripts have a third kind, `run-scenarios.sh <image> reload`, for the backend's reload of a model ("Loading a model again"), and `harness.py` asks for the model's state before each call, as the backend's GStreamer element does. What `fixed` and `unfixed` ask of the eight scenarios did not change.
+
 ## The fix
 
-The patch is `src/edgemlsdk/patches/edgeml-triton-python-backend-r25.11.diff`. It changes three files of `python_backend`.
+The patch for Triton 2.63.0 is `src/edgemlsdk/patches/edgeml-triton-python-backend-r25.11.diff`. It changes three files of `python_backend`. The patch for Triton 2.45.0 holds the same three rules ("The fix for `r24.04`").
 
 ### 1. Time limits on the monotonic clock
 
@@ -100,7 +113,7 @@ The cost: a stub that has ended, or that does not run, is reported 0.7 s later t
 - `StubLauncher::KillStubProcess` does nothing when the stub has been ended already. At the model's unload it is called a second time, and `kill(0, ...)` would signal the process group of the server itself.
 - `StubLauncher::UpdateHealth` does not ask an ended stub for its health again.
 
-Loading the model again (stop and start it on the device, or a restart of the backend) starts a new stub.
+Loading the model again starts a new stub. The LocalServer backend does that by itself ("Loading a model again"); stopping and starting the model on the device, or a restart of the backend, does it as well.
 
 ### What holds which requirement
 
@@ -129,6 +142,69 @@ The patched `libtriton_python.so` and `triton_python_backend_stub` were built in
 | Time of a run, model that answers at once, 3000 runs, twice | median 0.344 and 0.338 ms; without the patch 0.343 and 0.349 ms |
 | Time of a run, 40 ms model, 400 runs | median 40.426 ms; without the patch 40.424 ms |
 
+## Triton 2.45.0: the cause, read in the source
+
+Sources: `python_backend` at `r24.04`, commit `c848884d24e71b20a1636e7e63435ca8daba097b` of 2024-04-16, with `src/edgemlsdk/patches/edgeml-triton-python-backend.diff` applied, which is what `src/edgemlsdk/Dockerfile`, `Dockerfile.jp5` and `Dockerfile.jp6` build for server `v2.45.0`; Boost.Interprocess 1.79.0, the version that this branch's `CMakeLists.txt` downloads (line 116). Line numbers are those of that tree. The SDK builder image of a JetPack 6 build of 2026-12-05 holds this tree with its build directory, and the backend image of the same build holds the two files that it built.
+
+1. **The same wait.** `MessageQueue::Pop(duration, success)` (`src/message_queue.h`, line 181) computes `boost::get_system_time() + duration` (lines 184 and 185), and Boost 1.79 hands it to `sem_timedwait` (`sync/posix/semaphore_wrapper.hpp`, line 227). The timed `Push` (line 119) and the timed locks of the queue's mutex (lines 138 to 140 and 201 to 203; `pthread_mutex_timedlock` in `sync/posix/mutex.hpp`, line 151) are built the same way. The three source files that the patch changes hold eight reads of the wall clock for a deadline, as in `r25.11`.
+2. **The same health check.** `StubLauncher::ReceiveMessageFromStub` (`src/stub_launcher.cc`, line 763) clears `stub_health` (line 778), calls `Pop` with 1000 ms for a request (line 787), reads the flag (line 796) and reports `Stub process '<name>' is not healthy.` (lines 804 to 809). The stub sets the flag every 300 ms (`src/pb_stub.cc`, lines 2107 to 2109). So a forward step of a second or more ends the wait at once and a working stub is reported, as in `r25.11`.
+3. **Every report asks for a restart.** `ModelInstanceState::SendMessageAndReceiveResponse` (`src/python_be.cc`, line 157) answers the requests with the error and sets `restart = true` (lines 165 and 175) for any error of `SendMessageToStub` or `ReceiveMessageFromStub`. The loop of `ProcessRequests` that waits while a model calls other models does the same (lines 1505 to 1510). So the false report of a clock step, a stub that is stopped and a stub that has ended take one path.
+4. **The restart replaces the shared memory pool under the requests of the call.** `TRITONBACKEND_ModelInstanceExecute` (line 2436) owns the `InferRequest` objects of the call (`infer_requests`, line 2451), whose data lies in the shared memory pool of the model instance. On `restart` it ends the stub (line 2461) and calls `Stub()->Setup()` (line 2462) and `Stub()->Launch()` (line 2467). `Setup()` destroys the pool and creates a new one (`src/stub_launcher.cc`, lines 132 to 138), and with the old `SharedMemoryManager` go all mappings of the old region (`src/shm_manager.h`, lines 197 and 198). Then lines 2473 to 2475 call `SetReleaseFlags` on each request, which writes into the old pool through a raw pointer (`src/infer_request.cc`, lines 185 to 190). That address is no longer mapped: signal 11.
+5. **Past that write it would not hold either.** Lines 2524 to 2526 read the flags through the same pointers, and when the requests are destroyed, the deleter of each block calls into the manager that is gone (`src/shm_manager.h`, lines 208 to 233).
+6. **A decoupled model** takes another path, `ProcessRequestsDecoupled` (line 1309). It pushes the request and waits on a condition variable without a time limit (lines 1355 to 1359), so it has no health check and a clock step does not reach it. The model configurations that the LocalServer writes are not decoupled.
+
+So a Triton 2.45.0 image ends the process that hosts Triton at every report: in the run in which the stub is reported, where `r25.11` took seconds, and also when a stub really stalls or ends. Docker starts the container again. Such an image does not report a stub that has ended and fail the run (3.2 of `bugfix.md`): it ends.
+
+What a container shows (the `flask-app` image of a JetPack 6 build of 2026-12-05; its `libtriton_python.so` and `triton_python_backend_stub` are the files of that build's SDK builder image), on 2026-12-26 and again on 2026-12-27:
+
+| Scenario | Result |
+|---|---|
+| No step, forward step of 0.9 s, step back of 1.5 s | every run completes |
+| Forward step of 1.5 s during a run | the process ends with signal 11 in that run; the stack, read on 2026-12-26, is `InferRequest::SetReleaseFlags` under `TRITONBACKEND_ModelInstanceExecute` |
+| The stub stopped for 2.5 s and continued | the process ends with signal 11 in that run |
+| The stub killed | the same |
+| The stub and the hosting process stopped together, the hosting process continued first | the same |
+| The same, the stub continued first | every run completes |
+
+## The fix for `r24.04`
+
+The patch is `src/edgemlsdk/patches/edgeml-triton-python-backend-r24.04-clock-step.diff`. It changes `src/message_queue.h`, `src/python_be.cc` and `src/stub_launcher.cc`, and it is written on top of the backport that these builds already apply (`edgeml-triton-python-backend.diff`, spec `triton-model-cleanup-wedge`): without the backport it does not apply.
+
+- **Rule 1, as in `r25.11`.** `SteadyDeadline`, `RunUntilSteadyDeadline` and `TimedLockOnSteadyClock` in `message_queue.h`, with the same text. The timed `Push` and `Pop`, both locks of the health mutex in `ReceiveMessageFromStub`, `IsStubProcessAlive` and `SendMessageToStub` use them. Eight reads of the wall clock for a deadline go, and the helper's one is left.
+- **Rule 2, as in `r25.11`.** `kStubHealthGraceMs` (700 ms) and the second look at the health flag in `ReceiveMessageFromStub`. The backport made the time limit of that function a parameter, so the second look also applies to the wait for a stub's first message and for the answer to its initialization: a stub that never starts is reported after 10.7 s instead of 10 s, and a stub that stops answering while it initializes its model is reported 0.7 s later as well.
+- **Rule 3, in the places `r24.04` has for it.** `SendMessageAndReceiveResponse` (twice) and the loop of `ProcessRequests` that waits while a model calls other models call `Stub()->KillStubProcess()` where they set `restart`, before the error is answered and the request's shared memory is released. `KillStubProcess` does nothing for a stub that has been ended: with the restart gone, `TRITONBACKEND_ModelInstanceExecute` and the model's unload call it with `stub_pid_ == 0`, and `kill(0, ...)` would signal the process group of the server itself. `UpdateHealth` does not take the health mutex of an ended stub.
+- **The refusal.** `ProcessRequests` refuses a request for an ended stub before `SaveRequestsToSharedMemory`, so before anything is written for the stub, with the text of the `r25.11` patch. The check that `r24.04` had further down, with the text `The stub process has exited unexpectedly.`, goes. `r24.04` wraps every such error, so a run reads `Failed to process the request(s) for model instance '<name>', message: Stub process '<name>' is not healthy. It was ended when it stopped answering; the model has to be loaded again.`
+- **No restart in place.** In `TRITONBACKEND_ModelInstanceExecute` the block for `restart` keeps `KillStubProcess()`, which does nothing by then, and the reset of the release flags, which is safe now because the pool stays. `TerminateMonitor()`, `Setup()`, `StartMonitor()` and `Launch()` go. The thread that reads the stub's messages stays until the instance is finalized, as in `r25.11`. A new stub comes with the next load of the model.
+
+| Requirement | Held by, in a Triton 2.45.0 image |
+|---|---|
+| 2.1 Both processes keep running on a clock step, no restart | Rule 1: a step no longer ends a wait, so no stub is reported |
+| 2.2 The run completes, or fails alone with the cause named, and the next runs complete | Rule 1: the run completes with the model's result |
+| 2.3 No use of a reported stub's shared memory that crashes a process | Rule 3 and the restart that is taken out: the stub is ended, the pool is not replaced, and no later request reaches the stub. Rule 2 keeps a healthy stub from being reported |
+| 3.1 Same results in the same time without a step | The waits are the same calls with the same limits. Measured: see below |
+| 3.2 A stub that has ended or does not answer is reported and the run fails | It is now: the run fails 1.7 s after the stub stopped answering and names the stub, and later runs fail at once with the refusal. Before, the process ended |
+| 3.3 Docker restarts a backend that ends, and a continuous workflow resumes | Not touched |
+
+### What was measured with the patched library
+
+The patched `libtriton_python.so` and `triton_python_backend_stub` were built on 2026-12-27 in a container of the SDK builder image named above, from its own build directory, without network access, in under half a minute and without a compiler warning. They were run in the backend image of the same build in place of its own files. The built library holds `It was ended when it stopped answering` once, and neither `it will be restarted` nor `The stub process has exited unexpectedly`. No component was built and no image was made. The outputs are in `.agents/tasks/triton-clock-step-variants-and-reload/logs/repro/`.
+
+| Scenario | The image's own files | With the patched files |
+|---|---|---|
+| `plain` | 6 runs complete | 6 complete |
+| `step-forward`: 1.5 s forward in 3 of 20 runs | 4 complete, then signal 11 | 20 complete; in each of the three, one wait was cut short and repeated |
+| `step-back`, `step-900ms` | 12 complete | 12 complete |
+| `stall`: the stub stopped for 2.5 s in run 4 | 3 complete, then signal 11 | run 4 fails after 1.7 s with the report, runs 5 to 9 fail at once with the refusal, runs 10 to 16 complete after the model is loaded again |
+| `kill`: the stub killed in run 4 | 3 complete, then signal 11 | run 4 fails after 1.7 s, runs 5 to 8 fail at once, runs 9 to 14 complete after the model is loaded again |
+| `freeze`: both processes stopped together four times, the hosting process continued first | 2 complete, then signal 11 | 14 complete |
+| `freeze-stub-first` | 14 complete | 14 complete |
+| Time of a run, model that answers at once, 3000 runs, twice | median 0.340 and 0.342 ms | 0.343 and 0.350 ms |
+| Time of a run, 40 ms model, 400 runs | median 40.419 ms | 40.416 ms |
+
+`run-scenarios.sh <image> fixed` with the patched files ended with status 0 in each of five passes, with the same line for every scenario, and `run-scenarios.sh <image> unfixed` with the image's own files ended with status 0, which means that the fault is reproduced.
+
+The patch was also applied to a new clone of `r24.04` from GitHub, which was at `c848884` on 2026-12-27: it fails `git apply --check` on the clone as it is, and applies after the backport.
+
 ## Where the fix is in the build
 
 `src/edgemlsdk/Dockerfile.jp7`, step 14, follows the pattern that `Dockerfile.jp6` has for its own backport:
@@ -145,10 +221,97 @@ An edit of this file reruns the builder image from step 14 on: Triton, the EdgeM
 
 Whether an image has the fix: `grep -a -c "It was ended when it stopped answering" /opt/tritonserver/backends/python/libtriton_python.so` in the backend container prints 1 with the fix and 0 without.
 
+### The builds with Triton 2.45.0
+
+`src/edgemlsdk/Dockerfile.jp5` and `Dockerfile.jp6` (step 14 of each) and `src/edgemlsdk/Dockerfile`, which builds `amd64`, `amd64Nvidia` and `arm64`, already cloned `python_backend` at `r24.04` for the backport. Each now applies two patches before `build.py` runs:
+
+1. `COPY` both patches to absolute paths.
+2. Clone `python_backend` at `r24.04` into `build/python`, and print the commit.
+3. `git -C build/python apply` the backport, and stop the build unless `initialization_timeout_ms = 10000` is in `src/stub_launcher.cc`.
+4. `git -C build/python apply` the clock step patch, and stop the build unless `RunUntilSteadyDeadline` is in `src/message_queue.h`.
+5. `build.py --no-force-clone`.
+6. Stop the build unless the built `libtriton_python.so` holds `Waiting for the stub health monitoring thread to start` (the backport) and `It was ended when it stopped answering` (the clock step patch).
+
+`test/backend-test/build_save_pkgs/test_triton_python_backend_r2404_clock_step_patch.py` pins what the patch holds, the order of the two patches and the place of the checks in the three files, and that both clock step patches refuse a request with the same text. The nine baselines that hold these three files moved with them: each masked copy gained the lines that its Dockerfile gained, and each recorded sha256 is the file's new one.
+
+An edit of one of these files reruns its builder image from the Triton step on. The check of a built image is the same `grep` as above, for every component.
+
+## Loading a model again
+
+With rule 3 a stub that is reported is ended, and Triton refuses every later request for that model instance. Triton keeps the model `READY` meanwhile, and nothing in Triton starts a new stub. The LocalServer backend does what the refusal's text asks for: it unloads the model and loads it again, by itself. The code is `src/backend/dda_triton/stub_reload.py`, and its one call site is the SDK trace listener (`src/backend/utils/edgemlsdk_trace_listener.py`).
+
+### What does it, and when
+
+- **The signal.** A model call that fails reaches Python only through the EdgeML SDK's trace: `src/edgemlsdk/src/src/mlops/triton/triton_cpu_request.cpp` (line 400) traces `Error in triton server: (<code>) <Triton's text>` at level Error for the error of an inference response, and the backend's listener gets every trace. The run's own error is GStreamer's and names neither the model nor the stub. `stub_report` takes a trace whose file is `triton_cpu_request.cpp` and whose text holds `is not healthy` or `Failed to obtain the health mutex`. These are the texts of the report and of the refusal, in both patched Python backends. A load that fails with the same words is traced from `triton_server.cpp` and is not taken.
+- **The model.** `in ensemble '<name>'` names the model that the workflow asked for, which is the model component. Without it, the name in `model instance '<name>'` or `Stub process '<name>'` is an instance name: the longest model name of Triton's index that it begins with, followed by `_<digits>` once or twice, is the model of the stub, and one leading `base_` or `marshal_` is removed from it. A report that names no model of the index is dropped with a line at DEBUG. The refusal of the next request names the instance in both backends.
+- **The hand-over.** The SDK's tracer holds its lock while it calls a listener (`src/edgemlsdk/src/src/core/trace/tracer.cpp`, lines 18 to 28). `note_trace` therefore only reads the text, puts the report into a queue, makes sure that the thread exists, and returns. It calls nothing of the SDK and never raises.
+- **The thread** `triton-stub-reload`, a daemon, is started at the first report. `StubReloader.tick()` does one pass, once a second while there is work, with one read of Triton's index: for a new report it checks the conditions below and unloads the model; for a model that is unloading it waits for the unload and then requests the load; for a model that is loading it waits for `READY`.
+- **The calls** are the client's own: `TritonEdgeClient.stop_triton_model`, which unloads the model and the two steps of its ensemble, and `start_triton_model`, the one load path, with its load tracker and the model's lock.
+
+### The conditions before the unload
+
+1. `utils.run_activity.state()` is `IDLE`. While self-heal quiesces, the report waits. When self-heal has committed a restart, the report is dropped: after the restart every model is loaded anew.
+2. The model has been loaded again fewer than three times in the last hour (`MAX_RELOADS_PER_WINDOW`, `RELOAD_WINDOW_S`). Otherwise the backend logs one ERROR and does nothing for that model until one of the three reloads is an hour old. Every reload costs the model's load time, and a stub that is ended more often has a cause that a reload does not remove.
+3. Triton's index has the model `READY`. A model in another state is on its way already, or is not serving.
+4. The model's lock (`dda_triton.model_locks`) can be taken shared at once. If a component's Shutdown or a publish holds it, the report is dropped with one line at INFO: the component's Startup loads the model. If the lock cannot be opened, the reload goes on without it, as the load path does. The lock is held until the load is requested, so the model's repository entries cannot be removed in between.
+
+A report for a model whose reload is under way is dropped.
+
+### The wait for the unload
+
+The load is requested when the model and its `base_` and `marshal_` steps have left `READY` and `UNLOADING` in Triton's index. Two cases go on earlier:
+
+- **The model whose stub was ended** is waited for no longer than five seconds (`ENDED_STUB_UNLOAD_GRACE_S`). Triton 2.45.0 shows it `UNAVAILABLE` within a second. Triton 2.63.0 does not finish its unload, shows it `UNLOADING` from then on, and loads it again all the same ("Limits"). Its stub process is gone by then, so nothing of it is left to wait for. A step with a stub that is alive is waited for in both versions; such an unload took 1.5 s in a container.
+- **Another request loads the model first.** The SDK's GStreamer element asks for a load of its model at every pipeline start, and the continuous workflow's model gate asks for a load of a model that it sees `UNAVAILABLE`. When the index shows the model `LOADING` or `READY` again after it had left `READY`, the reloader requests no second load and waits for `READY`.
+
+### What an operator sees
+
+- **The log** of the backend. WARNING at the start: the model, the instance, Triton's text, and `automatic reload <n> of at most 3 in an hour`. INFO when the load is requested, and INFO at the end: `Triton model <name> is READY again <t>s after its stub was ended`. ERROR when the limit is reached, when the unload does not end within 120 s, when the unload or the load request raises, and when the load fails, each with the model and with what to do. WARNING when the load has not ended after 600 s.
+- **The model's state**, where the LocalServer shows it today: `READY`, `UNLOADING`, `UNAVAILABLE`, `LOADING`, `READY`.
+- **The runs.** The run in which the stub was reported fails, as with the fix alone. During the unload a triggered run fails at the readiness gate with the model's state, and a continuous workflow waits at its model gate. From the load request on, runs wait for the model and then complete.
+- No new field, no new route, no setting.
+
+### When it does not help
+
+- **The stub is ended again after the reload:** the next report loads the model again, up to the limit.
+- **The load fails:** the model is `UNAVAILABLE` with Triton's reason, as after any failed load. The continuous workflow's gate asks for a load again on its own schedule, and a triggered run names the reason.
+- **The load does not end:** after 600 s the reloader stops waiting. The load watchdog reports a stalled load after 15 minutes, and self-heal decides by its rules.
+- **The unload does not end:** ERROR after 120 s. The model stays as it is until the backend restarts.
+- On Triton 2.45.0, a stub that cannot start is started again by Triton's core inside the load (`.kiro/specs/triton-python-stub-relaunch-loop`). That ends at the watchdog as it does today.
+
+### How it fits the load watchdog and self-heal
+
+The reloader restarts nothing and writes no record. Its load is a load like any other: tracked, locked and watched. It holds back while self-heal acts. Self-heal's switch, its limits and its record are not read and not changed, and `load_watchdog.py`, `model_readiness.py` and `app.py` are not edited.
+
+### What was measured
+
+In containers on an arm64 host without a GPU, on 2026-12-27, with the backend of this change mounted in place of the image's own (`run-scenarios.sh <image> reload`, four passes for each image, with the same result in each):
+
+| Image | Runs that failed, of 40 at two a second | The model `READY` again, after the report |
+|---|---|---|
+| Triton 2.45.0: the JetPack 6 image of 2026-12-05 with the patched Python backend files | 3 (runs 4 to 6), with the stub stopped and with the stub killed | 2.0 s |
+| Triton 2.63.0: the `flask-app` image of `aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.2, which has the fix of the first change | 11 (runs 4 to 14), with the stub stopped and with the stub killed | 6.0 s |
+
+In both the run in which the stub was ended failed after 1.7 s, the last runs completed, and the process ended in order. The image of 1.0.2 with its own backend, which has no reload, fails the same scenarios: every run from the fourth on fails.
+
+The model of the reproduction is no ensemble. With an ensemble of two Python steps, as a model component on a device is, the same was seen in four runs of a script that is not in the repository (`.agents/tasks/triton-clock-step-variants-and-reload/probes/`): the error names the ensemble and the step's instance in the form of the device's log, the unload of the ensemble unloads both steps, and the model was `READY` again 3.0 s after the report with Triton 2.45.0 (5 failed runs) and 6.0 s after it with Triton 2.63.0 (11 failed runs), whichever step's stub was killed. With Triton 2.63.0 the step whose stub was killed stayed `UNLOADING` until the load.
+
+A device has not shown the reload yet.
+
 ## Variants
 
-- **`aws.edgeml.dda.LocalServer.arm64Nvidia` and `aws.edgeml.dda.LocalServer.arm64JP7`** build Triton 2.63.0 from `src/edgemlsdk/Dockerfile.jp7`. Both take the patch. `arm64Nvidia` is built and checked on the Reference_Device in this change. `arm64JP7` is not built here. In a JetPack 7 image (`arm64JP7` 1.0.62) the reproduction shows the fault, and with the patched files in place of the image's own it shows none.
-- **`arm64JP5`, `arm64JP6`, `amd64`, `amd64Nvidia` and `arm64`** build Triton 2.45.0 with `python_backend` `r24.04`. That code has the same wait and the same report. It then restarts the stub (`src/python_be.cc`, lines 2456 to 2476) and writes the release flags of the requests into the shared memory that the restart has just replaced. In a JetPack 6 image of 2026-12-05 the reproduction ended the hosting process with signal 11 in the scenarios with a forward step, with a stopped stub, with a killed stub and with both processes stopped; with the forward step the stack is `InferRequest::SetReleaseFlags` under `TRITONBACKEND_ModelInstanceExecute`. So these components crash on such a step too, and also when a stub really ends. The patch of this change does not apply to `r24.04`. That fault needs a patch, builds and device checks of its own and is not in this change.
+Seven LocalServer components, two Tritons. The reload is in `src/backend` and is the same code for all seven.
+
+| Component | Triton, and the patch of its Python backend | Built from | State on 2026-12-27, before the builds of this work |
+|---|---|---|---|
+| `arm64Nvidia` | 2.63.0, `edgeml-triton-python-backend-r25.11.diff` | `src/edgemlsdk/Dockerfile.jp7` | Version 1.0.2 has the patch and was checked on the Reference_Device under clock steps (`verification-notes.md`). No build has the reload. In a container of the 1.0.2 image with this change's backend, the reload brings the model back |
+| `arm64JP7` | 2.63.0, the same patch | `src/edgemlsdk/Dockerfile.jp7` | Not checked on a JetPack 7 device (task 8.1). In a JetPack 7 image (1.0.62) the reproduction shows the fault, and with the patched files in place of the image's own it shows none |
+| `arm64JP6` | 2.45.0, the backport and `edgeml-triton-python-backend-r24.04-clock-step.diff` | `src/edgemlsdk/Dockerfile.jp6` | Not built with the patch. In a container of a JetPack 6 image of 2026-12-05 the reproduction shows the fault, with the patched files none, and with them and this change's backend the reload brings the model back |
+| `arm64JP5` | 2.45.0, the same two patches | `src/edgemlsdk/Dockerfile.jp5` | Not built with the patch, and no image of it was run |
+| `amd64`, `amd64Nvidia` | 2.45.0, the same two patches | `src/edgemlsdk/Dockerfile` | Not built with the patch, and no image of them was run: the reproduction ran on an arm64 host |
+| `arm64` | 2.45.0, the same two patches | `src/edgemlsdk/Dockerfile` | Not built with the patch. The Portal has no build target for it |
+
+Which of them is built, and which is checked on which kind of device, is the owner's word (task 12). `verification-notes.md` gets what was built and checked.
 
 ## Alternatives that were not taken
 
@@ -157,26 +320,39 @@ Whether an image has the fix: `grep -a -c "It was ended when it stopped answerin
 - **A change in how the LocalServer calls Triton.** The crash happens in native code of two processes, seconds after the report, and nothing in Python can keep the stub's late answer out of the queue.
 - **Leaving the time service off on devices.** It is what the Reference_Device has until a fix. A clock is also stepped by hand, by another time service, and when a suspended machine resumes.
 - **Waiting without a limit while the stub's process exists.** A stub that does not answer would no longer be reported (3.2).
-- **Restarting the stub in place, as `r24.04` does.** That code is what crashes in the Triton 2.45.0 images, and upstream has not brought it back since it reworked the request path. It would be a larger change of code that this repository does not own.
+- **Restarting the stub in place, as `r24.04` does,** in the Triton 2.63.0 images. That code is what crashes in the Triton 2.45.0 images, and upstream has not brought it back since it reworked the request path. It would be a larger change of code that this repository does not own.
 - **A monotonic semaphore wait (`sem_clockwait`).** Boost's semaphore gives no access to its handle, so this needs a patch of Boost as well.
+- **Repairing the restart in place of `r24.04`** instead of taking it out. It keeps the request thread of the model for a whole stub start and model initialization, it replaces the shared memory pool under everything that still points into it, and upstream dropped it. With one refusal text in both backends, one reload in the LocalServer serves all seven components.
+- **A reload that the load watchdog decides in its 30 s round.** The watchdog looks at loads, and a model with an ended stub is `READY` in Triton's index: only the error of a request tells. The report reaches the reloader in the same second.
+- **A switch for the reload.** The owner decided for the reload. The limit of three an hour bounds what it can do, and the backend's restart remains.
+- **A new field for the model in `/feature-configurations`.** The model's state already shows the unload and the load, and the log has the reason.
+- **Letting a triggered run wait at the readiness gate during a reload.** The gate fails a run fast for a model that is unloading, by its own rule, and this change does not touch the gate. From the load request on the run waits.
 
 ## Limits
 
-- **A stub that was ended stays ended until the model is loaded again.** The LocalServer does not load it again by itself, as it does not today for a stub that has died. Before this change a stub that stalled and came back ended in the crash, Docker started the backend again, and a continuous workflow resumed by itself. Now the backend stays up, the other models keep working, and the runs of that model fail with the error until the model is stopped and started or the backend restarts. Loading such a model again automatically would be a change of the LocalServer backend of its own.
+- **A stub that was ended is replaced by a reload of its model, not in place.** The run in which the stub is reported fails, and so do the runs that come before the model is `READY` again: its load time, and five seconds more with Triton 2.63.0. Before the fix a stub that stalled and came back ended in the crash, and Docker started the backend again with every model. The reload is tried at most three times in an hour for a model. After that the runs of that model fail with the refusal until the model is stopped and started in the LocalServer, the backend restarts, or one of the three reloads is an hour old and a new report comes.
+- **Triton 2.63.0 does not finish the unload of a model whose stub was ended.** Its index went on showing that model `UNLOADING`: in a container for 280 s, until the watch was ended. A load of the model works all the same and starts a new stub. The old instance is not released: in a container, one shared memory region in `/dev/shm` and 35 threads stayed for each stub that was ended, until the process ended, and releasing Triton at the end took 30 s longer. Triton 2.45.0 with its patch shows the model `UNAVAILABLE` within a second and keeps nothing of it. The cause was not established further. In `r25.11` every request gets a response factory (`src/python_be.cc`, line 311), which is released where an answer of the stub arrives (lines 1400 to 1409 and 1480 to 1489) or when the stub asks for it; a request that is given up at the report keeps its factory, and a factory probably holds its model. `r24.04` creates one for a decoupled model only (lines 411 to 413). The reload does not depend on it ("The wait for the unload"). Releasing the factory at the report would be a change of the `r25.11` patch, with builds and checks of `arm64Nvidia` and `arm64JP7` (task 8.5).
+- **Stopping and starting such a model by hand** works for a model component, which is an ensemble: the ensemble itself shows `UNAVAILABLE` at once after the stop, and the LocalServer starts a model in that state. A Python model that is no ensemble stays `UNLOADING` with Triton 2.63.0, and by its rule the LocalServer starts no model in that state.
+- **A stub's first message** is reported 0.7 s later with Triton 2.45.0 as well: after 10.7 s instead of 10 s.
 - **A step back** makes a wait for a stub that does not answer longer by the size of the step.
-- **A stub that ends while it holds one of the mutexes in shared memory** blocks the backend's thread of that model instance. That is so today.
-- **After a request was given up**, releasing Triton when the backend shuts down takes 30 s longer. An image without the fix shows the same after a stub was killed.
+- **A stub that ends while it holds one of the mutexes in shared memory** blocks the backend's thread of that model instance, or the unload of the model. That is so today. An unload that does not end is reported after 120 s.
+- **The SDK ends the process when a request is created for a model that is not loaded.** `TritonCpuRequest::Initialize` reads the model's inputs from the metadata it has (`triton_cpu_request.cpp`, line 242), and for a model that is unloading or loading that is an uncaught exception. The SDK's GStreamer element asks for the model's state directly before it creates a request, at a pipeline's start, so the time in which an unload can fall between the two is some microseconds. The same holds today when a model is stopped by hand during a run. The reproduction's harness asks for the state before every call for this reason.
+- **A decoupled model** with Triton 2.45.0 has no time limit and no health check in the Python backend. Neither the fault nor the patch reaches it.
 - **Other waits.** The emulation reaches the deadlines of the Python backend only. The EdgeML SDK waits for a request without a time limit (`TritonCpuRequest::WaitForRequestToComplete`). What a real step does to the rest of a workflow run is what the device check shows.
 
 ## Testing
 
-- **Pull request checks.** `test_triton_python_backend_clock_step_patch.py` (text only) in `test/backend-test/build_save_pkgs`, which the build gate workflow runs by directory. The masked copy of `src/edgemlsdk/Dockerfile.jp7` is captured anew. `test/backend-test/triton_cleanup_wedge/test_exploration_python_backend_patch.py` no longer asks that `Dockerfile.jp7` has no `--no-force-clone`; it asks that the `r24.04` backport is not applied there.
-- **The build.** The two `grep` lines of step 14, then the gates that every build runs.
-- **The reproduction against the built image:** `run-scenarios.sh <built image> fixed` ends with status 0, and `run-scenarios.sh <image without the fix> unfixed` ends with status 0, which means that the fault is reproduced there.
-- **The device.** On the Reference_Device with the built component: a triggered run of a workflow with the detector gives the result it gave before; then the continuous workflow of the first finding (a synthetic RTMP stream, the detector, 2 runs a second) runs with the time service switched on, for at least 40 minutes after the first step of one second or more. It passes when no run fails, the backend container's restart count and start time do not change, the backend's log has none of the fault's lines, and the steps and the runs they fell into are on record. `verification-notes.md` gets the result.
+- **Pull request checks.** Text only, in `test/backend-test/build_save_pkgs`, which the build gate workflow runs by directory: `test_triton_python_backend_clock_step_patch.py` (the patch for `r25.11` and its place in `Dockerfile.jp7`) and `test_triton_python_backend_r2404_clock_step_patch.py` (the patch for `r24.04` and its place in the three other files). `test/backend-test/dda_triton/test_stub_reload.py`, which the workflow runs with the `dda_triton` suites: the texts that are taken, the model that is named, every condition and every end of a reload, with a fake client, a fake clock and real lock files; that the listener hands over an Error trace and no other; and that both patches and the SDK still have the texts that the reload reads.
+- **Baselines.** The masked copy of `src/edgemlsdk/Dockerfile.jp7` was captured anew with the first change. The nine baselines of `Dockerfile`, `Dockerfile.jp5` and `Dockerfile.jp6` moved with the second. `test/backend-test/triton_cleanup_wedge/test_exploration_python_backend_patch.py` asks that the backport is applied first and once in those three files, and that it is not applied in `Dockerfile.jp7`.
+- **The build.** The `grep` lines of the Triton step, then the gates that every build runs.
+- **The reproduction against a built image:** `run-scenarios.sh <built image> fixed` and `run-scenarios.sh <built image> reload` end with status 0, and `run-scenarios.sh <image without the fix> unfixed` ends with status 0, which means that the fault is reproduced there.
+- **The device, under clock steps.** With the built component: a triggered run of a workflow with a model gives the result it gave before; then runs at two a second while the wall clock is stepped by a second or more, for at least 40 minutes after the first step. It passes when no run fails, the backend container's restart count and start time do not change, the backend's log has none of the fault's lines, and the steps and the runs they fell into are on record. On the Reference_Device the device's own time service made the steps. For a device whose clock does not step by itself the plan is to set them, forward and back in pairs, with a guard on the device that puts its time keeping back whatever happens to the run; that needs the owner's word for each device (task 12).
+- **The device, with an ended stub.** The stub of the workflow's model is stopped for 2.5 s during runs, and in a second pass killed. It passes when the run in flight fails, the log has the reload's WARNING and its `READY again` line, a new stub process exists, the runs after it complete, and the restart count is unchanged.
+- `verification-notes.md` gets the results.
 
 ## Rollout
 
-- A device gets the fix with a new build of its LocalServer component. The Portal needs no deploy.
-- In the non-production Portal's account the build of this change is the next patch version of `aws.edgeml.dda.LocalServer.arm64Nvidia`. No version floor on `main` names a version above 1.0.0 for this target.
-- README 7.7 and the user guide (26.1) describe the fault as one of builds without the fix once the device check has passed, and say how to tell a build with it.
+- A device gets the fix and the reload with a new build of its LocalServer component: the patch is in the image's Triton, and the reload in the image's backend. The Portal needs no deploy.
+- Each build is the next patch version of its component in the account that builds it. No version floor is touched: the floors gate workflow features, and this change adds none.
+- A component with Triton 2.45.0 gets the patch and the reload in one build, not the patch alone. With the patch alone, a model whose stub really ended would stay down until someone loads it again, where today the crash and Docker's restart bring it back.
+- README 7.7 and the user guide (26.1) describe the fault as one of builds without the fix, and say how to tell a build with it. They are brought in line with what was built and checked once the device checks have passed.

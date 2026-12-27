@@ -6,6 +6,8 @@ The fix is a patch of Triton's Python backend in the build of the two components
 
 The Build Fleet builds from GitHub, so the commit of tasks 1 to 3 is pushed before the device check. Nothing is merged before task 6 has passed. The evidence of tasks 4 to 6 goes to `verification-notes.md`; the run's files are in `.agents/tasks/triton-python-stub-clock-step-crash/`.
 
+Tasks 9 to 15 (2026-12-27) take up tasks 8.1 to 8.3, by the owner's decisions of that day: a patch for the components with Triton 2.45.0, the LocalServer's reload of a model after its stub was ended, and the check of `arm64JP7` on a JetPack 7 device. Tasks 9 to 11 are the change in the repository and what a container shows. Task 12 is the owner's word for the builds and the devices, and nothing is built and nothing is changed on a device before it. Tasks 13 and 14 are the builds and the device checks that the word covers, and task 15 is the record. The run's files are in `.agents/tasks/triton-clock-step-variants-and-reload/`.
+
 ## Tasks
 
 - [x] 1. The patch of Triton's Python backend
@@ -55,7 +57,45 @@ The Build Fleet builds from GitHub, so the commit of tasks 1 to 3 is pushed befo
   - _Requirements: 2.1, 2.2, 2.3, 3.1, 3.2_
 
 - [ ] 8. Open after this change
-  - [ ] 8.1 `aws.edgeml.dda.LocalServer.arm64JP7`: at its next build, run `run-scenarios.sh <built image> fixed` and the continuous workflow on a JetPack 7 device. Until then the fix is in its build file and is not checked on such a device (owner's decision of 2026-12-26).
-  - [ ] 8.2 The components with Triton 2.45.0 (`arm64JP5`, `arm64JP6`, `amd64`, `amd64Nvidia`, `arm64`): the related fault of design, "Variants". It needs a spec, a patch for `r24.04`, builds and device checks of its own.
-  - [ ] 8.3 Whether the LocalServer loads a model again by itself after its stub was ended (design, "Limits"): the owner's decision.
-  - [ ] 8.4 The Reference_Device gets a build with the fix once the branch it runs is on `main`; then its time service may be switched on again (owner's word of 2026-12-26).
+  - [ ] 8.1 `aws.edgeml.dda.LocalServer.arm64JP7`: at its next build, run `run-scenarios.sh <built image> fixed` and the continuous workflow on a JetPack 7 device. Until then the fix is in its build file and is not checked on such a device (owner's decision of 2026-12-26). [2026-12-27: taken up by tasks 9 to 15.]
+  - [ ] 8.2 The components with Triton 2.45.0 (`arm64JP5`, `arm64JP6`, `amd64`, `amd64Nvidia`, `arm64`): the related fault of design, "Variants". It needs a spec, a patch for `r24.04`, builds and device checks of its own. [2026-12-27: taken up by tasks 9 to 15.]
+  - [ ] 8.3 Whether the LocalServer loads a model again by itself after its stub was ended (design, "Limits"): the owner's decision. [2026-12-27: the owner decided that it does. Taken up by tasks 9 to 15.]
+  - [ ] 8.4 The Reference_Device gets a build with the fix once the branch it runs is on `main`; then its time service may be switched on again (owner's word of 2026-12-26). [2026-12-27: such a build also brings the reload of task 10, which is not checked on that device.]
+  - [ ] 8.5 [2026-12-27] Triton 2.63.0 does not finish the unload of a model whose stub was ended, and keeps that model instance in the process (design, "Limits"; found in a container with the image of `arm64Nvidia` 1.0.2). The reload of task 10 works without it. Whether the `r25.11` patch is changed so that the instance is released, with builds and checks of `arm64Nvidia` and `arm64JP7`: the owner's decision.
+
+- [x] 9. The patch for `r24.04`, for the components with Triton 2.45.0
+  - [x] 9.1 Add `src/edgemlsdk/patches/edgeml-triton-python-backend-r24.04-clock-step.diff` (design, "The fix for `r24.04`"): the three rules of the `r25.11` patch in the places that `r24.04` has for them, the refusal of a request for an ended stub before anything is written for it, and no restart of the stub in place. The patch applies to `python_backend` `r24.04` at `c848884d24e71b20a1636e7e63435ca8daba097b` after `edgeml-triton-python-backend.diff` and not without it, and the patched source compiles in the SDK builder image of a JetPack 6 build.
+    - _Requirements: 2.1, 2.2, 2.3, 3.1, 3.2_
+  - [x] 9.2 `src/edgemlsdk/Dockerfile`, `Dockerfile.jp5` and `Dockerfile.jp6`: copy the patch, print the clone's commit, apply the patch after the backport, check `RunUntilSteadyDeadline` in the source and `It was ended when it stopped answering` in the built `libtriton_python.so`. Move the nine baselines of the three files in the same commit.
+    - _Requirements: 2.1, 2.2, 2.3_
+  - [x] 9.3 `test/backend-test/build_save_pkgs/test_triton_python_backend_r2404_clock_step_patch.py`: what the patch holds, and the order of the two patches and of their checks in the three files. `test/backend-test/triton_cleanup_wedge/test_exploration_python_backend_patch.py` asks that the backport is applied first and once.
+    - _Requirements: 2.1, 2.2, 2.3, 3.2_
+
+- [x] 10. Loading a model again
+  - [x] 10.1 `src/backend/dda_triton/stub_reload.py` (design, "Loading a model again"), and its call for an Error trace in `src/backend/utils/edgemlsdk_trace_listener.py`.
+    - _Requirements: 2.4, 2.5, 3.4, 3.5_
+  - [x] 10.2 `test/backend-test/dda_triton/test_stub_reload.py`, which the build gate workflow runs with the `dda_triton` suites.
+    - _Requirements: 2.4, 2.5, 3.4, 3.5_
+
+- [x] 11. The reproduction
+  - [x] 11.1 Triton 2.45.0 in a container: `run-scenarios.sh <JetPack 6 image> unfixed` with the image's own files, `fixed` with the patched files in their place, and the time of a run with and without the patch.
+    - _Requirements: 2.1, 2.2, 2.3, 3.1, 3.2_
+  - [x] 11.2 The reload in a container: the kind `reload` of `run-scenarios.sh`, with Triton 2.45.0 (the same image with the patched files) and with Triton 2.63.0 (the image of `arm64Nvidia` 1.0.2), each with this change's backend in place of the image's own.
+    - _Requirements: 2.4, 3.2_
+
+- [ ] 12. The owner's word for the builds and the devices
+  - Before the first build, and before anything is changed on a device: for each component the build, the device by its kind, what it runs now, what is deployed to it for the check, how the clock steps and the ended stub are produced on it and undone, and what it runs afterwards. `design.md`, "Owner Decisions", gets the word.
+
+- [ ] 13. The builds, and the reproduction against each built image
+  - Each component that the word covers, one build at a time, from the pushed branch, by `.kiro/steering/builds.md`. The build's log shows the commit of the `python_backend` clone, both patches applied, the checks of the Triton step passing, and the gates that every build runs.
+  - For each built image that runs on the host of the reproduction: `run-scenarios.sh <built image> fixed` and `run-scenarios.sh <built image> reload` end with status 0.
+  - _Requirements: 2.1, 2.2, 2.3, 2.4, 3.1, 3.2_
+
+- [ ] 14. The check on each device that the word covers
+  - One sub-task for each device, by its kind, written when the word is given. A JetPack 7 device for `arm64JP7` is among them if the word covers it (task 8.1).
+  - On each: the built component deployed through its Portal; a triggered run gives the result it gave before; runs at two a second under clock steps of a second or more for at least 40 minutes, with no failed run and no restart of the backend container; the stub of the workflow's model stopped and, in a second pass, killed, and the model loaded again by the LocalServer; at the end the device's time keeping as it was found.
+  - _Requirements: 2.1, 2.2, 2.4, 2.5, 3.1, 3.4_
+
+- [ ] 15. The record
+  - `verification-notes.md`: the builds, the reproduction against the built images, each device check with its numbers, and what was not verified. `design.md`: "Owner Decisions" and "Variants" as done. `bugfix.md`: its two status notes. README 7.7 and the changelog.
+  - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.4, 3.5_
