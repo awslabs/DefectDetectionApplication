@@ -155,7 +155,7 @@ class _Device:
             index = min(len(self.endpoints) - 1, len(responses) - 1)
             return responses[index]
 
-        patch.setattr(mp.requests, "post", scripted_post)
+        patch.setattr(mp, "post_to_runtime", scripted_post)
 
     def source(self, name="unarchived", engine_args=None):
         path = os.path.join(self.root, name)

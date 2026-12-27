@@ -292,7 +292,7 @@ def test_property_kv_oom_reasons_trigger_exactly_one_recovery_cycle(reason):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(mp, "wait_for_server", lambda *a, **k: True)
-        patch.setattr(mp.requests, "post", scripted_post)
+        patch.setattr(mp, "post_to_runtime", scripted_post)
         outcome = mp.request_load(DEFAULT_MODEL_NAME,
                                   {"gpu_memory_utilization": 0.4,
                                    "max_model_len": 4096})
@@ -320,7 +320,7 @@ def test_property_non_kv_reasons_stay_single_attempt(reason, status):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(mp, "wait_for_server", lambda *a, **k: True)
-        patch.setattr(mp.requests, "post", scripted_post)
+        patch.setattr(mp, "post_to_runtime", scripted_post)
         outcome = mp.request_load(DEFAULT_MODEL_NAME)
 
     assert outcome == mp.LOAD_HTTP_ERROR
