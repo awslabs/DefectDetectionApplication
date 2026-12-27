@@ -147,7 +147,7 @@ def user_info(sub, claim="Viewer", username="unit-user",
 
 def request_event(sub, claim="Viewer", username="unit-user",
                   email="unit-user@example.com",
-                  source_ip="12.148.187.67", user_agent="aws-cli/1.36.4"):
+                  source_ip="192.0.2.77", user_agent="aws-cli/1.36.4"):
     """An API Gateway proxy event with Cognito authorizer claims."""
     claims = {"sub": sub}
     if username is not None:
@@ -672,7 +672,7 @@ class TestAttributionFromClaims:
         assert identity == {
             "username": "unit-user",
             "email": "unit-user@example.com",
-            "source_ip": "12.148.187.67",
+            "source_ip": "192.0.2.77",
             "user_agent": "aws-cli/1.36.4",
             "identity_source": "registry",
         }
@@ -721,7 +721,7 @@ class TestAttributionFromClaims:
         identity = shared.attribution_from(request_event(sub, "PortalAdmin"))
         assert identity["identity_source"] == "unknown"
         assert identity["username"] == "unit-user"
-        assert identity["source_ip"] == "12.148.187.67"
+        assert identity["source_ip"] == "192.0.2.77"
 
     def test_missing_request_context_identity_records_unknown_ip_and_agent(
             self, shared, registry):
@@ -750,7 +750,7 @@ class TestAttributionFromClaims:
         identity = shared.attribution_from(event)
         assert identity["username"] == "only-a-username"
         assert identity["email"] == "unknown"
-        assert identity["source_ip"] == "12.148.187.67"
+        assert identity["source_ip"] == "192.0.2.77"
         assert identity["user_agent"] == "unknown"
 
     def test_bootstrap_admin_without_an_email_claim_records_unknown_email(
