@@ -169,6 +169,8 @@ def test_dockerfile_patches_before_the_build_and_checks_both_sentinels(dockerfil
     clone = only(lambda l: PRE_CLONE in l, "the python_backend clone")
     backport_apply = only(lambda l: APPLY_RE.search(l) is not None and BACKPORT_NAME in l,
                           "the backport")
+    backport_source = only(lambda l: BACKPORT_SOURCE_SENTINEL in l,
+                           "the backport's source sentinel")
     apply_ = only(lambda l: APPLY_RE.search(l) is not None and PATCH_NAME in l, "the patch")
     source = only(lambda l: SOURCE_SENTINEL in l, "the source sentinel")
     build = only(lambda l: "build.py" in l and "--no-container-build" in l, "build.py")
@@ -177,8 +179,10 @@ def test_dockerfile_patches_before_the_build_and_checks_both_sentinels(dockerfil
     binary = only(lambda l: BINARY_SENTINEL.search(l) is not None, "the binary sentinel")
     move = only(lambda l: MOVE.search(l) is not None, "the move of the built backend")
 
-    assert clone < backport_apply < apply_ < source < build, \
-        "%s: the clone, both patches and the source check must run before build.py" % dockerfile
+    # The backport is checked in the source before the patch that is written
+    # on top of it is applied.
+    assert clone < backport_apply < backport_source < apply_ < source < build, \
+        "%s: the clone, both patches and their source checks must run before build.py" % dockerfile
     # --no-force-clone is an argument of the same build.py command: without
     # it build.py removes build/python and clones it anew, without the
     # patches.
