@@ -71,11 +71,15 @@ What is interpretation: that Triton's Python backend waits for a stub's answer a
 
 ## What is in place until a fix
 
+[2026-12-27: fixed for `aws.edgeml.dda.LocalServer.arm64Nvidia` in builds from this change on; `verification-notes.md` has the check. The Reference_Device was put back on the build it ran before, which has no fix, so its time service stays off.]
+
 - On the Reference_Device the time service is switched off (`systemctl disable --now systemd-timesyncd`), so its clock takes no step. The clock after the laptop sleeps or the distribution restarts has not been observed with the service off.
 - README 7.7 and the user guide (26.1) tell an owner of such a device how to see the steps in the journal and how the Reference_Device was set.
 - Docker starts the backend again after a crash, and a continuous workflow resumes by itself.
 
 ## What a fix needs
+
+[2026-12-27: done for `arm64Nvidia`: `design.md`, `tasks.md`, `verification-notes.md`.]
 
 - A change in the LocalServer image, in Triton's Python backend or in how the backend calls it, and a build of the component. Nothing was built for the device run that found the fault.
 - A way to reproduce the fault on demand. None was tried. On the Reference_Device the fault came with the time service running (`systemctl enable --now systemd-timesyncd` starts it again) under a continuous workflow at 2 runs a second, after 2 and after 6 minutes.

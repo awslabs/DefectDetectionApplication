@@ -64,10 +64,10 @@ What an image without the fix shows (the `flask-app` image of `aws.edgeml.dda.Lo
 
 The report, the error of the runs that follow, the `std::length_error` of the stub and signal 11 of the hosting process are what the Reference_Device logged at its two crashes.
 
-What follows the report differs from try to try, because from then on each process reads memory that the other has released. On 2026-12-26 the same image was run again, against the pushed files of the reproduction:
+What follows the report differs from try to try, because from then on each process reads memory that the other has released. On 2026-12-26 the same image was run again, first with the reproduction's scripts as they were first committed and then with the corrected ones:
 
-- **The forward step of 1.5 s, 11 tries.** The run with the step failed in each. The process then ended with signal 6 six times and with signal 11 four times, after one to four failed runs. Once it did not end: the hosting process hung and the stub process ran at full load until the reproduction's time limit.
-- **The stopped stub, 10 tries.** The process ended with signal 11 nine times. Once neither process ended: the runs failed with `Failed to retrieve the response error.` until the model was loaded again, and the old stub process stayed behind beside the new one.
+- **The forward step of 1.5 s, 12 tries.** The run with the step failed in each. The process then ended with signal 6 six times and with signal 11 five times, after one to four failed runs. Once it did not end: the hosting process hung and the stub process ran at full load until the run was ended by hand. The time limit of the script as first committed did not end it.
+- **The stopped stub, 11 tries.** The process ended with signal 11 ten times. Once neither process ended: the runs failed with `Failed to retrieve the response error.` until the model was loaded again, and the old stub process stayed behind beside the new one.
 
 `run-scenarios.sh <image> unfixed` counts each of these outcomes as the fault, and its time limit ends a scenario that hangs. The built image showed one outcome in every try (`verification-notes.md`).
 
