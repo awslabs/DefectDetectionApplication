@@ -428,8 +428,17 @@ def test_staging_propagates_engine_args_verbatim(tmp_path, monkeypatch):
 #: is that function where it was ``requests.post``. What did not: the URLs,
 #: the limits, the retries, the recovery, every log line and the
 #: ``request_fn`` parameter.
+#:
+#: RE-RECORDED 2026-12-27, a second time, from
+#: ``78f6c6bb661d28d7daf84c4cccb671824df92510bb7f91a0ab2864c530281206`` (the
+#: value of the note above), by the correction of the reconciler's last
+#: log line. Reason: when no load request had reached the runtime, the
+#: model was still STAGED and the line said that it stays FAILED. What
+#: changed in the module: the last statement of ``_reconcile_one`` and
+#: that method's docstring. What did not: the line for a model that is
+#: FAILED, the level, and everything else.
 RECONCILER_SOURCE_SHA256 = (
-    "78f6c6bb661d28d7daf84c4cccb671824df92510bb7f91a0ab2864c530281206")
+    "27df92f3a2ed9bd5b2cef2cff8be34678de6004ac3a1c5e47422c71f9bfd1715")
 
 #: The reconciler's no-op line, verbatim from the clean-system 1.0.61
 #: evidence (bugfix.md: the line that ruled the reconciler race OUT as this
