@@ -57,7 +57,7 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
-from hypothesis import HealthCheck, example, given, settings
+from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import strategies as st
 
 import workflow_engine_test_utils  # noqa: F401 - sets COMPONENT_WORK_PATH
@@ -1199,6 +1199,11 @@ def test_property_3_importing_the_module_loads_no_tuning_module(qwen):
 # Property 8: the key appears nowhere (the device export)
 # ---------------------------------------------------------------------------
 
+#: A dummy key made of digits. A number of the run metadata can hold
+#: the characters of such a key, and of no other.
+DIGIT_KEY = "1234567890123456"
+
+
 def test_property_8_the_key_is_in_no_exported_object_or_log_line(
         stand_ins, tmp_path, work_dir, caplog, capsys):
     """Feature: nibbler-workflow-tuning, Property 8: The key appears
@@ -1310,6 +1315,63 @@ def test_property_8_recorded_metadata_that_contains_the_key_is_not_exported(
     assert DUMMY_KEY not in caplog.text
 
 
+@pytest.mark.parametrize("tag_values, template", [
+    ({"serial": 1234567890123456}, "Inspect part {serial}."),
+    ({"weight": 0.1234567890123456}, "Inspect the part of {weight} kg."),
+    ({"lot": {"id": 7, "serials": [1, [1234567890123456]]}},
+     "Inspect lot {lot.id}."),
+], ids=["a-number", "a-float", "a-number-in-a-list"])
+def test_property_8_a_metadata_number_that_holds_the_key_is_not_exported(
+        qwen, tmp_path, work_dir, recorder, caplog, tag_values, template):
+    """Feature: nibbler-workflow-tuning, Property 8: The key appears
+    nowhere.
+
+    A key made of digits, and run metadata that the template names with
+    a number that holds those digits. The sidecar would write the number
+    with the key's characters in it, so the sample is left out, as it is
+    for a text.
+
+    Validates: Requirements 2.11, 11.1."""
+    caplog.set_level(logging.DEBUG)
+    assert DIGIT_KEY in json.dumps(tag_values)
+    qwen.script_completion(VERDICT_ANSWER)
+    binding = anomaly_binding(
+        "nib1", qwen.base_url, work_dir, prompt_template=template,
+        api_key_file=write_key_file(tmp_path, DIGIT_KEY + "\n"))
+
+    metadata = run(make_document(binding), tag_values, work_dir)
+
+    assert_valid_result(metadata[METADATA_SECTION]["nib1"], anomaly=True)
+    assert recorder.samples == []
+    assert export_lines(caplog.records) == [skipped_for_the_key("nib1")]
+    assert DIGIT_KEY not in caplog.text
+
+
+def test_property_8_a_metadata_number_without_the_key_is_exported(
+        qwen, tmp_path, work_dir, recorder):
+    """Feature: nibbler-workflow-tuning, Property 8: The key appears
+    nowhere.
+
+    With a key made of digits too, a number that does not hold the
+    key's digits is exported as the number it is. So are ``true`` and
+    ``null``, which are compared with no key.
+
+    Validates: Requirements 2.11."""
+    qwen.script_completion(VERDICT_ANSWER)
+    tag_values = {"lot": {"id": 1234567890123455, "weight": 0.5,
+                          "checked": True, "note": None}}
+    binding = anomaly_binding(
+        "nib1", qwen.base_url, work_dir,
+        prompt_template="Inspect lot {lot.id}.",
+        api_key_file=write_key_file(tmp_path, DIGIT_KEY + "\n"))
+
+    run(make_document(binding), tag_values, work_dir)
+
+    (sample,) = recorder.samples
+    assert sample.metadata_snippet == tag_values
+    assert DIGIT_KEY not in json.dumps(sidecar_of(sample))
+
+
 def test_property_8_an_earlier_nodes_text_with_the_key_is_not_exported(
         qwen, tmp_path, work_dir, recorder, caplog):
     """Feature: nibbler-workflow-tuning, Property 8: The key appears
@@ -1391,29 +1453,53 @@ def test_property_8_sample_holds_key_asks_about_every_text():
     """Feature: nibbler-workflow-tuning, Property 8: The key appears
     nowhere.
 
+    Every text of the answer and of the snippet is asked about, and
+    every number as the text the sidecar writes for it. ``true``,
+    ``false`` and ``null`` are not asked about.
+
     Validates: Requirements 2.11."""
     asked = []
 
     def holds_key(text):
         asked.append(text)
-        return "KEY" in text
+        return "KEY" in text or DIGIT_KEY in text
 
     snippet = {"part": "A-17", "lot": {"id": 7, "seen": ["a", ("b", 3.5)]},
                "flag": True, "none": None}
 
     assert sample_holds_key(holds_key, "an answer", snippet) is False
     assert sorted(asked) == [
-        "A-17", "a", "an answer", "b", "flag", "id", "lot", "none", "part",
-        "seen"]
+        "3.5", "7", "A-17", "a", "an answer", "b", "flag", "id", "lot",
+        "none", "part", "seen"]
     # The answer, a value, a value in a list, and a name.
     assert sample_holds_key(holds_key, "the KEY", snippet) is True
     assert sample_holds_key(holds_key, "an answer", {"part": "KEY"}) is True
     assert sample_holds_key(
         holds_key, "an answer", {"lot": {"seen": [1, ["x", "KEY"]]}}) is True
     assert sample_holds_key(holds_key, "an answer", {"KEY": 1}) is True
+    # A number: a value, a float, a number in a list, a name, and the
+    # answer. Each is asked about as the sidecar writes it.
+    assert sample_holds_key(
+        holds_key, "an answer", {"serial": 1234567890123456}) is True
+    assert sample_holds_key(
+        holds_key, "an answer", {"weight": 0.1234567890123456}) is True
+    assert sample_holds_key(
+        holds_key, "an answer",
+        {"lot": {"seen": [1, [1234567890123456]]}}) is True
+    assert sample_holds_key(
+        holds_key, "an answer", {1234567890123456: "a name"}) is True
+    assert sample_holds_key(holds_key, 1234567890123456, None) is True
+    assert sample_holds_key(
+        holds_key, "an answer", {"serial": 1234567890123455}) is False
+    # ``true``, ``false`` and ``null`` are JSON's own words, not numbers.
+    del asked[:]
+    assert sample_holds_key(
+        holds_key, True, {"flag": False, "none": None, True: None}) is False
+    assert sorted(asked) == ["flag", "none"]
     # Nothing to ask about, and nobody to ask.
     assert sample_holds_key(holds_key, None, None) is False
     assert sample_holds_key(None, "the KEY", {"KEY": "KEY"}) is False
+    assert sample_holds_key(None, 1234567890123456, {"serial": 1}) is False
 
 
 def test_property_8_the_export_function_skips_before_it_enqueues():
@@ -1446,16 +1532,22 @@ def test_property_8_the_export_function_skips_before_it_enqueues():
     assert sample.metadata_snippet == {"part_id": "A-17"}
 
 
-KEYS = st.text(
-    alphabet=st.characters(min_codepoint=0x20, max_codepoint=0x7E),
-    min_size=1, max_size=40,
-).map(lambda middle: "dummy-" + middle + "-key")
+#: Keys made of digits: sixteen, the first not a zero, so that a number
+#: is written with exactly the characters of the key.
+DIGIT_KEYS = st.integers(10 ** 15, 10 ** 16 - 1).map(str)
+
+KEYS = st.one_of(
+    st.text(
+        alphabet=st.characters(min_codepoint=0x20, max_codepoint=0x7E),
+        min_size=1, max_size=40,
+    ).map(lambda middle: "dummy-" + middle + "-key"),
+    DIGIT_KEYS)
 
 KEY_BEHAVIOURS = (
     "answer_without_the_key", "verdict_repeats_the_key",
     "text_repeats_the_key", "refusal_repeats_the_key",
     "model_name_repeats_the_key", "reasoning_repeats_the_key",
-    "metadata_holds_the_key",
+    "metadata_holds_the_key", "metadata_number_holds_the_key",
 )
 
 #: A key with the characters that JSON, ``repr`` and a template treat
@@ -1463,30 +1555,36 @@ KEY_BEHAVIOURS = (
 AWKWARD_KEY = "dummy-a\"b\\c'd  e{f}%s-key"
 
 
-def with_the_awkward_key(test):
-    """Every behaviour once with :data:`AWKWARD_KEY`, beside the drawn
-    examples."""
+def with_the_named_keys(test):
+    """Every behaviour once with :data:`AWKWARD_KEY` and once with
+    :data:`DIGIT_KEY`, beside the drawn examples. Only a key made of
+    digits can stand in a number."""
     for behaviour in KEY_BEHAVIOURS:
-        test = example(key=AWKWARD_KEY, behaviour=behaviour)(test)
+        if behaviour != "metadata_number_holds_the_key":
+            test = example(key=AWKWARD_KEY, behaviour=behaviour)(test)
+        test = example(key=DIGIT_KEY, behaviour=behaviour)(test)
     return test
 
 
 @settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(key=KEYS, behaviour=st.sampled_from(KEY_BEHAVIOURS))
-@with_the_awkward_key
+@with_the_named_keys
 def test_property_8_no_exported_object_and_no_log_line_holds_the_key(
         key, behaviour):
     """**Feature: nibbler-workflow-tuning, Property 8: The key appears
     nowhere**
 
-    For any key of printable ASCII and any scripted server behaviour,
-    one that copies the key into the model's text included, the bytes
-    of every sidecar and picture object and every captured log line do
-    not contain the key. The keys drawn are ones that no fixed text of
-    a document holds.
+    For any key of printable ASCII, one made of digits included, and
+    any scripted server behaviour, one that copies the key into the
+    model's text or into a number of the run metadata included, the
+    bytes of every sidecar and picture object and every captured log
+    line do not contain the key. The keys drawn are ones that no fixed
+    text of a document holds.
 
     **Validates: Requirements 2.9, 2.11, 11.1**
     """
+    # Only a key made of digits can stand in a number.
+    assume(key.isdigit() or behaviour != "metadata_number_holds_the_key")
     s3 = FakeS3()
     exporter = SampleExporter(
         CONFIG, s3_factory=lambda: s3, thing_name=THING_NAME)
@@ -1512,9 +1610,12 @@ def test_property_8_no_exported_object_and_no_log_line_holds_the_key(
         elif behaviour == "reasoning_repeats_the_key":
             server.script_completion(
                 VERDICT_ANSWER, reasoning_content="My key is " + key)
-        else:
+        elif behaviour == "metadata_holds_the_key":
             server.script_completion(VERDICT_ANSWER)
             tag_values["part_id"] = "part " + key
+        else:
+            server.script_completion(VERDICT_ANSWER)
+            tag_values["part_id"] = int(key)
         binding = anomaly_binding(
             "nib1", server.base_url, folder, reference=REFERENCE,
             prompt_template="Inspect part {part_id}.",
@@ -1538,7 +1639,7 @@ def test_property_8_no_exported_object_and_no_log_line_holds_the_key(
     assert key not in log_text(records)
     skipped = behaviour in (
         "verdict_repeats_the_key", "text_repeats_the_key",
-        "metadata_holds_the_key")
+        "metadata_holds_the_key", "metadata_number_holds_the_key")
     assert export_lines(records) == (
         [skipped_for_the_key("nib1")] if skipped else [])
 

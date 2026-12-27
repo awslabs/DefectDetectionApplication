@@ -503,6 +503,66 @@ def test_property_9_an_execution_that_holds_the_key_is_skipped(
     assert DUMMY_KEY not in caplog.text
 
 
+#: A dummy key made of digits, and what a run recorded with those
+#: digits in a number.
+DIGIT_KEY = "1234567890123456"
+
+NUMBER_CASES = {
+    "a-metadata-number": dict(
+        outcome=answered(), metadata={"part_id": 1234567890123456}),
+    "a-metadata-float": dict(
+        outcome=answered(), metadata={"part_id": 0.1234567890123456}),
+    "a-metadata-number-in-a-list": dict(
+        outcome=answered(),
+        metadata={"part_id": {"seen": [7, [1234567890123456]]}}),
+    "an-answer-that-is-a-number": dict(
+        outcome=answered(1234567890123456)),
+}
+
+
+@pytest.mark.parametrize("case", list(NUMBER_CASES.values()),
+                         ids=list(NUMBER_CASES))
+def test_property_9_an_execution_with_the_key_in_a_number_is_skipped(
+        tmp_path, caplog, case):
+    """Feature: nibbler-workflow-tuning, Property 9: Backfill pairs a
+    Nibbler run by the local node's rules.
+
+    The node's key file holds a key made of digits. A number of the
+    recorded metadata that the sample would carry, or an answer that
+    was recorded as a number, holds those digits. The sidecar would
+    write the number with the key's characters in it, so the execution
+    is skipped under the reason ``answer_holds_api_key``, as it is for a
+    text.
+
+    Validates: Requirements 6.8, 11.1."""
+    caplog.set_level(logging.DEBUG)
+
+    sample, reason = run_with_the_key(
+        tmp_path, case, write_key_file(tmp_path, DIGIT_KEY + "\n"))
+
+    assert sample is None
+    assert reason == SKIP_ANSWER_HOLDS_API_KEY == "answer_holds_api_key"
+    assert DIGIT_KEY not in caplog.text
+
+
+def test_property_9_an_execution_with_another_number_is_exported(tmp_path):
+    """Feature: nibbler-workflow-tuning, Property 9: Backfill pairs a
+    Nibbler run by the local node's rules.
+
+    With a key made of digits too, a number that does not hold the
+    key's digits is exported as the number it is.
+
+    Validates: Requirements 6.8."""
+    sample, reason = run_with_the_key(
+        tmp_path,
+        dict(outcome=answered(), metadata={"part_id": 1234567890123455}),
+        write_key_file(tmp_path, DIGIT_KEY + "\n"))
+
+    assert reason is None
+    assert sample.answer == VERDICT_ANSWER
+    assert sample.metadata_snippet == {"part_id": 1234567890123455}
+
+
 @pytest.mark.parametrize("key_file", [
     "none", "blank", "missing", "empty", "not-a-key", "another-key"])
 @pytest.mark.parametrize("case", list(KEY_CASES.values()),

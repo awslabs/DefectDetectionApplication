@@ -1341,37 +1341,59 @@ def export_llm_sample(
             "unaffected", node_id, exc_info=True)
 
 
+def _key_check_text(value: Any) -> Optional[str]:
+    """The text the key check asks about for ``value``, or ``None`` when
+    it asks about nothing: a string as it is, and an ``int`` or a
+    ``float`` as ``json.dumps`` writes it, which is the text the sidecar
+    writes for a number. A ``bool`` is no number here: ``True``,
+    ``False`` and ``None`` are written as JSON's own words and are not
+    asked about."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return json.dumps(value)
+    return None
+
+
 def sample_holds_key(
     holds_key: Optional[Callable[[str], bool]],
     answer: Any,
     snippet: Any,
 ) -> bool:
-    """True when the answer of a sample, or a text of its metadata
-    snippet, holds the node's API key.
+    """True when the answer of a sample, or a text or a number of its
+    metadata snippet, holds the node's API key.
 
     ``holds_key(text)`` says whether ``text`` holds the key. The caller
     makes it, so the key itself is never an argument of this module.
     Without one nothing is asked and the result is false. ``answer`` is
-    asked when it is a string. ``snippet`` is walked through its mappings
-    and lists, and every key and every value that is a string is asked.
+    asked when it is a string or a number. ``snippet`` is walked through
+    its mappings and lists, and every key and every value that is a
+    string or a number is asked. A number is asked as the text the
+    sidecar writes for it (:func:`_key_check_text`), so a key made of
+    digits is found in a number as it is in a text.
     """
     if holds_key is None:
         return False
-    if isinstance(answer, str) and holds_key(answer):
+    text = _key_check_text(answer)
+    if text is not None and holds_key(text):
         return True
     pending: List[Any] = [snippet]
     while pending:
         item = pending.pop()
-        if isinstance(item, str):
-            if holds_key(item):
-                return True
-        elif isinstance(item, Mapping):
+        if isinstance(item, Mapping):
             for key, value in item.items():
-                if isinstance(key, str) and holds_key(key):
+                text = _key_check_text(key)
+                if text is not None and holds_key(text):
                     return True
                 pending.append(value)
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
+        else:
+            text = _key_check_text(item)
+            if text is not None and holds_key(text):
+                return True
     return False
 
 
