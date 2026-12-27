@@ -212,6 +212,76 @@ class TestVerdictKeys:
         assert [b["kind"] for b in record["bindings"]] == ["llm_inference", "llm_inference"]
         assert record["bindings"][1]["result"] == "failed"
 
+    def test_nibbler_run_uses_generated_text_and_the_sibling_keys(self):
+        record = assemble_run_record(make_record(
+            tag_values={"nibbler": {"nib1": {"generated_text": '{"is_anomalous": false, "confidence": 0.9}',
+                                             "is_anomalous": False, "confidence": 0.9,
+                                             "model": "qwen4-35b-a3b-nibbler",
+                                             "generation_metrics": {"prompt_tokens": 30, "output_tokens": 18}},
+                                    "nib2": {"error": "the Nibbler server at http://127.0.0.1:8085/v1 "
+                                                      "did not answer within 60 s"},
+                                    "nib3": {"error": "no verdict in the answer",
+                                             "generated_text": "the part looks fine"}},
+                        "is_anomalous": False, "confidence": 0.9},
+            node_status={"nib1": {"status": "success", "durationMs": 190},
+                         "nib2": {"status": "failure",
+                                  "detail": "the Nibbler server at http://127.0.0.1:8085/v1 "
+                                            "did not answer within 60 s"},
+                         "nib3": {"status": "failure", "detail": "no verdict in the answer"}},
+        ), None, [])
+        assert record["outputs"]["nibbler"] == {
+            "nib1": {"text": '{"is_anomalous": false, "confidence": 0.9}', "isAnomalous": False,
+                     "confidence": 0.9},
+            "nib2": {"text": None,
+                     "error": "the Nibbler server at http://127.0.0.1:8085/v1 did not answer within 60 s"},
+            "nib3": {"text": "the part looks fine", "error": "no verdict in the answer"},
+        }
+        assert record["outputs"]["llm"] == {} and record["outputs"]["bedrock"] == {}
+        assert record["outputs"]["isAnomalous"] is False and record["outputs"]["confidence"] == 0.9
+        assert record["bindings"] == [
+            {"nodeId": "nib1", "kind": "nibbler_inference", "result": "success", "detail": None},
+            {"nodeId": "nib2", "kind": "nibbler_inference", "result": "failed",
+             "detail": "the Nibbler server at http://127.0.0.1:8085/v1 did not answer within 60 s"},
+            {"nodeId": "nib3", "kind": "nibbler_inference", "result": "failed",
+             "detail": "no verdict in the answer"},
+        ]
+
+    def test_nibbler_error_is_the_binding_detail_when_the_node_status_has_none(self):
+        record = assemble_run_record(make_record(
+            tag_values={"nibbler": {"nib1": {"error": "unresolved placeholder part"}}},
+            node_status={},
+        ), None, [])
+        assert record["bindings"] == [
+            {"nodeId": "nib1", "kind": "nibbler_inference", "result": "failed",
+             "detail": "unresolved placeholder part"},
+        ]
+
+    def test_nibbler_bindings_follow_the_llm_and_bedrock_bindings(self):
+        record = assemble_run_record(make_record(
+            tag_values={"nibbler": {"nib1": {"generated_text": "ready"}},
+                        "bedrock": {"br1": {"text": "ok"}},
+                        "llm": {"llm1": {"generated_text": "fine"}}},
+            node_status={},
+        ), None, [])
+        assert [(b["nodeId"], b["kind"]) for b in record["bindings"]] == [
+            ("llm1", "llm_inference"), ("br1", "bedrock_inference"), ("nib1", "nibbler_inference")]
+        assert list(record["outputs"]) == ["detections", "llm", "bedrock", "isAnomalous", "confidence",
+                                           "nibbler"]
+
+    @pytest.mark.parametrize("tag_values", [
+        None,
+        {},
+        {"is_anomalous": True, "confidence": 0.5},
+        {"llm": {"llm1": {"generated_text": "fine"}}, "bedrock": {"br1": {"text": "ok"}}},
+        {"nibbler": {}},
+        {"nibbler": "not a map"},
+    ])
+    def test_run_without_a_nibbler_outcome_has_no_nibbler_key(self, tag_values):
+        record = assemble_run_record(make_record(tag_values=tag_values), None, [])
+        assert "nibbler" not in record["outputs"]
+        assert list(record["outputs"]) == ["detections", "llm", "bedrock", "isAnomalous", "confidence"]
+        assert all(b["kind"] != "nibbler_inference" for b in record["bindings"])
+
 
 class TestArtifacts:
     def test_missing_files_leave_nulls_and_list_them(self, tmp_path):
@@ -355,6 +425,21 @@ class TestCapsAndContainment:
         ), None, [], secrets=frozenset({"s3cretvalue"}))
         text = json.dumps(record)
         assert "s3cretvalue" not in text
+
+    def test_secrets_are_redacted_in_the_nibbler_text_and_error(self):
+        record = assemble_run_record(make_record(
+            tag_values={"nibbler": {"n1": {"generated_text": "token is s3cretvalue"},
+                                    "n2": {"error": "refused s3cretvalue"}}},
+            node_status={"n2": {"status": "failure", "detail": "refused s3cretvalue"}},
+        ), None, [], secrets=frozenset({"s3cretvalue"}))
+        assert "s3cretvalue" not in json.dumps(record)
+        llm_record = assemble_run_record(make_record(
+            tag_values={"llm": {"n1": {"generated_text": "token is s3cretvalue"}}},
+            node_status={},
+        ), None, [], secrets=frozenset({"s3cretvalue"}))
+        # The Nibbler text is redacted to exactly what the same llm text becomes.
+        assert record["outputs"]["nibbler"]["n1"]["text"] == llm_record["outputs"]["llm"]["n1"]["text"]
+        assert record["outputs"]["nibbler"]["n1"]["text"] != "token is s3cretvalue"
 
     def test_assembly_failure_yields_a_minimal_record(self, monkeypatch):
         monkeypatch.setattr(recorder, "_trigger", lambda context: 1 / 0)

@@ -186,6 +186,15 @@ _MQTT_RELAXED_PARAMETER = "broker_host"
 #: overwrite the recordings that hold older values on purpose. Nothing
 #: else moved; ``mqtt_publish`` and ``unified_input`` record no
 #: ``arm64_jp7`` mapping and are untouched.
+#:
+#: The nibbler inference node appended one descriptor
+#: (``nibbler_inference``) after ``layout_check``. Only that entry was added
+#: to the recording per the same maintenance path; every other recording,
+#: ``mqtt_publish`` included, is untouched, and the additivity is pinned by
+#: ``test_catalog_nibbler_inference.py``. Its recording was taken from the
+#: live descriptor after ``arm64_nvidia`` joined ``DEVICE_ARCHITECTURES``
+#: and holds that mapping, so the count of 31 in the paragraph above does
+#: not include it.
 _LLM_PRESERVED_PARAMETERS = (
     "modelName",
     "prompt_template",

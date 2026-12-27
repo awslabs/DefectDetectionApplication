@@ -157,6 +157,53 @@ describe('RunRecordCard — a completed run from the fixture record', () => {
     expect(screen.getByTestId('run-timing-pipeline').textContent).toBe('—');
   });
 
+  it('shows the Nibbler Inference outputs in the model outputs, after the llm rows', () => {
+    const withNibbler: DebugRunRecord = {
+      ...RUN,
+      outputs: {
+        detections: [],
+        llm: { llm1: { text: 'all workers wear vests' } },
+        nibbler: {
+          nib1: { text: 'the part looks fine', isAnomalous: false, confidence: 0.9 },
+          nib2: { error: 'the Nibbler server did not answer within 60 s' },
+        },
+        bedrock: { br1: { text: 'no helmet visible' } },
+        isAnomalous: null,
+        confidence: null,
+      },
+      bindings: [{ nodeId: 'nib1', kind: 'nibbler_inference', result: 'success', detail: null }],
+    };
+    render(<RunRecordCard event={tailEvent(withNibbler)} defaultExpanded />);
+    const heading = screen.getByText('Model outputs');
+    expect(heading).toBeInTheDocument();
+    const rows = heading.parentElement?.parentElement?.textContent ?? '';
+    expect(rows).toContain('nibbler nib1: the part looks fine');
+    expect(rows).toContain('nibbler nib2: error the Nibbler server did not answer within 60 s');
+    expect(rows.indexOf('llm llm1:')).toBeLessThan(rows.indexOf('nibbler nib1:'));
+    expect(rows.indexOf('nibbler nib2:')).toBeLessThan(rows.indexOf('bedrock br1:'));
+    expect(screen.getByTestId('run-bindings').textContent).toContain('nibbler_inference');
+  });
+
+  it('shows the model outputs for a run whose only output is a Nibbler one', () => {
+    const onlyNibbler: DebugRunRecord = {
+      ...RUN,
+      outputs: { detections: [], nibbler: { nib1: { text: 'ready' } }, isAnomalous: null, confidence: null },
+    };
+    render(<RunRecordCard event={tailEvent(onlyNibbler)} defaultExpanded />);
+    expect(screen.getByText('Model outputs')).toBeInTheDocument();
+    expect(screen.getByText('nibbler nib1:')).toBeInTheDocument();
+  });
+
+  it('shows no model outputs for a run without llm, Nibbler, Bedrock or verdict', () => {
+    const none: DebugRunRecord = {
+      ...RUN,
+      outputs: { detections: [], llm: {}, bedrock: {}, isAnomalous: null, confidence: null },
+    };
+    render(<RunRecordCard event={tailEvent(none)} defaultExpanded />);
+    expect(screen.queryByText('Model outputs')).toBeNull();
+    expect(screen.queryByText(/nibbler/)).toBeNull();
+  });
+
   it('badges a late event', () => {
     render(<RunRecordCard event={tailEvent(RUN, { late: true })} defaultExpanded />);
     expect(screen.getByText('late')).toBeInTheDocument();
