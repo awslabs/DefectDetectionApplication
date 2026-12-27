@@ -150,6 +150,8 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - `edge-cv-portal/frontend/src/pages/workflow-tuning/ScoreRunsTab.tsx`: `deviceMode` from `isDeviceScoredNodeType`; the header description and the Device field description in a Nibbler wording, with the sentence on the early stop. `edge-cv-portal/frontend/src/pages/workflow-tuning/CandidatesTab.tsx`: the `Prompt template` label and its description for both device-scored types; for a Nibbler node the field `Thinking (reasoning_effort)` with the node's levels, `reasoningEffort` in the bodies of save and duplicate, the level in the preview, the node's default for an empty `max_tokens`, and the thinking warning. `edge-cv-portal/frontend/src/pages/workflow-tuning/promptPreview.ts`: `projectMaxTokens` with a default argument, and the new `thinkingDraftWarning`.
     - _Requirements: 4.9, 7.3, 7.4, 7.7_
   - [x] 8.3 Write the frontend tests
+    - **Property 11: Nothing changes for the other node types** (the Tuning_UI)
+    - **Validates: Requirements 9.5**
     - A new file `edge-cv-portal/frontend/src/pages/workflow-tuning/nibblerTuning.test.tsx`: the type label; for a Nibbler node the `Prompt template` label, the thinking field with the node's levels, `reasoningEffort` in the bodies of save and duplicate, the thinking level and the warning in the preview, the device picker and its texts, and the Apply tab's texts; for a Bedrock node and a VLM node no thinking field, bodies without `reasoningEffort`, and the texts of today.
     - Run `npx vitest run src/pages/workflow-tuning` and `npx tsc --noEmit -p tsconfig.json` in `edge-cv-portal/frontend`.
     - _Requirements: 7.1, 7.3, 7.4, 7.5, 9.5_
@@ -187,11 +189,11 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
 
 ## Notes
 
-- Every design property has a test task: Property 1 in 2.3 to 2.5; Properties 2 and 3 in 3.5; Properties 4 to 7 in 4.5; Property 8 in 3.5, 4.5 and 7.5; Property 9 in 5.2; Property 10 in 7.5; Property 11 in 2.6, 4.5, 5.2 and 7.5 and in the unchanged existing files run by tasks 6 and 10.1; Property 12 in 4.5 and 7.5; Property 13 in 2.6, 3.5, 4.5, 5.2 and 7.5.
+- Every design property has a test task: Property 1 in 2.3 to 2.5; Properties 2 and 3 in 3.5; Properties 4 to 7 in 4.5; Property 8 in 3.5, 4.5 and 7.5; Property 9 in 5.2; Property 10 in 7.5; Property 11 in 2.6, 4.5, 5.2, 7.5 and 8.3 and in the unchanged existing files run by tasks 6 and 10.1; Property 12 in 4.5 and 7.5; Property 13 in 2.6, 3.5, 4.5, 5.2 and 7.5.
 - Baseline-pinned files: only `src/backend/workflow_engine/pipeline_executor.py` (task 3.4). `.kiro/steering/builds.md` asks that the commit names the hash that moved.
 - No test of the suites needs a GPU, a Nibbler server, AWS or the network. Task 10.2 is a run by hand and no test of a suite.
 - A LocalServer that has the node and not this feature exports no Nibbler samples, so the Portal never offers it for a score run.
-- The user guide and the CHANGELOG entry of the node say that Workflow Tuning does not cover the node; task 9.1 is where that changes.
+- Before task 9.1 the user guide and the CHANGELOG entry of the node said that Workflow Tuning does not cover the node. Task 9.1 changed the guide and added the CHANGELOG entry of this feature, which says that it replaces that sentence; the node's entry keeps the sentence, as history.
 - `.kiro/steering/builds.md` asks that a change of device code runs on a device from a built component before it is committed. Tasks 3, 4 and 5 are committed after the suites ran them on a development host, their commits say so, and task 10.3 is where the run on a device is recorded.
 
 ## Task Dependency Graph

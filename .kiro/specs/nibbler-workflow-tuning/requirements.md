@@ -21,7 +21,7 @@ What was not validated, and therefore is not known to hold for this feature eith
 - **Mistral 5 Nano** against a real server. Both models are covered by tests against a stand-in server only; the request and answer formats were measured against a real Qwen4-35B-A3B server.
 - **A server with an API key.** The key file path, the Bearer header and the 401 answer are covered by the stand-in only.
 
-The node itself has run inside a LocalServer on a device, from a built component, against a Qwen4-35B-A3B server. This feature has not: Requirement 10.4 asks for that run, and Requirement 10.6 asks for a run of the export code and the score-job code against a real Nibbler server before it.
+The node itself has run inside a LocalServer on a device, from a built component, against a Qwen4-35B-A3B server. This feature has not: Requirement 10.4 asks for that run, and Requirement 10.6 asks for a run of the export code and the score-job code against a real Nibbler server before it. The run of Requirement 10.6 was made on 2026-12-27; task 10.2 of `tasks.md` records it.
 
 Two more facts shape the requirements. The Portal cannot reach a Nibbler server: the server listens on the device itself or on the device's local network, and without an API key it answers only requests addressed by IP address or `localhost`. And only a LocalServer with this feature exports samples for the node, so only such a device can be offered for a score run.
 
