@@ -154,8 +154,8 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - Run `npx vitest run src/pages/workflow-tuning` and `npx tsc --noEmit -p tsconfig.json` in `edge-cv-portal/frontend`.
     - _Requirements: 7.1, 7.3, 7.4, 7.5, 9.5_
 
-- [ ] 9. Documents
-  - [ ] 9.1 User guide and changelog
+- [x] 9. Documents
+  - [x] 9.1 User guide and changelog
     - `docs/user-guide/09-workflow-tuning.md`: the lead paragraph and the prerequisite, the type label in 9.1, the row for the thinking level and the default of an empty `max_tokens` in the Candidates table, the Device row of the score run table, four settings in the Apply paragraph, and a list "Nibbler Inference nodes" in 9.2 (the server runs with the node's model loaded during a score run; a run stops after five failures to connect in a row and keeps the outcomes it has; the four candidate fields and the thinking warning; the key file stays on the device, and a sample whose answer contains the key's text is not exported; a text-only node exports nothing; a backfill that already ran is not run again; which LocalServer release exports and scores).
     - `docs/user-guide/08-workflows.md`: in the Nibbler subsection, the bullet "The answer" drops the sentence that Workflow Tuning does not cover the node and links to chapter 9.
     - `docs/user-guide/02-use-cases.md`: the row "Tuning sample export" names the Nibbler node, as the Use Cases page does (task 8.1).

@@ -2,9 +2,9 @@
 
 **Who:** DataScientist, UseCaseAdmin and PortalAdmin. **Video:** [Module 10: Prompt Tuning](https://youtu.be/ZnxGwMxCB1M).
 
-Workflows that judge images with a prompt, through a **Bedrock Inference** or **VLM/LLM Inference** node in anomaly mode, or a **Bedrock Inference** node in inspection format, are only as good as their prompt. **Workflow Tuning** lets you improve such a prompt against the images your devices really sent: label the real samples OK or NOK, write candidate prompts, score each candidate against the labelled samples, compare the outcomes, and apply the winner as a new workflow version.
+Workflows that judge images with a prompt, through a **Bedrock Inference**, **VLM/LLM Inference** or **Nibbler Inference** node in anomaly mode, or a **Bedrock Inference** node in inspection format, are only as good as their prompt. **Workflow Tuning** lets you improve such a prompt against the images your devices really sent: label the real samples OK or NOK, write candidate prompts, score each candidate against the labelled samples, compare the outcomes, and apply the winner as a new workflow version.
 
-**Prerequisite.** Tuning works on exported samples. Turn on **Tuning sample export** for the use case (**Use Cases → Edit → Workflow Tuning**, see [2.3](02-use-cases.md#23-edit-a-use-case)) and redeploy the devices; from then on every inspection by a node in anomaly mode or inspection format uploads its image and verdict to `workflow-tuning/samples/` in the inference-results bucket. The overview page tells you when export is disabled.
+**Prerequisite.** Tuning works on exported samples. Turn on **Tuning sample export** for the use case (**Use Cases → Edit → Workflow Tuning**, see [2.3](02-use-cases.md#23-edit-a-use-case)) and redeploy the devices; from then on every inspection by a node in anomaly mode or inspection format uploads its image and verdict to `workflow-tuning/samples/` in the inference-results bucket. The overview page tells you when export is disabled. A **Nibbler Inference** node exports only from a LocalServer built from the release in the [Portal CHANGELOG](../../edge-cv-portal/CHANGELOG.md) entry "Workflow Tuning for the Nibbler Inference node", or from a later one.
 
 ## 9.1 Overview
 
@@ -12,7 +12,7 @@ Workflows that judge images with a prompt, through a **Bedrock Inference** or **
 
 ![VLM/LLM Anomaly Tuning overview](images/09-tuning-anomaly-overview.png)
 
-Each deployed workflow of the use case that has a tunable node is a panel listing, per node, its **Type** (**Bedrock (cloud VLM)** or **VLM on device**), the **Model**, the number of exported **Samples**, and a **Session** badge when a tuning session already exists. Click **Open session** to open or create the session for that node. **Show all workflows** includes workflows without tunable nodes.
+Each deployed workflow of the use case that has a tunable node is a panel listing, per node, its **Type** (**Bedrock (cloud VLM)**, **VLM on device** or **Nibbler (local server)**), the **Model**, the number of exported **Samples**, and a **Session** badge when a tuning session already exists. Click **Open session** to open or create the session for that node. **Show all workflows** includes workflows without tunable nodes.
 
 ## 9.2 A tuning session
 
@@ -29,6 +29,15 @@ A session belongs to one node of one workflow. Its header shows the workflow, th
 - Samples show every reference file, images as images and documents as links, and scoring sends them as the device did.
 - Verdicts recovered from samples that an older LocalServer backfilled without a verdict carry a **Recovered from the recorded answer** badge. A `pass` is recovered only when the node's `error_verdict` is `error`.
 - The starter template and synthetic negatives are for anomaly-mode nodes only.
+
+**Nibbler Inference nodes.** A Nibbler Inference node in anomaly mode is tuned like a VLM on device node. It differs in these points:
+- **LocalServer version.** A LocalServer built from the release in the [Portal CHANGELOG](../../edge-cv-portal/CHANGELOG.md) entry "Workflow Tuning for the Nibbler Inference node", or from a later one, exports samples for the node and scores its candidates. A LocalServer built before it exports nothing for the node.
+- **Samples.** A sample is exported for each run in which the node sent the picture and got an answer. A node with `send_images` off exports nothing, because the model sees no picture, so there is nothing to tune it against.
+- **Score runs execute on a device,** against the Nibbler server that device reaches. The device sends each sample as the node sends a run, with the candidate's four fields and the node's other settings (server address, model, key file) as that device has the workflow registered. The server has to be running with the node's model loaded for the whole run: DDA does not start it and does not load a model.
+- **A run stops when the server cannot be reached.** When the device cannot connect to the server five times in a row, the run ends as failed with a reason that says so, and keeps the outcomes it has, those five included. Any other failure (no answer within `timeout_s`, a refused request, an answer from another model) is recorded as an error of that sample, and the run goes on.
+- **Four candidate fields.** The prompt template, the system prompt, `max_tokens` and the thinking level (`reasoning_effort`: `off`, `low`, `high` or `xhigh`). Thinking counts toward `max_tokens`, so the **Preview** warns when the level is not `off` and `max_tokens` is below 1024, the node's default.
+- **API key.** The key file stays on the device, and the Portal stores only its path. A run whose answer, or whose recorded metadata, contains the key's text is not exported as a sample, and a score run shows `***` in place of the key in an answer. Do not use a common word as the key: with a key such as `test`, every answer that contains the word is left out of the samples.
+- **Earlier runs.** A device turns its earlier runs into samples once, when tuning sample export is first enabled on it. A device that already did so before it got this LocalServer release does not do it again, so its earlier Nibbler runs do not become samples.
 
 ### Samples
 
@@ -49,9 +58,10 @@ The **Baseline (deployed prompt)** candidate is the prompt set deployed in the l
 | **Name** | A short name for the variant (`stricter-scratch-wording`). |
 | **Prompt** | The user prompt sent with the image. Describe what the inspector sees and exactly when `is_anomalous` is true. **Insert starter template** gives you a sound starting point. |
 | **System prompt** | Optional; sent verbatim. Empty means no system text at all. |
-| **max_tokens** | 1–4096; empty uses the node's default (256). A request to Claude Opus 5 or Opus 5.5 is sent with at least 4096, because their thinking counts toward the limit. |
+| **Thinking (reasoning_effort)** | Nibbler nodes only: `off`, `low`, `high` or `xhigh`. A new candidate starts with the node's level. |
+| **max_tokens** | 1–4096; empty uses the node's default (256). For a Nibbler node: 1 or more, and empty is 1024. A request to Claude Opus 5 or Opus 5.5 is sent with at least 4096, because their thinking counts toward the limit. |
 
-**Save** stores the candidate. The **Preview** panel shows the **Final user message** exactly as the invocation builder will send it, including the JSON-format instruction appended in anomaly mode, plus the **System text**, **max_tokens** and **Model**.
+**Save** stores the candidate. The **Preview** panel shows the **Final user message** exactly as the invocation builder will send it, including the JSON-format instruction appended in anomaly mode, plus the **System text**, **max_tokens** and **Model**, and for a Nibbler node the thinking level.
 
 ### Score runs
 
@@ -61,7 +71,7 @@ The **Baseline (deployed prompt)** candidate is the prompt set deployed in the l
 |-------|---------------|
 | **Candidate** | The candidate to score. |
 | **Repeats per sample** | 1 to 3. Repeats reveal verdict instability; **1 (no repeats)** is the quickest. |
-| **Device** | For a **VLM on device** node only: the device that exported samples for it and reports the workflow; the run executes on that device. Bedrock nodes are scored in the cloud. |
+| **Device** | For a **VLM on device** or **Nibbler (local server)** node only: the device that exported samples for it and reports the workflow; the run executes on that device, for a Nibbler node against the Nibbler server that device reaches. Bedrock nodes are scored in the cloud. |
 
 **Start … invocations** runs the candidate's prompt against every labelled sample (the button shows how many invocations that is). **Latest run per candidate** lists the runs with **Executed by**, **Invocations** and **Accuracy**.
 
@@ -75,4 +85,4 @@ The table has one row per candidate's most recent score run: **Invocations**, **
 
 ![Apply tab](images/09-tuning-session-apply.png)
 
-**Apply selected candidate** writes the candidate's prompt, system prompt and max_tokens into the node and saves it as a new workflow version (**Save version N**). The tab warns when the candidate's latest run still has false passes. The new version then needs to be packaged and deployed like any other ([8.5](08-workflows.md#85-validate-and-package), [13. Deployments](13-deployments.md)); it becomes the new baseline for the session.
+**Apply selected candidate** writes the candidate's prompt, system prompt and max_tokens into the node (for a Nibbler node four settings: the prompt template, the system prompt, `max_tokens` and `reasoning_effort`) and saves it as a new workflow version (**Save version N**). The tab warns when the candidate's latest run still has false passes. The new version then needs to be packaged and deployed like any other ([8.5](08-workflows.md#85-validate-and-package), [13. Deployments](13-deployments.md)); it becomes the new baseline for the session.
