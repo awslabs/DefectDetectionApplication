@@ -21,9 +21,11 @@
 # scenario goes to <output directory>/<scenario>.txt (default: a new
 # directory under /tmp).
 #
-# `reload` runs two other scenarios against an image with the fix: the stub
-# is ended, and the LocalServer backend loads the model again by itself. The
-# backend is the image's own, or the source tree that BACKEND_SRC names.
+# `reload` runs four other scenarios against an image with the fix: the stub
+# is ended, and the LocalServer backend loads the model again by itself. Two
+# run the model `slow`, and two the ensemble `model-a`, with the stub of one
+# of its two steps ended. The backend is the image's own, or the source tree
+# that BACKEND_SRC names.
 #
 # Exit status: 0 when every scenario shows what is expected of that kind of
 # image. With `unfixed` that means that the fault is reproduced. 1 otherwise.
@@ -57,14 +59,21 @@ freeze-stub-first|RUNS=14 GAP_S=0.3 FREEZE_AT=3,6,9,12 HOLD_S=2.5 FREEZE_STUB_FI
 [ "$kind" = reload ] && scenarios='
 stall-reload|RUNS=40 GAP_S=0.5 STALL_AT=4 HOLD_S=2.5 AUTO_RELOAD=1
 kill-reload|RUNS=40 GAP_S=0.5 KILL_AT=4 AUTO_RELOAD=1
+ensemble-stall-reload|RUNS=40 GAP_S=0.5 MODEL=model-a STUB_OF=base_model-a STALL_AT=4 HOLD_S=2.5 AUTO_RELOAD=1
+ensemble-kill-reload|RUNS=40 GAP_S=0.5 MODEL=model-a STUB_OF=marshal_model-a KILL_AT=4 AUTO_RELOAD=1
 '
+
+# The width of a scenario's name in its line.
+width=18
+[ "$kind" = reload ] && width=22
 
 count() { grep -a -c -- "$1" "$2"; }
 
-# expect <scenario> <file>: prints the verdict, returns 0 when it holds.
+# expect <scenario> <file> <the harness's variables>: prints the verdict,
+# returns 0 when it holds.
 expect() {
-    local name=$1 file=$2
-    local completed failed status cut ended retrieve last again
+    local name=$1 file=$2 vars=$3
+    local completed failed status cut ended retrieve last again model step named
     completed=$(count ' run [0-9]* completed in ' "$file")
     failed=$(count ' run [0-9]* FAILED after ' "$file")
     status=$(grep -a '^exit=' "$file" | tail -n 1 | cut -d= -f2)
@@ -72,7 +81,12 @@ expect() {
     ended=$(count 'It was ended when it stopped answering' "$file")
     retrieve=$(count 'Failed to retrieve the response error' "$file")
     last=$(grep -a ' done: ' "$file" | tail -n 1 | sed -n 's/.*, last failed run: \([0-9]*\);.*/\1/p')
-    again=$(count 'is READY again .* after its stub was ended' "$file")
+    model=$(sed -n 's/.*MODEL=\([^ ]*\).*/\1/p' <<< "$vars")
+    step=$(sed -n 's/.*STUB_OF=\([^ ]*\).*/\1/p' <<< "$vars")
+    again=$(count "Triton model ${model:-slow} is READY again .* after its stub was ended" "$file")
+    # The reload's first line names the model that is loaded again and the
+    # instance whose stub was ended: for an ensemble, the one of a step.
+    named=$(count "Triton model ${model:-slow}: the stub process of instance ${step:-slow}_[0-9_]* was ended" "$file")
     local verdict="FAIL" note=""
     case "$kind:$name" in
         fixed:plain|unfixed:plain)
@@ -101,12 +115,12 @@ expect() {
         unfixed:kill|unfixed:freeze|unfixed:freeze-stub-first)
             note="recorded, not judged"
             verdict="ok (not judged)" ;;
-        reload:stall-reload|reload:kill-reload)
+        reload:stall-reload|reload:kill-reload|reload:ensemble-stall-reload|reload:ensemble-kill-reload)
             # 40 runs: the last failed run is not among the last ten.
             note="the run in which the stub is ended fails, the backend loads the model again by itself, and the last ten runs complete; last failed run: ${last:-none}"
-            [ "$failed" -ge 1 ] && [ "${last:-40}" -le 30 ] && [ "$status" = 0 ] && [ "$again" -ge 1 ] && verdict="ok" ;;
+            [ "$failed" -ge 1 ] && [ "${last:-40}" -le 30 ] && [ "$status" = 0 ] && [ "$named" -ge 1 ] && [ "$again" -ge 1 ] && verdict="ok" ;;
     esac
-    printf '%-18s completed %-3s failed %-3s exit %-10s %s%s\n' "$name" "$completed" "$failed" "${status:-?}" "$verdict" "${note:+  [$note]}"
+    printf "%-${width}s completed %-3s failed %-3s exit %-10s %s%s\n" "$name" "$completed" "$failed" "${status:-?}" "$verdict" "${note:+  [$note]}"
     [ "$verdict" != "FAIL" ]
 }
 
@@ -116,7 +130,7 @@ while IFS='|' read -r name vars; do
     [ -n "$name" ] || continue
     # shellcheck disable=SC2086  # the variables are separate words
     LIMIT_S="${LIMIT_S:-150}" "$here/run-scenario.sh" "$image" "$out/$name.txt" $vars
-    expect "$name" "$out/$name.txt" || all=1
+    expect "$name" "$out/$name.txt" "$vars" || all=1
 done <<< "$scenarios"
 if [ $all -eq 0 ]; then
     echo "RESULT: the image shows what is expected of an image that is $kind"

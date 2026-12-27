@@ -19,8 +19,14 @@ it; run-scenario.sh starts it in a container of a LocalServer backend image.
 
 It hosts Triton in this process through the EdgeML SDK, as the LocalServer
 backend does, loads the Python backend model `slow` and runs it RUNS times,
-with GAP_S seconds between two runs. What it does to a run, by environment
-variable (each a comma-separated list of run numbers):
+with GAP_S seconds between two runs. MODEL names another model of the
+repository: `model-a`, an ensemble of the two Python backend models
+`base_model-a` and `marshal_model-a`, as a model component on a device is.
+STUB_OF then names the step whose stub process the run is about; without it
+the first stub process is taken.
+
+What it does to a run, by environment variable (each a comma-separated list
+of run numbers):
 
   STEP_AT    the run is made while the deadlines that this process computes
              are too early by STEP_MS milliseconds (clockstep.c, preloaded;
@@ -61,7 +67,8 @@ import numpy as np
 from panorama import mlops
 from panorama import trace
 
-MODEL = "slow"
+MODEL = os.environ.get("MODEL", "slow")
+STUB_OF = os.environ.get("STUB_OF", "")
 STUB = "triton_python_backend_stub"
 
 
@@ -73,18 +80,25 @@ def numbers(name):
     return set(int(x) for x in os.environ.get(name, "").split(",") if x)
 
 
-def stub_pids():
+def stub_pids(of=""):
+    """The stub processes, or those of the model `of`: the command line of a
+    stub holds the path of its model.py."""
     found = []
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
         try:
             with open("/proc/%s/cmdline" % entry, "rb") as fh:
-                argv0 = fh.read().split(b"\0")[0].decode("utf-8", "replace")
+                argv = fh.read().decode("utf-8", "replace").split("\0")
         except OSError:
             continue
-        if os.path.basename(argv0) == STUB:
-            found.append(int(entry))
+        # The stub comes first, or after an emulator when the image is of
+        # another architecture than the host (binfmt_misc).
+        if not any(os.path.basename(arg) == STUB for arg in argv[:3]):
+            continue
+        if of and not any("/%s/" % of in arg for arg in argv):
+            continue
+        found.append(int(entry))
     return sorted(found)
 
 
@@ -182,20 +196,21 @@ for i in range(1, total + 1):
         time.sleep(3)
         server.load_model(MODEL)
         log("model unloaded and loaded again: %s, stub process %s" % (wait_ready(), stub_pids()))
-    pids = stub_pids()
+    pids = stub_pids(STUB_OF)
+    whose = (" of " + STUB_OF) if STUB_OF else ""
     armed = shim is not None and i in step_at
     cut_short = shim.clockstep_timeouts() if armed else 0
     if i in stall_at and pids:
-        notes.append("stub %d stopped for %.1f s" % (pids[0], hold_s))
+        notes.append("stub %d%s stopped for %.1f s" % (pids[0], whose, hold_s))
         later("sleep %f; kill -STOP %d; sleep %f; kill -CONT %d" % (delay_s, pids[0], hold_s, pids[0]))
     if i in kill_at and pids:
-        notes.append("stub %d killed" % pids[0])
+        notes.append("stub %d%s killed" % (pids[0], whose))
         later("sleep %f; kill -KILL %d" % (delay_s, pids[0]))
     if i in freeze_at and pids:
         me = os.getpid()
         order = (pids[0], me) if stub_first else (me, pids[0])
-        notes.append("stub %d and this process stopped for %.1f s, %s continued first" % (
-            pids[0], hold_s, "the stub" if stub_first else "this process"))
+        notes.append("stub %d%s and this process stopped for %.1f s, %s continued first" % (
+            pids[0], whose, hold_s, "the stub" if stub_first else "this process"))
         later("sleep %f; kill -STOP %d %d; sleep %f; kill -CONT %d; kill -CONT %d" % (
             delay_s, pids[0], me, hold_s, order[0], order[1]))
     if armed:

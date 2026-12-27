@@ -19,9 +19,11 @@ test/backend-test/triton_clock_step/run-scenarios.sh <image> reload
 - `fixed`: no scenario ends the process, and every run that should complete does.
 - `unfixed`: the fault is reproduced. Use it to see that the reproduction works on an image without the fix.
 
-`reload` is for an image with the fix. It runs two other scenarios, in one to two minutes, and ends with status 0 when the LocalServer backend loaded the model again by itself in both (see "The reload" below).
+`reload` is for an image with the fix. It runs four other scenarios, in two to four minutes, and ends with status 0 when the LocalServer backend loaded the model again by itself in each (see "The reload" below).
 
 An image without the fix does not show the fault in one way. After Triton has reported the stub, the two processes work on shared memory that the other has released, and what happens next differs from try to try: the process ends with a signal (6 or 11), or it hangs with the stub process busy, or it keeps failing its runs with `Failed to retrieve the response error` until the model is loaded again. `unfixed` counts each of these as the fault. A scenario that hangs is ended after `LIMIT_S` seconds (150 in `run-scenarios.sh`), its container is removed, and its line reads `exit docker-137`.
+
+An image of another architecture than the host runs where Docker can run it through qemu (binfmt_misc). `unfixed` was run that way with x86 images on an arm64 host, with `LIMIT_S=600`: a set took five minutes instead of one, and a run of the model 125 ms instead of 50. The fault showed as it does with the arm64 images of Triton 2.45.0: the process ended with signal 11 in `step-forward`, `stall` and `kill`. In `freeze`, which `unfixed` records and does not judge, every run completed.
 
 | Scenario | What happens to a run | Image with the fix | Image without it (Triton 2.63.0) |
 |---|---|---|---|
@@ -41,10 +43,14 @@ With the fix a stub that is reported is ended, and Triton refuses every later re
 
 | Scenario | What happens to a run | What passes |
 |---|---|---|
-| `stall-reload` | the stub is stopped for 2.5 s in run 4 of 40, two runs a second | run 4 fails and names the stub, the backend's log has `Triton model slow is READY again ... after its stub was ended`, the last ten runs complete, and the process ends in order |
+| `stall-reload` | the stub is stopped for 2.5 s in run 4 of 40, two runs a second | run 4 fails and names the stub, the backend's log has `Triton model slow: the stub process of instance slow_0_0 was ended` and `Triton model slow is READY again ... after its stub was ended`, the last ten runs complete, and the process ends in order |
 | `kill-reload` | the stub is killed in run 4 of 40 | as `stall-reload` |
+| `ensemble-stall-reload` | the ensemble `model-a` is run, and the stub of its first step, `base_model-a`, is stopped for 2.5 s in run 4 of 40 | as `stall-reload`, and the backend's log names the ensemble as the model and the step's instance as the one whose stub was ended: `Triton model model-a: the stub process of instance base_model-a_0_0 was ended` |
+| `ensemble-kill-reload` | the ensemble is run, and the stub of its second step, `marshal_model-a`, is killed in run 4 of 40 | the same, with `marshal_model-a_0_0` |
 
 How many runs fail in between depends on the Triton of the image. Triton 2.45.0 unloads the model within a second: three runs fail, and the model is `READY` again about two seconds after the report. Triton 2.63.0 does not finish the unload of a model whose stub was ended: the model stays `UNLOADING`. The backend goes on without that after five seconds, the load works all the same, eleven runs fail, and the model is `READY` again about six seconds after the report. The server of such an image then takes 30 s longer to shut down at the end of the scenario.
+
+With the ensemble the backend unloads and loads all three models. Triton 2.45.0 then also unloads the step whose stub is alive, which takes a second more: five runs fail, and the ensemble is `READY` again about three seconds after the report. With Triton 2.63.0 the step whose stub was ended stays `UNLOADING`, the backend goes on without it after the same five seconds, and the numbers are those of `slow`.
 
 The backend is the image's own. `BACKEND_SRC=<directory>` takes it from a source tree instead, `src/backend` of a checkout, which is mounted read-only. An image whose own backend has no reload fails this kind without it.
 
@@ -62,11 +68,12 @@ To compare run times, give the model no work and many runs:
 test/backend-test/triton_clock_step/run-scenario.sh <image> <output file> RUNS=3000 GAP_S=0 SLOW_MS=0 QUIET=1
 ```
 
-`PYTHON_BACKEND_DIR=<directory>` runs an image with another `libtriton_python.so` and `triton_python_backend_stub` than its own. `BACKEND_SRC=<directory>` gives a run with `AUTO_RELOAD=1` another LocalServer backend than the image's own.
+`PYTHON_BACKEND_DIR=<directory>` runs an image with another `libtriton_python.so` and `triton_python_backend_stub` than its own. `BACKEND_SRC=<directory>` gives a run with `AUTO_RELOAD=1` another LocalServer backend than the image's own. `MODEL=model-a` runs the ensemble instead of `slow`, and `STUB_OF=base_model-a` or `STUB_OF=marshal_model-a` names the step whose stub the run stops, kills or freezes.
 
 ## How it works
 
 - `harness.py` hosts Triton in its own process through the EdgeML SDK, as the LocalServer backend does, and runs the model `models/slow`, which waits `SLOW_MS` milliseconds and doubles its input. Before each call it asks for the model's state and counts a model that is not `READY` as a failed run, as the backend's GStreamer element does.
+- `models/model-a` is an ensemble in the form of a model component on a device: a first step `base_model-a`, which is the code of `slow`, and a second step `marshal_model-a`, which hands the result on. Each step is a Python backend model with a stub process of its own. An error of a step reaches the backend as `in ensemble 'model-a', ...` with the step's instance in it.
 - With `AUTO_RELOAD=1` the harness creates the backend's `TritonEdgeClient` and adds the backend's trace listener, as `app.py` does, and prints the backend's log. The model repository is then a copy in the container, so that the model's lock file has a place beside it.
 - `clockstep.c` is compiled in the container and preloaded. While it is armed, the process computes its deadlines from a wall clock that is behind by the size of the step, and `sem_timedwait` compares them with the true clock. That is what a wait sees whose deadline was computed before a forward step. After the first wait that was cut short the process reads the true time again.
 - The stub is stopped, killed or continued with signals.
@@ -75,4 +82,4 @@ test/backend-test/triton_clock_step/run-scenario.sh <image> <output file> RUNS=3
 
 - The emulation reaches the deadlines that are computed from `gettimeofday()` and waited for with `sem_timedwait()`, which are those of the Python backend. It does not step the clock of the machine, so it says nothing about other waits in the backend.
 - It runs no GStreamer pipeline, no camera and no workflow. The check with a workflow under real clock steps is made on a device; the spec's `verification-notes.md` has it.
-- Its model is no ensemble. A model component on a device is an ensemble with two Python steps, each with a stub of its own, and the reload unloads and loads all three. The unit tests cover that with the error text of a device's log; a device shows it.
+- Its ensemble has the form of a model component and not its content: two small Python models on the CPU, with no model file and no GPU runtime in a stub. A device shows the reload with a real model.
