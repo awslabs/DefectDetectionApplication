@@ -202,3 +202,29 @@ class TestNoLayoutCheckNoLayoutFloor:
                 arch, layout_check=has_layout_check) == version
         assert packaging.min_local_server_versions_map(
             layout_check=has_layout_check) == floor_map
+
+
+class TestNoNibblerInferenceNoNibblerFloor:
+    """The Nibbler Inference floor is a fifth, opt-in floor. A workflow with
+    no nibbler_inference node resolves the deployed lineage floors exactly
+    as before."""
+
+    def test_version_item_without_has_nibbler_inference_resolves_as_before(
+            self, floor_map, packaging, monkeypatch):
+        # Negative case, whatever the Nibbler Inference floor holds: out of
+        # reach on every architecture, or not configured at all.
+        monkeypatch.setattr(packaging, "MIN_LOCAL_SERVER_VERSIONS", dict(floor_map))
+        # The flag the deployment route derives from a version item that
+        # predates the discriminator.
+        version_item = {"workflow_id": "wf-legacy", "version": 1}
+        has_nibbler_inference = bool(version_item.get("has_nibbler_inference"))
+        assert has_nibbler_inference is False
+        for nibbler_floor in ({arch: "9.9.9" for arch in floor_map}, {}):
+            monkeypatch.setattr(
+                packaging, "NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS",
+                dict(nibbler_floor))
+            for arch, version in floor_map.items():
+                assert packaging.min_local_server_version_for(
+                    arch, nibbler_inference=has_nibbler_inference) == version
+            assert packaging.min_local_server_versions_map(
+                nibbler_inference=has_nibbler_inference) == floor_map

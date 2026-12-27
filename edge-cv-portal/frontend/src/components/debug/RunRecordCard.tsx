@@ -111,6 +111,7 @@ export default function RunRecordCard({ event, sessionId, deviceId, defaultExpan
   const trigger = record.trigger ?? null;
   const detections = record.outputs?.detections ?? [];
   const llm = record.outputs?.llm ?? {};
+  const nibbler = record.outputs?.nibbler ?? {};
   const bedrock = record.outputs?.bedrock ?? {};
   const truncated = record.truncated ?? [];
 
@@ -215,7 +216,10 @@ export default function RunRecordCard({ event, sessionId, deviceId, defaultExpan
           />
         )}
 
-        {(Object.keys(llm).length > 0 || Object.keys(bedrock).length > 0 || record.outputs?.isAnomalous != null) && (
+        {(Object.keys(llm).length > 0 ||
+          Object.keys(nibbler).length > 0 ||
+          Object.keys(bedrock).length > 0 ||
+          record.outputs?.isAnomalous != null) && (
           <SpaceBetween size="xxs">
             <Box variant="h4">Model outputs</Box>
             {record.outputs?.isAnomalous != null && (
@@ -227,6 +231,12 @@ export default function RunRecordCard({ event, sessionId, deviceId, defaultExpan
             {Object.entries(llm).map(([nodeId, out]) => (
               <Box key={`llm-${nodeId}`}>
                 <Box variant="strong">llm {nodeId}: </Box>
+                {out.error ? `error ${out.error}` : out.text ?? ''}
+              </Box>
+            ))}
+            {Object.entries(nibbler).map(([nodeId, out]) => (
+              <Box key={`nibbler-${nodeId}`}>
+                <Box variant="strong">nibbler {nodeId}: </Box>
                 {out.error ? `error ${out.error}` : out.text ?? ''}
               </Box>
             ))}

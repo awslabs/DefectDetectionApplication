@@ -594,6 +594,25 @@ class TestHandlerPackagesStreamFreeWorkflowsUnchanged:
         assert manifest["minLocalServerVersions"] == arch_floor_map
         assert harness.version_item()["has_layout_check"] is False
 
+    def test_workflow_without_nibbler_inference_is_unaffected_by_its_floor(
+            self, env, packaging, monkeypatch, floors):
+        # Negative case: a Nibbler Inference floor configured high never
+        # reaches a workflow without a nibbler_inference node, and its
+        # version item reads has_nibbler_inference False.
+        arch_floor_map = {"arm64_jp6": "1.1.0"}
+        floors(arch_floor_map, {})
+        monkeypatch.setattr(
+            packaging, "NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS",
+            {arch: HIGH_FEATURE_FLOOR for arch in ARCHS})
+        harness = BindingPointsEnv(env, packaging, monkeypatch,
+                                   icam_definition())
+        status, payload = harness.package(["arm64_jp6"])
+        assert status == 201, payload
+        manifest = json.loads(self._manifest(harness, "arm64_jp6"))
+        assert manifest["minLocalServerVersion"] == "1.1.0"
+        assert manifest["minLocalServerVersions"] == arch_floor_map
+        assert harness.version_item()["has_nibbler_inference"] is False
+
     def test_single_arch_recipe_dependency_floor_is_unraised(
             self, env, packaging, monkeypatch, floors):
         # Validates: Requirement 18.1

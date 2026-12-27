@@ -250,6 +250,7 @@ export interface DebugRunRecord extends DebugRecordStamps {
   outputs?: {
     detections?: DebugDetection[];
     llm?: Record<string, { text?: string; error?: string; isAnomalous?: boolean; confidence?: number }>;
+    nibbler?: Record<string, { text?: string; error?: string; isAnomalous?: boolean; confidence?: number }>;
     bedrock?: Record<
       string,
       { text?: string; error?: string; isAnomalous?: boolean; confidence?: number; detectionId?: string }
