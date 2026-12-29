@@ -19,7 +19,7 @@ test/backend-test/triton_clock_step/run-scenarios.sh <image> reload
 - `fixed`: no scenario ends the process, and every run that should complete does.
 - `unfixed`: the fault is reproduced. Use it to see that the reproduction works on an image without the fix.
 
-`reload` is for an image with the fix. It runs four other scenarios, in two to four minutes, and ends with status 0 when the LocalServer backend loaded the model again by itself in each (see "The reload" below).
+`reload` is for an image with the fix. It runs five other scenarios, in three to six minutes, and ends with status 0 when the LocalServer backend loaded the model again by itself in each, and stopped doing so at its limit in the last (see "The reload" below).
 
 An image without the fix does not show the fault in one way. After Triton has reported the stub, the two processes work on shared memory that the other has released, and what happens next differs from try to try: the process ends with a signal (6 or 11), or it hangs with the stub process busy, or it keeps failing its runs with `Failed to retrieve the response error` until the model is loaded again. `unfixed` counts each of these as the fault. A scenario that hangs is ended after `LIMIT_S` seconds (150 in `run-scenarios.sh`), its container is removed, and its line reads `exit docker-137`.
 
@@ -47,10 +47,13 @@ With the fix a stub that is reported is ended, and Triton refuses every later re
 | `kill-reload` | the stub is killed in run 4 of 40 | as `stall-reload` |
 | `ensemble-stall-reload` | the ensemble `model-a` is run, and the stub of its first step, `base_model-a`, is stopped for 2.5 s in run 4 of 40 | as `stall-reload`, and the backend's log names the ensemble as the model and the step's instance as the one whose stub was ended: `Triton model model-a: the stub process of instance base_model-a_0_0 was ended` |
 | `ensemble-kill-reload` | the ensemble is run, and the stub of its second step, `marshal_model-a`, is killed in run 4 of 40 | the same, with `marshal_model-a_0_0` |
+| `ensemble-kill-limit` | the ensemble is run, and the stub of its first step is killed four times in one process: in runs 4, 24, 44 and 64 of 74 | the backend's log numbers three reloads (`automatic reload 1 of at most 3 in an hour`, then `2` and `3`), each with its `READY again` line, and the run before the fourth kill completes; at the fourth kill the log has `The stub process of Triton model model-a was ended again ... is not loaded again by itself until one of those reloads is an hour old` once, no load follows, every run from run 64 on fails, and the process ends in order |
 
 How many runs fail in between depends on the Triton of the image. Triton 2.45.0 unloads the model within a second: three runs fail, and the model is `READY` again about two seconds after the report. Triton 2.63.0 does not finish the unload of a model whose stub was ended: the model stays `UNLOADING`. The backend goes on without that after five seconds, the load works all the same, eleven runs fail, and the model is `READY` again about six seconds after the report. The server of such an image then takes 30 s longer to shut down at the end of the scenario.
 
 With the ensemble the backend unloads and loads all three models. Triton 2.45.0 then also unloads the step whose stub is alive, which takes a second more: five runs fail, and the ensemble is `READY` again about three seconds after the report. With Triton 2.63.0 the step whose stub was ended stays `UNLOADING`, the backend goes on without it after the same five seconds, and the numbers are those of `slow`.
+
+`ensemble-kill-limit` is the one scenario in which a process loads a model again more than once. Each of its first three kills costs what one kill costs above, and the eleven runs from the fourth kill on fail with the refusal: 26 of the 74 runs fail with Triton 2.45.0, and 44 with Triton 2.63.0. The limit is three reloads of a model in an hour, and the scenario takes about a minute, so it does not show a fourth reload once the hour has passed; the unit tests do, with a clock of their own.
 
 The backend is the image's own. `BACKEND_SRC=<directory>` takes it from a source tree instead, `src/backend` of a checkout, which is mounted read-only. An image whose own backend has no reload fails this kind without it.
 

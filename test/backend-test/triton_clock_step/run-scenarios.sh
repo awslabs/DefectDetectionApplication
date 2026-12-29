@@ -21,11 +21,13 @@
 # scenario goes to <output directory>/<scenario>.txt (default: a new
 # directory under /tmp).
 #
-# `reload` runs four other scenarios against an image with the fix: the stub
+# `reload` runs five other scenarios against an image with the fix: the stub
 # is ended, and the LocalServer backend loads the model again by itself. Two
-# run the model `slow`, and two the ensemble `model-a`, with the stub of one
-# of its two steps ended. The backend is the image's own, or the source tree
-# that BACKEND_SRC names.
+# run the model `slow`, and three the ensemble `model-a`, with the stub of one
+# of its two steps ended. In the last of them the stub is killed four times
+# in one process: the backend loads the model again three times and then
+# stops, as it does for a fourth time within an hour. The backend is the
+# image's own, or the source tree that BACKEND_SRC names.
 #
 # Exit status: 0 when every scenario shows what is expected of that kind of
 # image. With `unfixed` that means that the fault is reproduced. 1 otherwise.
@@ -61,6 +63,7 @@ stall-reload|RUNS=40 GAP_S=0.5 STALL_AT=4 HOLD_S=2.5 AUTO_RELOAD=1
 kill-reload|RUNS=40 GAP_S=0.5 KILL_AT=4 AUTO_RELOAD=1
 ensemble-stall-reload|RUNS=40 GAP_S=0.5 MODEL=model-a STUB_OF=base_model-a STALL_AT=4 HOLD_S=2.5 AUTO_RELOAD=1
 ensemble-kill-reload|RUNS=40 GAP_S=0.5 MODEL=model-a STUB_OF=marshal_model-a KILL_AT=4 AUTO_RELOAD=1
+ensemble-kill-limit|RUNS=74 GAP_S=0.5 MODEL=model-a STUB_OF=base_model-a KILL_AT=4,24,44,64 AUTO_RELOAD=1
 '
 
 # The width of a scenario's name in its line.
@@ -74,6 +77,7 @@ count() { grep -a -c -- "$1" "$2"; }
 expect() {
     local name=$1 file=$2 vars=$3
     local completed failed status cut ended retrieve last again model step named
+    local runs fourth reloads limit before after
     completed=$(count ' run [0-9]* completed in ' "$file")
     failed=$(count ' run [0-9]* FAILED after ' "$file")
     status=$(grep -a '^exit=' "$file" | tail -n 1 | cut -d= -f2)
@@ -119,6 +123,20 @@ expect() {
             # 40 runs: the last failed run is not among the last ten.
             note="the run in which the stub is ended fails, the backend loads the model again by itself, and the last ten runs complete; last failed run: ${last:-none}"
             [ "$failed" -ge 1 ] && [ "${last:-40}" -le 30 ] && [ "$status" = 0 ] && [ "$named" -ge 1 ] && [ "$again" -ge 1 ] && verdict="ok" ;;
+        reload:ensemble-kill-limit)
+            # The stub is killed four times in one process. The backend
+            # numbers its reloads 1, 2 and 3 and brings the model back each
+            # time, so the run before the fourth kill completes. At the
+            # fourth it logs the limit once and loads nothing: every run
+            # from there to the last one fails.
+            runs=$(sed -n 's/.*RUNS=\([0-9]*\).*/\1/p' <<< "$vars")
+            fourth=$(sed -n 's/.*KILL_AT=[0-9,]*,\([0-9]*\).*/\1/p' <<< "$vars")
+            reloads=$(grep -a -o 'automatic reload [0-9]* of at most 3 in an hour' "$file" | cut -d' ' -f3 | paste -s -d' ')
+            limit=$(count 'is not loaded again by itself until one of those reloads is an hour old' "$file")
+            before=$(count " run $((fourth - 1)) completed in " "$file")
+            after=$(grep -a ' run [0-9]* completed in ' "$file" | sed 's/.* run \([0-9]*\) completed in .*/\1/' | awk -v n="$fourth" '$1 >= n' | wc -l)
+            note="the stub is killed four times in one process: three reloads, each with its READY again, then the limit's line once, and no run completes from the fourth kill on; reloads: ${reloads:-none}; READY again: $again; the limit's line: $limit; runs completed from run $fourth on: $after; last failed run: ${last:-none}"
+            [ "$reloads" = "1 2 3" ] && [ "$again" = 3 ] && [ "$named" = 3 ] && [ "$limit" = 1 ] && [ "$before" = 1 ] && [ "$after" = 0 ] && [ "${last:-0}" = "$runs" ] && [ "$status" = 0 ] && verdict="ok" ;;
     esac
     printf "%-${width}s completed %-3s failed %-3s exit %-10s %s%s\n" "$name" "$completed" "$failed" "${status:-?}" "$verdict" "${note:+  [$note]}"
     [ "$verdict" != "FAIL" ]
