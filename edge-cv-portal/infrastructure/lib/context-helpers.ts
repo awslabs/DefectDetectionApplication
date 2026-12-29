@@ -379,6 +379,9 @@ export const LAYOUT_CHECK_FLOOR_SSM_PARAMETER = '/dda-portal/layout-check-min-lo
 /** SSM parameter bin/app.ts falls back to for `rfdetrSegMinLocalServerVersions`. */
 export const RFDETR_SEG_FLOOR_SSM_PARAMETER = '/dda-portal/rfdetr-seg-min-local-server-versions';
 
+/** SSM parameter bin/app.ts falls back to for `nibblerInferenceMinLocalServerVersions`. */
+export const NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER = '/dda-portal/nibbler-inference-min-local-server-versions';
+
 /**
  * Why a read of an SSM parameter through the AWS CLI failed, on one line, or
  * undefined when the parameter does not exist (the CLI's `ParameterNotFound`):
@@ -535,6 +538,48 @@ export function layoutCheckFloorDefault(
  *  packager and the deployment gate refuse every Layout_Check workflow. */
 export function parseLayoutCheckFloor(value: unknown): Record<string, string> {
   return parseMinVersionsFloor('layoutCheckMinLocalServerVersions', LAYOUT_CHECK_FLOOR_SSM_PARAMETER, value) ?? {};
+}
+
+/** The default `nibblerInferenceMinLocalServerVersions` context: env
+ *  `NIBBLER_INFERENCE_FLOOR` (distinct from the Lambda variable, so a
+ *  developer's shell cannot leak into the infra tests), then
+ *  {@link NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER}. `warn` gets the
+ *  {@link floorReadWarning} of a read that failed. */
+export function nibblerInferenceFloorDefault(
+  env: Record<string, string | undefined>,
+  readSsmParameter: (name: string) => string | undefined,
+  warn?: (message: string) => void,
+): string | undefined {
+  return minVersionsFloorDefault(
+    'NIBBLER_INFERENCE_FLOOR',
+    NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
+    env,
+    readSsmParameter,
+    warn &&
+      ((reason) =>
+        warn(
+          floorReadWarning(
+            'nibblerInferenceMinLocalServerVersions',
+            'NIBBLER_INFERENCE_FLOOR',
+            NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
+            'the Portal gets no Nibbler Inference floor and refuses every workflow with a nibbler_inference node',
+            reason,
+          ),
+        )),
+  );
+}
+
+/** The Nibbler Inference floor map; absent (or blank) is `{}`: no floor, so
+ *  the packager and the deployment gate refuse every workflow with a
+ *  `nibbler_inference` node. */
+export function parseNibblerInferenceFloor(value: unknown): Record<string, string> {
+  return (
+    parseMinVersionsFloor(
+      'nibblerInferenceMinLocalServerVersions',
+      NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
+      value,
+    ) ?? {}
+  );
 }
 
 /** The default `rfdetrSegMinLocalServerVersions` context: env

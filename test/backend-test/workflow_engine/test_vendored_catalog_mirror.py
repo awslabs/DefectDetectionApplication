@@ -56,7 +56,11 @@ VENDORED_PACKAGE_RELATIVE = Path(
 # same request, which only holds while the vendored copy is an exact mirror
 # — so a hand edit under ``vendor/`` (or a forgotten ``re_vendor.sh``) has
 # to fail the suite.
-MIRRORED_PACKAGE_FILENAMES = ("anomaly_invocation.py",)
+# ``nibbler_invocation.py`` holds the request and the answer rules of the
+# ``nibbler_inference`` node on the same terms: the catalog takes the node's
+# defaults from the layer copy and the device builds each request with the
+# vendored copy.
+MIRRORED_PACKAGE_FILENAMES = ("anomaly_invocation.py", "nibbler_invocation.py")
 
 # Shared rule modules that must stay byte-identical, given as paths relative to
 # the package root (``workflow_core/``) so sub-packages are covered too.

@@ -8,12 +8,16 @@ set -o pipefail
 # Differences from the interactive script:
 #   * Fully non-interactive: the InferenceUploader prompt is removed. Set
 #     BUILD_INFERENCE_UPLOADER=1 to also build/publish the InferenceUploader
-#     component after the LocalServer publish (default: skipped).
+#     component after the LocalServer publish (default: skipped). A failed
+#     InferenceUploader build ends the script with status 1 and without the
+#     result line below, although the LocalServer is published then.
 #   * Emits a `phase=publishing` event (source `dda.portal.builds`) between the
 #     build and publish steps via `aws events put-events` when EVENT_BUS is set
 #     (degrades gracefully to a log line when it is not).
 #   * On success prints a machine-readable result line:
 #       PORTAL_BUILD_RESULT {"component_name":...,"published_version":...,"pushed_image_refs":[...]}
+#     Its published_version is never empty: a publish whose version the
+#     script cannot establish ends with status 1.
 #   * Accepts `x86_64_nvidia` as an ARCH value mapping to
 #     aws.edgeml.dda.LocalServer.amd64Nvidia / recipe-amd64-nvidia.yaml.
 #   * Accepts `nvidia` as a TARGET value for aarch64, mapping to
@@ -631,12 +635,33 @@ else
     # Resolve the version GDK just published. Prefer the publish log (exact),
     # fall back to the latest component version from the API (--no-paginate
     # for the reason given at the version read of the ECR path above).
-    PUBLISHED_VERSION=$(grep -oE "version[: ]+[0-9]+\.[0-9]+\.[0-9]+" "$PUBLISH_LOG" 2>/dev/null | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | tail -1 || true)
-    if [ -z "$PUBLISHED_VERSION" ] && [ -n "$PUB_REGION" ] && [ -n "$PUB_ACCOUNT_ID" ] && [ "$PUB_ACCOUNT_ID" != "None" ]; then
-        PUBLISHED_VERSION=$(aws greengrassv2 list-component-versions \
-            --arn "arn:aws:greengrass:${PUB_REGION}:${PUB_ACCOUNT_ID}:components:${COMPONENT_NAME}" \
-            --no-paginate --query 'componentVersions[0].componentVersion' --output text 2>/dev/null || true)
-        [ "$PUBLISHED_VERSION" = "None" ] && PUBLISHED_VERSION=""
+    #
+    # gdk logs the version that Greengrass registered as "Created private
+    # version '1.0.7' of the component '<name>' in the account." That line is
+    # read first. The older pattern below does not match it, because of the
+    # quotes: with that pattern alone, every publish of this path took its
+    # version from the API.
+    PUBLISHED_VERSION=$(grep -oE "Created private version '[0-9]+\.[0-9]+\.[0-9]+'" "$PUBLISH_LOG" 2>/dev/null | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | tail -1 || true)
+    if [ -z "$PUBLISHED_VERSION" ]; then
+        PUBLISHED_VERSION=$(grep -oE "version[: ]+[0-9]+\.[0-9]+\.[0-9]+" "$PUBLISH_LOG" 2>/dev/null | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | tail -1 || true)
+    fi
+    # A read of the API that fails, or that names no version, leaves the
+    # version empty, and the script stops behind the tag step below.
+    if [ -z "$PUBLISHED_VERSION" ]; then
+        VERSION_UNKNOWN="the AWS region or account is not known"
+        if [ -n "$PUB_REGION" ] && [ -n "$PUB_ACCOUNT_ID" ] && [ "$PUB_ACCOUNT_ID" != "None" ]; then
+            if LATEST_VERSION=$(aws greengrassv2 list-component-versions \
+                --arn "arn:aws:greengrass:${PUB_REGION}:${PUB_ACCOUNT_ID}:components:${COMPONENT_NAME}" \
+                --no-paginate --query 'componentVersions[0].componentVersion' --output text); then
+                if [[ "$LATEST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    PUBLISHED_VERSION="$LATEST_VERSION"
+                else
+                    VERSION_UNKNOWN="the latest registered version reads '${LATEST_VERSION}'"
+                fi
+            else
+                VERSION_UNKNOWN="aws greengrassv2 list-component-versions failed (see its error above the tag step)"
+            fi
+        fi
     fi
 fi
 
@@ -689,6 +714,18 @@ else
     echo "⚠ Warning: Could not find component ARN for tagging (this is non-critical)"
 fi
 
+# The component is published here, and the tag step has run. The script does
+# not go on to report a version that it could not establish: it ended with
+# status 0 and an empty version in its result line, and the Build Fleet
+# recorded the job as succeeded with no published version. Only the GDK path
+# can get here.
+if [ -z "$PUBLISHED_VERSION" ]; then
+    echo ""
+    echo "✗ gdk published ${COMPONENT_NAME}, but its version could not be established: the publish log names none and ${VERSION_UNKNOWN}."
+    echo "  Check the component's latest version in AWS IoT Greengrass before you start a new build."
+    exit 1
+fi
+
 # ── Optional: InferenceUploader (non-interactive) ────────────────────────────
 # The interactive prompt of gdk-component-build-and-publish.sh is replaced by
 # an opt-in environment variable so this script never blocks on stdin.
@@ -708,6 +745,14 @@ if [ "${BUILD_INFERENCE_UPLOADER:-0}" = "1" ]; then
         echo "✗ InferenceUploader build failed (exit code: $INFERENCE_EXIT_CODE)"
         echo "Full log saved to: $INFERENCE_LOG"
         echo "You can run ./build-inference-uploader.sh later to retry"
+        # The script was asked for both components and ends with status 1
+        # when it has published only one of them. It went on from here,
+        # printed "All components built and published successfully!" and
+        # ended with status 0.
+        echo ""
+        echo "✗ ${COMPONENT_NAME} ${PUBLISHED_VERSION} was published, but the InferenceUploader was not: its build failed (see above)."
+        echo "  The LocalServer needs no new build."
+        exit 1
     fi
 else
     echo ""

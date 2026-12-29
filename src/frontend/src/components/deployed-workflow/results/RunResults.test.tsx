@@ -27,6 +27,7 @@ import type {
 import RunResults, {
   BOUNDING_BOXES_TOGGLE_LABEL,
   OVERLAY_TOGGLE_LABEL,
+  nodeTextOutcome,
 } from "./RunResults";
 
 jest.mock("api/WorkflowRegistrationAPI");
@@ -425,5 +426,83 @@ describe("RunResults detection visibility", () => {
       expect(RegistrationAPI.getWorkflowExecutionMetadata).toHaveBeenCalled();
     });
     expect(screen.queryByTestId("detected-objects-table")).toBeNull();
+  });
+});
+
+// --------------------------------------------------------------------------
+// Nibbler Inference: the node's returned text in its section
+// --------------------------------------------------------------------------
+
+describe("nodeTextOutcome for a Nibbler Inference node", () => {
+  it("returns the text of a nibbler record", () => {
+    expect(
+      nodeTextOutcome(
+        { nibbler: { nibbler1: { generated_text: "The part looks fine." } } },
+        "nibbler1",
+      ),
+    ).toEqual({ text: "The part looks fine." });
+  });
+
+  it("returns the error of a failed nibbler record", () => {
+    expect(
+      nodeTextOutcome(
+        {
+          nibbler: {
+            nibbler1: {
+              error: "the Nibbler server at http://127.0.0.1:8085/v1 did not answer within 60 s",
+            },
+          },
+        },
+        "nibbler1",
+      ),
+    ).toEqual({
+      error: "the Nibbler server at http://127.0.0.1:8085/v1 did not answer within 60 s",
+    });
+  });
+
+  it("returns nothing for another node, an empty text or a malformed section", () => {
+    expect(
+      nodeTextOutcome(
+        { nibbler: { nibbler1: { generated_text: "ready" } } },
+        "nibbler2",
+      ),
+    ).toEqual({});
+    expect(
+      nodeTextOutcome({ nibbler: { nibbler1: { generated_text: "" } } }, "nibbler1"),
+    ).toEqual({});
+    expect(nodeTextOutcome({ nibbler: "text" }, "nibbler1")).toEqual({});
+    expect(nodeTextOutcome(undefined, "nibbler1")).toEqual({});
+  });
+
+  it("keeps the llm and bedrock records as they were", () => {
+    expect(
+      nodeTextOutcome({ llm: { n1: { generated_text: "from llm" } } }, "n1"),
+    ).toEqual({ text: "from llm" });
+    expect(
+      nodeTextOutcome({ bedrock: { n1: { text: "from bedrock" } } }, "n1"),
+    ).toEqual({ text: "from bedrock" });
+    expect(
+      nodeTextOutcome({ bedrock: { n1: { error: "ThrottlingException" } } }, "n1"),
+    ).toEqual({ error: "ThrottlingException" });
+  });
+
+  it("renders the nibbler text in the node's section of the results page", async () => {
+    mockRun({
+      results: {
+        hasImageResults: true,
+        captureId: "cap-1",
+        images: [
+          { kind: "node", hasOverlay: false, nodeId: "nibbler1", port: "in" },
+        ],
+      },
+      metadata: {
+        nibbler: { nibbler1: { generated_text: "The part looks fine." } },
+      },
+    });
+    renderResults();
+    const section = await screen.findByTestId("node-section-nibbler1");
+    await waitFor(() => {
+      expect(section).toHaveTextContent("The part looks fine.");
+    });
   });
 });
