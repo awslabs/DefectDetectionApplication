@@ -6,7 +6,7 @@ Offline `bats` test harness for the one-command portal deploy orchestrator
 ## Prerequisites
 
 [Bats](https://github.com/bats-core/bats-core) (Bash Automated Testing System),
-version 1.5+ (`registry_enforcement.bats`, `build_fleet_nat.bats`, `setup_account.bats` and the trusted-account, region and usecase/data files call `bats_require_minimum_version 1.5.0` and use `run --separate-stderr`, and `fresh_account_preflight.bats` and `host_preflight.bats` call it too; `harness.bats` and `cdk_context_guard.bats` still run on 1.2). Distribution packages can be older; check `bats --version` and install from source if it is below 1.5.
+version 1.5+ (`registry_enforcement.bats`, `build_fleet_nat.bats`, `setup_account.bats` and the trusted-account, region and usecase/data files call `bats_require_minimum_version 1.5.0` and use `run --separate-stderr`, and `fresh_account_preflight.bats` and `host_preflight.bats` call it too; `harness.bats`, `cdk_context_guard.bats` and `add_usecase_to_data_account.bats` still run on 1.2). Distribution packages can be older; check `bats --version` and install from source if it is below 1.5.
 
 ```bash
 # macOS
@@ -27,7 +27,7 @@ bats harness.bats      # self-tests for the harness itself
 bats .                 # run every *.bats file in this directory
 ```
 
-No CI workflow runs this suite yet; run it locally before changing a deploy script. `harness.bats` and the trusted-account, region, usecase/data, fresh-account preflight and host preflight files scrub the AWS environment themselves in their setup (`portal_scrub_aws_env`) and refuse to run unless the tools resolve to the stubs (`portal_require_stubbed_tools`). None of the files needs Docker: `docker` is stubbed, and the fresh-account preflight tests that need it absent run on a `PATH` without any `docker`.
+A CI workflow runs one file of this suite: "Build gate suites" runs `add_usecase_to_data_account.bats`. No workflow runs the other files yet; run the suite locally before changing a deploy script. `harness.bats` and the trusted-account, region, usecase/data, fresh-account preflight and host preflight files scrub the AWS environment themselves in their setup (`portal_scrub_aws_env`) and refuse to run unless the tools resolve to the stubs (`portal_require_stubbed_tools`). None of the files needs Docker: `docker` is stubbed, and the fresh-account preflight tests that need it absent run on a `PATH` without any `docker`.
 
 ## Layout
 
@@ -51,6 +51,7 @@ No CI workflow runs this suite yet; run it locally before changing a deploy scri
 | `setup_account.bats` | `iam/setup-account.sh`, the administrator's one-time least-privilege setup, against its own stateful fake `aws` (IAM policies, versions and roles) and a recording `cdk`: argument checks, the tags it adds to the KMS keys and network resources of earlier `EdgeCVPortal*` stacks in the Portal Account, the policies each account kind creates with the account and region filled in, the bootstrap with the execution policies, the installer role, re-runs (unchanged, changed and five-version policies), the `DDASageMakerExecutionRole` boundary, `--name-suffix`, `--no-installer-role`, `--dry-run` and a failed or missing `cdk`. It does not use `test_helper.bash`. |
 | `sagemaker_role_buckets.bats` | `deploy-account-role.sh single-account` against its own stateful fake `aws`: `DDASageMakerExecutionRole` gets `PortalManagedBucketAccess` (its S3 actions under the `dda-portal:managed` tag condition), the boundary file allows that statement, and a boundary from an earlier release is brought up to the file (kept when equal, the oldest version deleted at five, reported when the identity may not update or read it). |
 | `plugin_build_images.bats` | `plugin-build-images/build-and-push.sh`, which builds and pushes the Node Designer's per-architecture plugin build images, against the stub `aws` and `docker`: `arm64_nvidia` is built from `Dockerfile.arm64_jp7` for `linux/arm64` and pushed under its own tag, the other architectures from `Dockerfile.<arch>` as before, all seven without an argument, and an unknown architecture stops before the login. |
+| `add_usecase_to_data_account.bats` | `infrastructure/add-usecase-to-data-account.sh`, which adds a use case account to the policy of a Data Account bucket, against its own fake `aws` that keeps each bucket's policy: a read of the policy that is refused, throttled or cut off, an empty answer, and a bucket that does not exist stop the script before it writes, so that a bucket keeps its policy; a bucket whose read answers `NoSuchBucketPolicy` gets a new policy, also where the operator has set the AWS CLI's error format to `json`, `yaml`, `text` or `table`; and a policy that a bucket has keeps its other statements. The three tests that change a policy need `jq`, as the script does, and skip without it. It does not use `test_helper.bash`. |
 
 ## Using the harness in a test
 

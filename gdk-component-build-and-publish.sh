@@ -699,6 +699,14 @@ if [ "$BUILD_INFERENCE_UPLOADER" = "y" ] || [ "$BUILD_INFERENCE_UPLOADER" = "Y" 
         echo "Full log saved to: $INFERENCE_LOG"
         echo ""
         echo "You can run ./build-inference-uploader.sh later to retry"
+        # The script was asked for both components and ends with status 1
+        # when it has published only one of them. It went on from here,
+        # printed "All components built and published successfully!" and
+        # ended with status 0.
+        echo ""
+        echo "✗ ${COMPONENT_NAME} was published, but the InferenceUploader was not: its build failed (see above)."
+        echo "  The LocalServer needs no new build."
+        exit 1
     fi
 else
     echo ""
