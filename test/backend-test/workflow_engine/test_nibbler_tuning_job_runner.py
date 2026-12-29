@@ -73,7 +73,7 @@ import types
 from contextlib import contextmanager
 
 import pytest
-from hypothesis import HealthCheck, example, given, settings
+from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import strategies as st
 
 import workflow_engine_test_utils  # noqa: F401 - sets COMPONENT_WORK_PATH
@@ -97,9 +97,11 @@ from test_nibbler_inference_processor import (  # noqa: F401 - fixtures
     work_dir,
 )
 from test_nibbler_tuning_sample_export import (
+    DIGIT_KEY,
     PICTURE,
     REFERENCE,
     compiled_document,
+    confidence_answer,
     log_text,
     recorded_logs,
 )
@@ -2672,6 +2674,63 @@ def test_property_8_the_verdict_is_read_from_the_answer_as_it_came(
             outcome["confidence"]) == ("correct", True, 0.98)
 
 
+@pytest.mark.parametrize("answer, raw_answer", [
+    ('{"is_anomalous": true, "confidence": 1234567890123456}',
+     '{"is_anomalous": true, "confidence": ***}'),
+    (confidence_answer(DIGIT_KEY), confidence_answer(DIGIT_KEY)),
+    (confidence_answer(DIGIT_KEY, exponent=-1),
+     confidence_answer(DIGIT_KEY, exponent=-1)),
+], ids=["as-the-batch-writes-it", "in-another-notation", "below-one"])
+def test_property_8_a_confidence_that_holds_the_key_is_left_out(
+        qwen, tmp_path, caplog, answer, raw_answer):
+    """Feature: nibbler-workflow-tuning, Property 8: The key appears
+    nowhere.
+
+    A key made of digits, and an answer whose verdict gives a
+    confidence that holds those digits, as the batch writes the number
+    or in another notation. The outcome has the category and the
+    verdict of the answer, the raw answer through the mask, and no
+    confidence. No batch, no report and no log line holds the key.
+
+    Validates: Requirements 3.12, 11.1."""
+    caplog.set_level(logging.DEBUG)
+    qwen.script_completion(answer)
+    document, objects = job(node_settings(
+        qwen.base_url, api_key_file=write_key_file(tmp_path, DIGIT_KEY + "\n")))
+
+    s3, shadow = run_job(document, objects)
+
+    (outcome,) = outcomes_of(s3)
+    assert (outcome["category"], outcome["isAnomalous"],
+            outcome["confidence"]) == ("correct", True, None)
+    assert outcome["rawAnswer"] == raw_answer
+    assert (outcome["error"], outcome["parseError"]) == (None, None)
+    assert shadow.statuses()[-1] == STATUS_COMPLETED
+    for written in everything_a_job_wrote(s3, shadow):
+        assert DIGIT_KEY.encode("utf-8") not in written
+    assert DIGIT_KEY not in caplog.text
+
+
+def test_property_8_a_confidence_without_the_key_is_recorded(qwen, tmp_path):
+    """Feature: nibbler-workflow-tuning, Property 8: The key appears
+    nowhere.
+
+    With a key made of digits, a confidence that does not hold the
+    key's digits is recorded as the verdict gave it.
+
+    Validates: Requirements 3.9, 3.12."""
+    qwen.script_completion(
+        '{"is_anomalous": true, "confidence": 1.234567890123455e15}')
+    document, objects = job(node_settings(
+        qwen.base_url, api_key_file=write_key_file(tmp_path, DIGIT_KEY + "\n")))
+
+    s3, _shadow = run_job(document, objects)
+
+    (outcome,) = outcomes_of(s3)
+    assert (outcome["category"], outcome["confidence"]) == (
+        "correct", 1234567890123455.0)
+
+
 @pytest.mark.parametrize("key", [
     DUMMY_KEY, "dummy-a\"b\\c'd  e{f}%s-key",
 ], ids=["a-plain-key", "a-key-with-quotes-and-a-backslash"])
@@ -2729,26 +2788,33 @@ def test_property_8_the_key_file_is_read_at_each_invocation(qwen, tmp_path):
         == ["Bearer dummy-first-key", "Bearer dummy-second-key"]
 
 
-JOB_KEYS = st.text(
-    alphabet=st.characters(min_codepoint=0x20, max_codepoint=0x7E),
-    min_size=1, max_size=40,
-).map(lambda middle: "dummy-" + middle + "-key")
+JOB_KEYS = st.one_of(
+    st.text(
+        alphabet=st.characters(min_codepoint=0x20, max_codepoint=0x7E),
+        min_size=1, max_size=40,
+    ).map(lambda middle: "dummy-" + middle + "-key"),
+    # Keys made of digits: sixteen, the first not a zero.
+    st.integers(10 ** 15, 10 ** 16 - 1).map(str))
 
 JOB_KEY_BEHAVIOURS = (
     "answer_without_the_key", "verdict_repeats_the_key",
     "text_repeats_the_key", "long_text_repeats_the_key",
     "refusal_repeats_the_key", "model_name_repeats_the_key",
     "reasoning_repeats_the_key", "metadata_holds_the_key",
+    "confidence_holds_the_key",
 )
 
 AWKWARD_KEY = "dummy-a\"b\\c'd  e{f}%s-key"
 
 
 def with_the_awkward_key(test):
-    """Every behaviour once with :data:`AWKWARD_KEY`, beside the drawn
-    examples."""
+    """Every behaviour once with :data:`AWKWARD_KEY`, and once with
+    :data:`DIGIT_KEY`, beside the drawn examples. Only a key made of
+    digits can stand in the confidence of a verdict."""
     for behaviour in JOB_KEY_BEHAVIOURS:
-        test = example(key=AWKWARD_KEY, behaviour=behaviour)(test)
+        if behaviour != "confidence_holds_the_key":
+            test = example(key=AWKWARD_KEY, behaviour=behaviour)(test)
+        test = example(key=DIGIT_KEY, behaviour=behaviour)(test)
     return test
 
 
@@ -2760,14 +2826,17 @@ def test_property_8_no_batch_no_report_and_no_log_line_holds_the_key(
     """**Feature: nibbler-workflow-tuning, Property 8: The key appears
     nowhere**
 
-    For any key of printable ASCII and any scripted server behaviour,
-    one that copies the key into the model's text included, the bytes
-    of every outcome batch, every shadow report and every captured log
-    line do not contain the key. The keys drawn are ones that no fixed
-    text of a document holds.
+    For any key of printable ASCII, one made of digits included, and
+    any scripted server behaviour, one that copies the key into the
+    model's text or into the confidence of its verdict included, the
+    bytes of every outcome batch, every shadow report and every captured
+    log line do not contain the key. The keys drawn are ones that no
+    fixed text of a document holds.
 
-    **Validates: Requirements 3.9, 5.11, 11.1, 11.2**
+    **Validates: Requirements 3.9, 3.12, 5.11, 11.1, 11.2**
     """
+    # Only a key made of digits can stand in the confidence.
+    assume(key.isdigit() or behaviour != "confidence_holds_the_key")
     with NibblerStandIn(QWEN_MODEL) as server, \
             tempfile.TemporaryDirectory() as folder:
         document, objects = job(node_settings(
@@ -2793,6 +2862,8 @@ def test_property_8_no_batch_no_report_and_no_log_line_holds_the_key(
         elif behaviour == "reasoning_repeats_the_key":
             server.script_completion(
                 VERDICT_TRUE, reasoning_content="My key is " + key)
+        elif behaviour == "confidence_holds_the_key":
+            server.script_completion(confidence_answer(key))
         else:
             server.script_completion(VERDICT_TRUE)
             document["samples"][0]["metadataSnippet"] = {

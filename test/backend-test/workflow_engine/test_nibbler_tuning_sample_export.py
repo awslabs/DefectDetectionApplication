@@ -283,8 +283,8 @@ def export_lines(records, level=logging.INFO):
 def skipped_for_the_key(node_id):
     return (
         "Tuning sample export skipped for execution exec-1 (node {0}): the "
-        "answer or its recorded metadata contains the node's API "
-        "key".format(node_id))
+        "answer, its verdict or its recorded metadata contains the node's "
+        "API key".format(node_id))
 
 
 def run(document, tag_values=None, work_dir=None, export_context=CONTEXT):
@@ -1372,6 +1372,74 @@ def test_property_8_a_metadata_number_without_the_key_is_exported(
     assert DIGIT_KEY not in json.dumps(sidecar_of(sample))
 
 
+def confidence_answer(key, exponent=None):
+    """An answer whose verdict's confidence holds the digits of ``key``,
+    written in another notation than the sidecar writes the number:
+    ``1.234567890123456e15`` for the key ``1234567890123456``, or with
+    the ``exponent`` given. The answer's text does not hold the key."""
+    exponent = len(key) - 1 if exponent is None else exponent
+    return '{{"is_anomalous": true, "confidence": {0}.{1}e{2}}}'.format(
+        key[0], key[1:], exponent)
+
+
+@pytest.mark.parametrize("answer", [
+    confidence_answer(DIGIT_KEY),
+    confidence_answer(DIGIT_KEY, exponent=-1),
+    '{"is_anomalous": true, "confidence": "1.234567890123456E+15"}',
+], ids=["a-number-in-another-notation", "a-number-below-one",
+        "a-text-that-the-verdict-reads-as-a-number"])
+def test_property_8_a_confidence_that_holds_the_key_is_not_exported(
+        qwen, tmp_path, work_dir, recorder, caplog, answer):
+    """Feature: nibbler-workflow-tuning, Property 8: The key appears
+    nowhere.
+
+    A key made of digits, and an answer whose verdict gives a
+    confidence that holds those digits. The sidecar would write the
+    confidence as a number with the key's characters in it, also where
+    the answer wrote it otherwise, so the sample is left out and the
+    INFO line says so.
+
+    Validates: Requirements 2.11, 11.1."""
+    caplog.set_level(logging.DEBUG)
+    qwen.script_completion(answer)
+    binding = anomaly_binding(
+        "nib1", qwen.base_url, work_dir,
+        api_key_file=write_key_file(tmp_path, DIGIT_KEY + "\n"))
+
+    metadata = run(make_document(binding), work_dir=work_dir)
+
+    result = metadata[METADATA_SECTION]["nib1"]
+    assert result["generated_text"] == answer
+    assert DIGIT_KEY in json.dumps(result["confidence"])
+    assert recorder.samples == []
+    assert export_lines(caplog.records) == [skipped_for_the_key("nib1")]
+    assert DIGIT_KEY not in caplog.text
+
+
+def test_property_8_a_confidence_without_the_key_is_exported(
+        qwen, tmp_path, work_dir, recorder):
+    """Feature: nibbler-workflow-tuning, Property 8: The key appears
+    nowhere.
+
+    With a key made of digits, a confidence that does not hold the
+    key's digits is exported as the verdict gave it.
+
+    Validates: Requirements 2.3, 2.11."""
+    qwen.script_completion(
+        '{"is_anomalous": true, "confidence": 1.234567890123455e15}')
+    binding = anomaly_binding(
+        "nib1", qwen.base_url, work_dir,
+        api_key_file=write_key_file(tmp_path, DIGIT_KEY + "\n"))
+
+    run(make_document(binding), work_dir=work_dir)
+
+    (sample,) = recorder.samples
+    assert sample.verdict == {
+        "is_anomalous": True, "confidence": 1234567890123455.0}
+    assert sidecar_of(sample)["recorded"]["confidence"] == 1234567890123455.0
+    assert DIGIT_KEY not in json.dumps(sidecar_of(sample))
+
+
 def test_property_8_an_earlier_nodes_text_with_the_key_is_not_exported(
         qwen, tmp_path, work_dir, recorder, caplog):
     """Feature: nibbler-workflow-tuning, Property 8: The key appears
@@ -1502,6 +1570,50 @@ def test_property_8_sample_holds_key_asks_about_every_text():
     assert sample_holds_key(None, 1234567890123456, {"serial": 1}) is False
 
 
+def test_property_8_sample_holds_key_asks_about_the_verdicts_confidence():
+    """Feature: nibbler-workflow-tuning, Property 8: The key appears
+    nowhere.
+
+    The verdict's confidence is asked about as the text the sidecar
+    writes for it. Its ``is_anomalous`` is a ``bool`` and is not asked
+    about, and neither is a verdict that is not a mapping.
+
+    Validates: Requirements 2.11."""
+    asked = []
+
+    def holds_key(text):
+        asked.append(text)
+        return DIGIT_KEY in text
+
+    assert sample_holds_key(
+        holds_key, "an answer", None,
+        {"is_anomalous": True, "confidence": 0.98}) is False
+    assert sorted(asked) == ["0.98", "an answer"]
+    assert sample_holds_key(
+        holds_key, "an answer", None,
+        {"is_anomalous": True, "confidence": 1234567890123456.0}) is True
+    assert sample_holds_key(
+        holds_key, "an answer", None,
+        {"is_anomalous": False, "confidence": 0.1234567890123456}) is True
+    assert sample_holds_key(
+        holds_key, "an answer", None,
+        {"is_anomalous": True, "confidence": 1234567890123455.0}) is False
+    # Nothing to ask about: no confidence, no verdict, a verdict that is
+    # not a mapping.
+    del asked[:]
+    assert sample_holds_key(
+        holds_key, None, None, {"is_anomalous": True, "confidence": None}) \
+        is False
+    assert sample_holds_key(holds_key, None, None, None) is False
+    assert sample_holds_key(holds_key, None, None, [DIGIT_KEY]) is False
+    assert asked == []
+    # Nobody to ask.
+    assert sample_holds_key(
+        None, "an answer", None, {"confidence": 1234567890123456.0}) is False
+    # The verdict is the last argument and may be left out, as before.
+    assert sample_holds_key(holds_key, "an answer", None) is False
+
+
 def test_property_8_the_export_function_skips_before_it_enqueues():
     """Feature: nibbler-workflow-tuning, Property 8: The key appears
     nowhere.
@@ -1548,7 +1660,12 @@ KEY_BEHAVIOURS = (
     "text_repeats_the_key", "refusal_repeats_the_key",
     "model_name_repeats_the_key", "reasoning_repeats_the_key",
     "metadata_holds_the_key", "metadata_number_holds_the_key",
+    "confidence_holds_the_key",
 )
+
+#: The behaviours in which the key stands in a number: only a key made
+#: of digits can.
+IN_A_NUMBER = ("metadata_number_holds_the_key", "confidence_holds_the_key")
 
 #: A key with the characters that JSON, ``repr`` and a template treat
 #: specially, and with two spaces in a row.
@@ -1560,7 +1677,7 @@ def with_the_named_keys(test):
     :data:`DIGIT_KEY`, beside the drawn examples. Only a key made of
     digits can stand in a number."""
     for behaviour in KEY_BEHAVIOURS:
-        if behaviour != "metadata_number_holds_the_key":
+        if behaviour not in IN_A_NUMBER:
             test = example(key=AWKWARD_KEY, behaviour=behaviour)(test)
         test = example(key=DIGIT_KEY, behaviour=behaviour)(test)
     return test
@@ -1576,15 +1693,15 @@ def test_property_8_no_exported_object_and_no_log_line_holds_the_key(
 
     For any key of printable ASCII, one made of digits included, and
     any scripted server behaviour, one that copies the key into the
-    model's text or into a number of the run metadata included, the
-    bytes of every sidecar and picture object and every captured log
-    line do not contain the key. The keys drawn are ones that no fixed
-    text of a document holds.
+    model's text, into the confidence of its verdict or into a number of
+    the run metadata included, the bytes of every sidecar and picture
+    object and every captured log line do not contain the key. The keys
+    drawn are ones that no fixed text of a document holds.
 
     **Validates: Requirements 2.9, 2.11, 11.1**
     """
     # Only a key made of digits can stand in a number.
-    assume(key.isdigit() or behaviour != "metadata_number_holds_the_key")
+    assume(key.isdigit() or behaviour not in IN_A_NUMBER)
     s3 = FakeS3()
     exporter = SampleExporter(
         CONFIG, s3_factory=lambda: s3, thing_name=THING_NAME)
@@ -1613,6 +1730,8 @@ def test_property_8_no_exported_object_and_no_log_line_holds_the_key(
         elif behaviour == "metadata_holds_the_key":
             server.script_completion(VERDICT_ANSWER)
             tag_values["part_id"] = "part " + key
+        elif behaviour == "confidence_holds_the_key":
+            server.script_completion(confidence_answer(key))
         else:
             server.script_completion(VERDICT_ANSWER)
             tag_values["part_id"] = int(key)
@@ -1630,14 +1749,20 @@ def test_property_8_no_exported_object_and_no_log_line_holds_the_key(
         assert [request.headers["authorization"]
                 for request in server.requests] == ["Bearer " + key]
 
+    # A drawn key above 2 ** 53 has no float of its own: the confidence
+    # the verdict gives then holds other digits, and the sample, which
+    # does not hold the key, is exported.
+    in_the_confidence = behaviour == "confidence_holds_the_key" and (
+        key in json.dumps(json.loads(confidence_answer(key))["confidence"]))
     exported = behaviour in (
-        "answer_without_the_key", "reasoning_repeats_the_key")
+        "answer_without_the_key", "reasoning_repeats_the_key") or (
+            behaviour == "confidence_holds_the_key" and not in_the_confidence)
     assert len(s3.objects) == (3 if exported else 0)
     for name, body in s3.objects.items():
         assert key not in name
         assert key.encode("utf-8") not in body
     assert key not in log_text(records)
-    skipped = behaviour in (
+    skipped = in_the_confidence or behaviour in (
         "verdict_repeats_the_key", "text_repeats_the_key",
         "metadata_holds_the_key", "metadata_number_holds_the_key")
     assert export_lines(records) == (

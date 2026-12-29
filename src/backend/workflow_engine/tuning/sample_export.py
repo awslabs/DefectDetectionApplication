@@ -41,9 +41,9 @@ A ``nibbler_inference`` node in Anomaly_Mode exports as an
 ``llm_inference`` node does (:func:`export_nibbler_sample`): one sample
 for an answered invocation whose request carried a picture, with the
 sidecar keys of an ``llm_inference`` sample. Its fingerprint is the
-node's own (``nibbler_prompt_fingerprint``), and a sample whose answer
-or metadata snippet holds the node's API key is not exported
-(:func:`sample_holds_key`).
+node's own (``nibbler_prompt_fingerprint``), and a sample whose answer,
+verdict's confidence or metadata snippet holds the node's API key is not
+exported (:func:`sample_holds_key`).
 
 Design constraints this module implements literally:
 
@@ -1361,14 +1361,18 @@ def sample_holds_key(
     holds_key: Optional[Callable[[str], bool]],
     answer: Any,
     snippet: Any,
+    verdict: Any = None,
 ) -> bool:
-    """True when the answer of a sample, or a text or a number of its
-    metadata snippet, holds the node's API key.
+    """True when the answer of a sample, the confidence of its verdict,
+    or a text or a number of its metadata snippet holds the node's API
+    key.
 
     ``holds_key(text)`` says whether ``text`` holds the key. The caller
     makes it, so the key itself is never an argument of this module.
     Without one nothing is asked and the result is false. ``answer`` is
-    asked when it is a string or a number. ``snippet`` is walked through
+    asked when it is a string or a number. ``verdict`` is the verdict the
+    sample records: its ``confidence`` is asked, and its
+    ``is_anomalous``, a ``bool``, is not. ``snippet`` is walked through
     its mappings and lists, and every key and every value that is a
     string or a number is asked. A number is asked as the text the
     sidecar writes for it (:func:`_key_check_text`), so a key made of
@@ -1379,6 +1383,10 @@ def sample_holds_key(
     text = _key_check_text(answer)
     if text is not None and holds_key(text):
         return True
+    if isinstance(verdict, Mapping):
+        text = _key_check_text(verdict.get("confidence"))
+        if text is not None and holds_key(text):
+            return True
     pending: List[Any] = [snippet]
     while pending:
         item = pending.pop()
@@ -1420,9 +1428,9 @@ def export_nibbler_sample(
     fingerprint, ``nibbler_prompt_fingerprint`` over ``parameters``.
 
     ``holds_key`` (see :func:`sample_holds_key`) is the node's check for
-    its API key. A sample whose answer or metadata snippet holds the key
-    is not exported: one INFO line names the execution and the node, and
-    never the key.
+    its API key. A sample whose answer, verdict or metadata snippet holds
+    the key is not exported: one INFO line names the execution and the
+    node, and never the key.
     """
     try:
         exporter = exporter if exporter is not None else sample_exporter()
@@ -1440,11 +1448,11 @@ def export_nibbler_sample(
         )
         snippet = metadata_snippet(
             parameters.get("prompt_template"), metadata)
-        if sample_holds_key(holds_key, answer, snippet):
+        if sample_holds_key(holds_key, answer, snippet, verdict):
             logger.info(
                 "Tuning sample export skipped for execution %s (node %s): "
-                "the answer or its recorded metadata contains the node's "
-                "API key", context.execution_id, node_id)
+                "the answer, its verdict or its recorded metadata contains "
+                "the node's API key", context.execution_id, node_id)
             return
         exporter.enqueue(ExportedSample(
             workflow_id=context.workflow_id,

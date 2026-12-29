@@ -517,6 +517,16 @@ NUMBER_CASES = {
         metadata={"part_id": {"seen": [7, [1234567890123456]]}}),
     "an-answer-that-is-a-number": dict(
         outcome=answered(1234567890123456)),
+    # The recorded confidence of the verdict, which the answer wrote in
+    # another notation than the sidecar writes the number.
+    "a-confidence": dict(
+        outcome=answered(
+            '{"is_anomalous": true, "confidence": 1.234567890123456e15}',
+            confidence=1234567890123456.0)),
+    "a-confidence-below-one": dict(
+        outcome=answered(
+            '{"is_anomalous": true, "confidence": 1.234567890123456e-1}',
+            confidence=0.1234567890123456)),
 }
 
 
@@ -528,11 +538,11 @@ def test_property_9_an_execution_with_the_key_in_a_number_is_skipped(
     Nibbler run by the local node's rules.
 
     The node's key file holds a key made of digits. A number of the
-    recorded metadata that the sample would carry, or an answer that
-    was recorded as a number, holds those digits. The sidecar would
-    write the number with the key's characters in it, so the execution
-    is skipped under the reason ``answer_holds_api_key``, as it is for a
-    text.
+    recorded metadata that the sample would carry, an answer that was
+    recorded as a number, or the recorded confidence of the verdict
+    holds those digits. The sidecar would write the number with the
+    key's characters in it, so the execution is skipped under the reason
+    ``answer_holds_api_key``, as it is for a text.
 
     Validates: Requirements 6.8, 11.1."""
     caplog.set_level(logging.DEBUG)

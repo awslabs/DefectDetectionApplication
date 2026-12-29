@@ -69,7 +69,8 @@ takes the steps above unchanged:
   node: the key file is read on this device at each invocation, the
   timeout is the node's, and a failure has the node's own reason with
   the key replaced by ``***``. The raw answer is recorded through the
-  same mask, and the verdict is parsed from the answer as it came.
+  same mask, and the verdict is parsed from the answer as it came. A
+  confidence that holds the key is left out of the outcome.
 - **The settings** (:meth:`JobRunner._resolve_nibbler_parameters`) are
   the defaults of the node's catalog descriptor, as the compiler lays
   them under the binding of a run, then the manifest's without the
@@ -138,6 +139,7 @@ from workflow_engine.tuning.backfill import tunable_nodes
 from workflow_engine.tuning.sample_export import (
     THING_NAME_ENV,
     ExportConfig,
+    _key_check_text,
     sample_exporter,
 )
 from workflow_engine.vendor.workflow_core.anomaly_invocation import (
@@ -1086,9 +1088,10 @@ class JobRunner:
         connect to the server, which :meth:`_execute` counts for the
         early stop. The raw answer is recorded with the key replaced
         where the answer repeats it; the verdict is parsed from the
-        answer as it came. An answer without a verdict is a
-        ``parse_failure`` with the node's own reason, built from the
-        raw answer as it is recorded.
+        answer as it came, and its confidence is left out, ``None``,
+        when the text the batch writes for it holds the key. An answer
+        without a verdict is a ``parse_failure`` with the node's own
+        reason, built from the raw answer as it is recorded.
         """
         outcome: Dict[str, Any] = {
             "sampleId": sample.sample_id,
@@ -1166,7 +1169,14 @@ class JobRunner:
             return outcome, False
         outcome["category"] = categorize_outcome(sample.label, verdict, None)
         outcome["isAnomalous"] = bool(verdict.get("is_anomalous"))
-        outcome["confidence"] = verdict.get("confidence")
+        confidence = verdict.get("confidence")
+        written = _key_check_text(confidence)
+        if written is not None and mask(written) != written:
+            # The confidence, as the batch writes it, holds the key. The
+            # outcome has none, as an outcome without a verdict; neither
+            # the category nor the Score_Summary reads it.
+            confidence = None
+        outcome["confidence"] = confidence
         outcome["error"] = None
         outcome["parseError"] = None
         return outcome, False

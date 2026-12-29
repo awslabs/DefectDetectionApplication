@@ -53,8 +53,8 @@ A ``nibbler_inference`` node in Anomaly_Mode is read from the
 ``llm_inference`` rule, with the node's own fingerprint. Two things are
 its own: a node with ``send_images`` unchecked exports nothing, because
 the model did not see the persisted frames; and an execution whose
-recorded answer or metadata holds the API key that the node's key file
-holds now is skipped (:data:`SKIP_ANSWER_HOLDS_API_KEY`).
+recorded answer, confidence or metadata holds the API key that the
+node's key file holds now is skipped (:data:`SKIP_ANSWER_HOLDS_API_KEY`).
 
 Containment (Requirements 11.1-11.3): the whole walk is read-only —
 registrations, executions, run metadata and node frames are only read,
@@ -187,10 +187,10 @@ SKIP_REASONS = (
 SKIP_DOCUMENT_REFERENCE = "document_reference_not_persisted"
 SKIP_REFERENCE_FRAME_MISSING = "reference_frame_missing"
 
-#: Skip reason of a ``nibbler_inference`` run whose recorded answer, or
-#: whose recorded metadata that the sample would carry, holds the API key
-#: that the node's key file holds when the backfill runs. Counted in the
-#: summary like the reasons above.
+#: Skip reason of a ``nibbler_inference`` run whose recorded answer, whose
+#: recorded confidence, or whose recorded metadata that the sample would
+#: carry, holds the API key that the node's key file holds when the
+#: backfill runs. Counted in the summary like the reasons above.
 SKIP_ANSWER_HOLDS_API_KEY = "answer_holds_api_key"
 
 #: Queue-pacing bounds. The exporter's queue is deliberately small (200
@@ -452,10 +452,10 @@ def build_sample(
     fingerprint is ``nibbler_prompt_fingerprint`` of the registered
     settings. A node with ``send_images`` unchecked gives no sample and
     ``missing_input``, before any frame is read: its frames are
-    persisted, but the model never saw them. And an entry whose answer
-    or snippet holds the key of the node's key file gives no sample and
-    :data:`SKIP_ANSWER_HOLDS_API_KEY`; a key file that cannot be read
-    leaves that comparison out.
+    persisted, but the model never saw them. And an entry whose answer,
+    recorded confidence or snippet holds the key of the node's key file
+    gives no sample and :data:`SKIP_ANSWER_HOLDS_API_KEY`; a key file
+    that cannot be read leaves that comparison out.
     """
     if outcome.get("error") or outcome.get("outcome") == "error":
         return None, SKIP_ERROR_OUTCOME
@@ -543,7 +543,7 @@ def build_sample(
     if nibbler:
         api_key = _nibbler_api_key(node.parameters)
         if api_key and sample_holds_key(
-                lambda text: api_key in text, answer, snippet):
+                lambda text: api_key in text, answer, snippet, verdict):
             return None, SKIP_ANSWER_HOLDS_API_KEY
     inspection_fields: Dict[str, Any] = {}
     if inspection:

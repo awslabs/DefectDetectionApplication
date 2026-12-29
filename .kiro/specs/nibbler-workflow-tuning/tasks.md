@@ -57,7 +57,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `anomaly_invocation.py`: `fingerprint_payload(payload)` after `prompt_fingerprint`, which is not edited. In `nibbler_invocation.py`: `nibbler_prompt_fingerprint(prompt_set)` after `resolve_nibbler_reasoning_effort`, with no new top-level import. Re-vendor (task 2.2).
     - In the test file of task 2.3: for `nibbler_prompt_fingerprint`, absent equals default for `max_tokens` and `reasoning_effort`, a blank system prompt equals none, `prompt` and `prompt_template` are one field, and a change of one resolved field changes the fingerprint; for `prompt_fingerprint`, digests pinned as literals, a `reasoning_effort` key is ignored, and `fingerprint_payload` of the three-field payload equals it.
 
-- [ ] 3. Device export
+- [x] 3. Device export
   - [x] 3.1 Extract the request path of the processor
     - In `src/backend/workflow_engine/nibbler_inference.py`: the new exceptions `NibblerConnectError` and `NibblerInvocationFailed(reason, connect_failed=False)`, the new function `no_verdict_reason(text)`, and the new function `invoke_nibbler(invocation, parameters, invoker=None, notice_sink=None)` returning `(answer, mask)`, cut out of `NibblerInferenceProcessor._run_one` as the design describes; `_run_one` calls them. No result, log line or request changes.
     - `test/backend-test/workflow_engine/test_nibbler_inference_processor.py` passes unchanged, the import-surface case included. No test file changes in this task.
@@ -87,7 +87,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 2.11, 6.8**
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_sample_export.py`: the test of the function asks about numbers; a run whose recorded metadata holds a number with the digits of a key made of digits exports nothing and logs the INFO line; the property test also draws keys made of digits and a number of the metadata that holds one. In `test/backend-test/workflow_engine/test_nibbler_tuning_backfill.py`: an execution whose recorded metadata holds such a number, or whose answer was recorded as one, is skipped under `answer_holds_api_key`. In both files a number that does not hold the key's digits is exported as the number it is. A dummy key made of digits has 16 digits.
     - _Requirements: 2.11, 6.8_
-  - [ ] 3.7 Compare the verdict's confidence with the key as well
+  - [x] 3.7 Compare the verdict's confidence with the key as well
     - Finding R3 of the second review. In `src/backend/workflow_engine/tuning/sample_export.py`, `sample_holds_key` gains a last argument `verdict` and asks about its `confidence` as the text the sidecar writes for it; `export_nibbler_sample` passes its verdict, and its INFO line names the verdict. In `src/backend/workflow_engine/tuning/backfill.py`, `build_sample` passes the verdict it records.
     - **Property 8: The key appears nowhere** (device export side)
     - **Property 9: Backfill pairs a Nibbler run by the local node's rules**
@@ -95,7 +95,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_sample_export.py`: an answer whose verdict's confidence holds the digits of a key made of digits exports nothing and logs the INFO line, also when the answer writes the number in another notation than the sidecar does; the test of the function asks about the confidence and not about `is_anomalous`; the property test draws a behaviour in which the confidence holds the key. In `test/backend-test/workflow_engine/test_nibbler_tuning_backfill.py`: such an execution is skipped under `answer_holds_api_key`, and a confidence without the key's digits is exported as it is.
     - _Requirements: 2.11, 6.8_
 
-- [ ] 4. Device score job
+- [x] 4. Device score job
   - [x] 4.1 Read the node type and resolve the four fields
     - In `src/backend/workflow_engine/tuning/job_runner.py`: `JobManifest.node_type` from `nodeType`, default `llm_inference`; `JobRunner.__init__(..., nibbler_invoker=None)`; `resolve_parameters` sends a Nibbler manifest to the new method `_resolve_nibbler_parameters`, which reads the Candidate's four fields under both spellings, applies a field only when its value is not null, and requires no `modelName`. Every other manifest takes the existing lines. Where the method takes the node's registered settings from is the work of task 4.6.
     - _Requirements: 3.5, 3.6, 3.10_
@@ -143,7 +143,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 3.5, 3.10, 3.11**
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py`, over a device database and the real query: a node that only other workflows hold fails the job as not registered, and nothing is sent; of two registrations of the workflow the job reads the one that the device runs, also when a superseded one comes first in the order of the query, and of two that the device runs the newer one; with the device's own watcher over two version folders, a job takes the server of the version that the watcher registered and not of the one it superseded, and fails as not registered when that version holds the node in freeform mode; a device that holds the workflow only in registrations with the status `superseded`, `removed` or `invalid` fails the job with the reason of its own, at `done` 0 and without a request. The fake registration of the helper `registered` has the status `registered`.
     - _Requirements: 3.5, 3.11_
-  - [ ] 4.9 Leave a confidence that holds the key out of an outcome
+  - [x] 4.9 Leave a confidence that holds the key out of an outcome
     - Finding R3 of the second review. In `_replay_nibbler` of `src/backend/workflow_engine/tuning/job_runner.py`, the outcome's `confidence` is null when the text the outcome batch writes for it holds the key, which the mask of `invoke_nibbler` tells.
     - **Property 8: The key appears nowhere** (score job side)
     - **Validates: Requirements 3.9, 3.12, 11.1**
