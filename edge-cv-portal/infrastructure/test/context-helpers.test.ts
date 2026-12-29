@@ -2,20 +2,23 @@
  * Example-level tests for the per-deployment LocalServer floor helpers of
  * `lib/context-helpers.ts` (car-assembly-check tasks 12.2 and 12.5; design §7,
  * DD9): the env-then-SSM context defaults and the floor-map parser, for the
- * Layout_Check key and the RF-DETR-Seg key, and the warning of a parameter
- * read that failed. Zero CDK imports, zero synth cost; the template
- * consequences are pinned by layout-check-infra.test.ts and
- * rfdetr-seg-infra.test.ts, the real app's reads by
- * floor-ssm-parameters.test.ts.
+ * Layout_Check key, the RF-DETR-Seg key and the Nibbler Inference key, and the
+ * warning of a parameter read that failed. Zero CDK imports, zero synth cost;
+ * the template consequences are pinned by layout-check-infra.test.ts,
+ * rfdetr-seg-infra.test.ts and nibbler-inference-floor-infra.test.ts, the real
+ * app's reads by floor-ssm-parameters.test.ts.
  */
 import {
   LAYOUT_CHECK_FLOOR_SSM_PARAMETER,
   MIN_VERSIONS_FLOOR_ARCHES,
+  NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
   RFDETR_SEG_FLOOR_SSM_PARAMETER,
   layoutCheckFloorDefault,
   minVersionsFloorDefault,
+  nibblerInferenceFloorDefault,
   parseLayoutCheckFloor,
   parseMinVersionsFloor,
+  parseNibblerInferenceFloor,
   rfDetrSegFloorDefault,
   ssmReadFailure,
 } from '../lib/context-helpers';
@@ -61,12 +64,28 @@ const DEFAULTS = [
     contextKey: 'rfdetrSegMinLocalServerVersions',
     withoutIt: 'the Portal gets the RF-DETR-Seg floor committed in lib/compute-stack.ts, whatever the parameter holds',
   },
+  {
+    name: 'nibblerInferenceFloorDefault',
+    fn: nibblerInferenceFloorDefault,
+    envVar: 'NIBBLER_INFERENCE_FLOOR',
+    parameter: NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER,
+    contextKey: 'nibblerInferenceMinLocalServerVersions',
+    withoutIt: 'the Portal gets no Nibbler Inference floor and refuses every workflow with a nibbler_inference node',
+  },
 ];
+
+/** The Lambda variable each floor ends up in, by the shell variable of its default. */
+const LAMBDA_VARIABLES: Record<string, string> = {
+  LAYOUT_CHECK_FLOOR: 'WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS',
+  RFDETR_SEG_FLOOR: 'WORKFLOW_RFDETR_SEG_MIN_LOCAL_SERVER_VERSIONS',
+  NIBBLER_INFERENCE_FLOOR: 'WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS',
+};
 
 describe('the floor SSM parameters', () => {
   test('carry the documented names', () => {
     expect(LAYOUT_CHECK_FLOOR_SSM_PARAMETER).toBe('/dda-portal/layout-check-min-local-server-versions');
     expect(RFDETR_SEG_FLOOR_SSM_PARAMETER).toBe('/dda-portal/rfdetr-seg-min-local-server-versions');
+    expect(NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER).toBe('/dda-portal/nibbler-inference-min-local-server-versions');
   });
 
   test('the accepted arch ids are the workflow_core ones', () => {
@@ -110,10 +129,8 @@ describe.each(DEFAULTS)('$name (env, then SSM)', ({ fn, envVar, parameter, conte
   });
 
   test('the Lambda variable name is not read', () => {
-    const lambdaVar =
-      envVar === 'LAYOUT_CHECK_FLOOR'
-        ? 'WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS'
-        : 'WORKFLOW_RFDETR_SEG_MIN_LOCAL_SERVER_VERSIONS';
+    const lambdaVar = LAMBDA_VARIABLES[envVar];
+    expect(lambdaVar).toMatch(/^WORKFLOW_[A-Z_]+_MIN_LOCAL_SERVER_VERSIONS$/);
     expect(fn({ [lambdaVar]: VALUE }, ssmFailing)).toBeUndefined();
   });
 
@@ -238,6 +255,41 @@ describe('parseLayoutCheckFloor', () => {
   test('the message names the offending entry', () => {
     expect(() => parseLayoutCheckFloor('{"arm64_jp9": "1.0.0"}')).toThrow(/arm64_jp9: "1\.0\.0"/);
     expect(() => parseLayoutCheckFloor('{"arm64_jp5": "1.0"}')).toThrow(/arm64_jp5: "1\.0"/);
+  });
+});
+
+describe('parseNibblerInferenceFloor', () => {
+  test('absent, null and blank resolve to {}', () => {
+    for (const value of [undefined, null, '', '  ']) {
+      expect(parseNibblerInferenceFloor(value)).toEqual({});
+    }
+  });
+
+  test("'{}' is {}", () => {
+    expect(parseNibblerInferenceFloor('{}')).toEqual({});
+  });
+
+  test('a valid map round-trips as a string and as an object', () => {
+    const floor = { arm64_nvidia: '1.0.3', x86_64: '1.0.60' };
+    expect(parseNibblerInferenceFloor(JSON.stringify(floor))).toEqual(floor);
+    expect(parseNibblerInferenceFloor(floor)).toEqual(floor);
+  });
+
+  test.each([
+    ['nonsense'],
+    ['[]'],
+    ['{"arm64_jp9": "1.0.0"}'],
+    ['{"arm64_nvidia": "1.0"}'],
+    [{ arm64_nvidia: 4 }],
+    [42],
+  ])('%p throws naming the key and the parameter', (value) => {
+    expect(() => parseNibblerInferenceFloor(value)).toThrow(/nibblerInferenceMinLocalServerVersions/);
+    expect(() => parseNibblerInferenceFloor(value)).toThrow(NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER);
+  });
+
+  test('the message names the offending entry', () => {
+    expect(() => parseNibblerInferenceFloor('{"arm64_jp9": "1.0.0"}')).toThrow(/arm64_jp9: "1\.0\.0"/);
+    expect(() => parseNibblerInferenceFloor('{"arm64_nvidia": "1.0"}')).toThrow(/arm64_nvidia: "1\.0"/);
   });
 });
 

@@ -447,3 +447,133 @@ describe("Property 4 (run-detection-visibility): model_inference preview precede
     });
   });
 });
+
+// --------------------------------------------------------------------------
+// Nibbler Inference: the text preview from metadata.nibbler[nodeId]
+// --------------------------------------------------------------------------
+
+describe("nibbler_inference preview", () => {
+  it("nibbler_inference is a previewable node type", () => {
+    expect(isOutputNode("nibbler_inference")).toBe(true);
+    expect(OUTPUT_NODE_TYPES.has("nibbler_inference")).toBe(true);
+  });
+
+  it("a terminal status with nibbler[nodeId].generated_text yields 'text' with the snippet rule", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom("success", "warning"),
+        fc.string({ minLength: 1, maxLength: SNIPPET_MAX_LENGTH * 3 }),
+        (status, generated) => {
+          const vm = previewViewModel({
+            ...baseArgs("nibbler_inference"),
+            statusEntry: { status },
+            metadata: { nibbler: { "node-1": { generated_text: generated } } },
+          });
+          expect(vm).toEqual({ kind: "text", text: snippet(generated) });
+        },
+      ),
+      { numRuns: NUM_RUNS },
+    );
+  });
+
+  it("cuts a long answer to 280 characters and an ellipsis", () => {
+    const generated = "a".repeat(SNIPPET_MAX_LENGTH + 20);
+    const vm = previewViewModel({
+      ...baseArgs("nibbler_inference"),
+      statusEntry: { status: "success" },
+      metadata: { nibbler: { "node-1": { generated_text: generated } } },
+    });
+    expect(vm).toEqual({
+      kind: "text",
+      text: `${"a".repeat(SNIPPET_MAX_LENGTH)}…`,
+    });
+  });
+
+  it("a missing, empty or malformed entry yields 'unavailable'", () => {
+    const cases: (Record<string, unknown> | undefined)[] = [
+      undefined,
+      {},
+      { nibbler: {} },
+      { nibbler: { "other-node": { generated_text: "not this node" } } },
+      { nibbler: { "node-1": { generated_text: "" } } },
+      { nibbler: { "node-1": { error: "the server did not answer" } } },
+      { nibbler: { "node-1": { generated_text: 7 } } },
+      { nibbler: { "node-1": "text" } },
+      { nibbler: { "node-1": null } },
+      { nibbler: "text" },
+      { nibbler: null },
+      { nibbler: [{ generated_text: "in a list" }] },
+      // The local node's section is not the Nibbler node's section.
+      { llm: { "node-1": { generated_text: "from the local node" } } },
+    ];
+    for (const metadata of cases) {
+      const vm = previewViewModel({
+        ...baseArgs("nibbler_inference"),
+        statusEntry: { status: "success" },
+        metadata,
+      });
+      expect(vm).toEqual({ kind: "unavailable" });
+    }
+  });
+
+  it("metadata in flight yields 'loading' and a failed request 'unavailable'", () => {
+    const metadata = { nibbler: { "node-1": { generated_text: "ready" } } };
+    expect(
+      previewViewModel({
+        ...baseArgs("nibbler_inference"),
+        statusEntry: { status: "success" },
+        metadata,
+        metadataLoading: true,
+      }),
+    ).toEqual({ kind: "loading" });
+    expect(
+      previewViewModel({
+        ...baseArgs("nibbler_inference"),
+        statusEntry: { status: "success" },
+        metadata,
+        metadataError: true,
+      }),
+    ).toEqual({ kind: "unavailable" });
+  });
+
+  it("a non-terminal status yields 'pending' and a failure the node's detail", () => {
+    const metadata = { nibbler: { "node-1": { generated_text: "ready" } } };
+    expect(
+      previewViewModel({
+        ...baseArgs("nibbler_inference"),
+        statusEntry: { status: "running" },
+        metadata,
+      }),
+    ).toEqual({ kind: "pending" });
+    expect(
+      previewViewModel({
+        ...baseArgs("nibbler_inference"),
+        statusEntry: {
+          status: "failure",
+          detail: "the Nibbler server did not answer within 60 s",
+        },
+        metadata,
+      }),
+    ).toEqual({
+      kind: "failure",
+      detail: "the Nibbler server did not answer within 60 s",
+    });
+  });
+
+  it("leaves the llm_inference preview reading the llm section only", () => {
+    expect(
+      previewViewModel({
+        ...baseArgs("llm_inference"),
+        statusEntry: { status: "success" },
+        metadata: { llm: { "node-1": { generated_text: "The part looks fine." } } },
+      }),
+    ).toEqual({ kind: "text", text: "The part looks fine." });
+    expect(
+      previewViewModel({
+        ...baseArgs("llm_inference"),
+        statusEntry: { status: "success" },
+        metadata: { nibbler: { "node-1": { generated_text: "from Nibbler" } } },
+      }),
+    ).toEqual({ kind: "unavailable" });
+  });
+});

@@ -54,6 +54,9 @@ Package layout:
   also hosts the pre-output Bedrock and LLM inference processors.
 - ``llm_inference.py``: strict Prompt_Template rendering for the
   ``llm_inference`` executor binding (vllm-triton-inference).
+- ``nibbler_inference.py``: the ``nibbler_inference`` executor binding —
+  API key file reader, HTTP transport and pre-output processor for a
+  Nibbler server's chat completions API.
 - ``api.py``: FastAPI router with the new ``/workflows/registrations``
   and ``/workflows/executions`` endpoints.
 - ``runtime.py``: process-wide watcher/executor singletons + startup

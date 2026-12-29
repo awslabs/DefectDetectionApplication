@@ -56,10 +56,13 @@ failure.
 
 **Current scope**: the guard covers `catalog/nodes.py`, `catalog/models.py`
 (the `MIRRORED_FILENAMES` tuple in that module) and the package-root
-`anomaly_invocation.py` (`MIRRORED_PACKAGE_FILENAMES` — the shared
+`anomaly_invocation.py` and `nibbler_invocation.py`
+(`MIRRORED_PACKAGE_FILENAMES` — the shared
 Invocation_Builder the executor, the Portal's Bedrock scorer and the device
 job runner all build requests through, so drift there would silently break
-faithful replay). A tree-wide walk over every `workflow_core/**/*.py` —
+faithful replay; `nibbler_invocation.py` holds the request and answer rules
+of the `nibbler_inference` node, which the catalog reads from the layer copy
+and the device from the vendored copy). A tree-wide walk over every `workflow_core/**/*.py` —
 specified as Property 11 in
 `.kiro/specs/vlm-bedrock-parity/` (Requirements 5.1, 5.2) — is **not yet
 implemented**. Until it lands, drift in the compiler, validator or serializer

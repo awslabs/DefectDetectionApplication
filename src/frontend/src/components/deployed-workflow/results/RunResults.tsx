@@ -142,23 +142,29 @@ function stringField(
 }
 
 /**
- * The text the node returned, from either inference node type:
- * `llm.{nodeId}.generated_text` or `bedrock.{nodeId}.text`. A recorded node
- * error is surfaced instead, so a failed node reads as a message rather than
- * an empty section.
+ * The text the node returned, from any inference node type:
+ * `llm.{nodeId}.generated_text`, `nibbler.{nodeId}.generated_text` or
+ * `bedrock.{nodeId}.text`. A recorded node error is surfaced instead, so a
+ * failed node reads as a message rather than an empty section.
  */
 export function nodeTextOutcome(
   metadata: WorkflowExecutionMetadata | undefined,
   nodeId: string,
 ): { text?: string; error?: string } {
   const llm = nodeRecord(metadata, "llm", nodeId);
+  const nibbler = nodeRecord(metadata, "nibbler", nodeId);
   const bedrock = nodeRecord(metadata, "bedrock", nodeId);
   const text =
-    stringField(llm, "generated_text") ?? stringField(bedrock, "text");
+    stringField(llm, "generated_text") ??
+    stringField(nibbler, "generated_text") ??
+    stringField(bedrock, "text");
   if (text !== undefined) {
     return { text };
   }
-  const error = stringField(llm, "error") ?? stringField(bedrock, "error");
+  const error =
+    stringField(llm, "error") ??
+    stringField(nibbler, "error") ??
+    stringField(bedrock, "error");
   return error !== undefined ? { error } : {};
 }
 
@@ -213,7 +219,8 @@ function NodeFrame({
  * side by side labeled Input/Reference, the run's verdict badge when the run
  * metadata carries `is_anomalous`, and the node's returned text below.
  * Driven only by `(nodeId, port)` entries and the metadata record, so
- * `llm_inference` and `bedrock_inference` render through this same path.
+ * `llm_inference`, `nibbler_inference` and `bedrock_inference` render
+ * through this same path.
  */
 function NodeSection({
   executionId,
@@ -299,9 +306,9 @@ function NodeSection({
  * run's verdict badge when the run metadata carries `is_anomalous`, and the
  * node's returned text. The sections are driven purely by the additive
  * `{kind: "node", nodeId, port}` entries of the `/results` payload, so
- * `llm_inference` and `bedrock_inference` present identically. The `output`
- * entry is conditional now, so a node-image-only run renders node sections
- * with no output container.
+ * `llm_inference`, `nibbler_inference` and `bedrock_inference` present
+ * identically. The `output` entry is conditional now, so a node-image-only
+ * run renders node sections with no output container.
  *
  * run-detection-visibility adds detection visibility: a run with a
  * server-rendered overlay image and no mask shows that overlay (the model's

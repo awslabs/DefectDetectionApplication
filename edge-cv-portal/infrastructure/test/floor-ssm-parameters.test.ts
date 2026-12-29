@@ -7,7 +7,9 @@
  * iam/portal-installer-policy.json. While that policy did not allow the
  * reads, a floor stored only in SSM was ignored without a word: the Portal
  * got no Layout Check floor and refused every layout_check workflow, and it
- * got the committed RF-DETR-Seg floor instead of the stored one.
+ * got the committed RF-DETR-Seg floor instead of the stored one. The Nibbler
+ * Inference floor is the third floor with such a parameter and, like the
+ * Layout Check floor, has no default.
  *
  * - Static: the installer policy allows ssm:GetParameter on every floor
  *   parameter of lib/context-helpers.ts (each exported *_FLOOR_SSM_PARAMETER)
@@ -43,8 +45,10 @@ const REGION = 'us-east-1';
 
 const LAYOUT_PARAMETER = helpers.LAYOUT_CHECK_FLOOR_SSM_PARAMETER;
 const SEG_PARAMETER = helpers.RFDETR_SEG_FLOOR_SSM_PARAMETER;
+const NIBBLER_PARAMETER = helpers.NIBBLER_INFERENCE_FLOOR_SSM_PARAMETER;
 const LAYOUT_VARIABLE = 'WORKFLOW_LAYOUT_CHECK_MIN_LOCAL_SERVER_VERSIONS';
 const SEG_VARIABLE = 'WORKFLOW_RFDETR_SEG_MIN_LOCAL_SERVER_VERSIONS';
+const NIBBLER_VARIABLE = 'WORKFLOW_NIBBLER_INFERENCE_MIN_LOCAL_SERVER_VERSIONS';
 const FLOOR_HANDLERS = ['workflow_packaging.handler', 'deployments.handler'];
 
 /** Every floor parameter the app can read: the exported *_FLOOR_SSM_PARAMETER constants. */
@@ -56,11 +60,13 @@ const FLOOR_PARAMETERS: string[] = Object.entries(helpers)
 /** What the stand-in holds for each floor parameter in the first run. */
 const STORED_LAYOUT = { x86_64: '1.0.60' };
 const STORED_SEG = { arm64_jp6: '1.0.90' };
+const STORED_NIBBLER = { arm64_nvidia: '1.0.3' };
 const storedFloors = (): Record<string, string> => {
   const stored: Record<string, string> = {};
   for (const parameter of FLOOR_PARAMETERS) stored[parameter] = JSON.stringify({ arm64_jp6: '1.0.1' });
   stored[LAYOUT_PARAMETER] = JSON.stringify(STORED_LAYOUT);
   stored[SEG_PARAMETER] = JSON.stringify(STORED_SEG);
+  stored[NIBBLER_PARAMETER] = JSON.stringify(STORED_NIBBLER);
   return stored;
 };
 
@@ -90,6 +96,10 @@ const earlierInstallerPolicy = (): Statement[] => installerPolicy()
 describe('the installer policy and the floor parameters', () => {
   test('the app reads the Layout Check and the RF-DETR-Seg floor parameter', () => {
     expect(FLOOR_PARAMETERS).toEqual(expect.arrayContaining([LAYOUT_PARAMETER, SEG_PARAMETER]));
+  });
+
+  test('the app reads the Nibbler Inference floor parameter too', () => {
+    expect(FLOOR_PARAMETERS).toContain(NIBBLER_PARAMETER);
   });
 
   test.each(FLOOR_PARAMETERS)('the policy allows ssm:GetParameter on %s', (parameter) => {
@@ -222,6 +232,7 @@ function synthesize(name: string, policy: Statement[], stored: Record<string, st
       floors[resource.Properties.Handler] = {
         [LAYOUT_VARIABLE]: JSON.parse(variables[LAYOUT_VARIABLE]),
         [SEG_VARIABLE]: JSON.parse(variables[SEG_VARIABLE]),
+        [NIBBLER_VARIABLE]: JSON.parse(variables[NIBBLER_VARIABLE]),
       };
     }
     return floors;
@@ -305,6 +316,7 @@ describe('a deploy with exactly the installer policy, the floors stored in SSM',
         handler,
         [LAYOUT_VARIABLE]: STORED_LAYOUT,
         [SEG_VARIABLE]: STORED_SEG,
+        [NIBBLER_VARIABLE]: STORED_NIBBLER,
       });
     }
   });
@@ -344,6 +356,10 @@ describe('a deploy whose installer policy predates the floor parameters', () => 
     expect(seg).toContain('rfdetrSegMinLocalServerVersions');
     expect(seg).toContain('RFDETR_SEG_FLOOR');
     expect(seg).toContain('the RF-DETR-Seg floor committed in lib/compute-stack.ts');
+    const [nibbler] = warningsAbout(earlier, NIBBLER_PARAMETER);
+    expect(nibbler).toContain('nibblerInferenceMinLocalServerVersions');
+    expect(nibbler).toContain('NIBBLER_INFERENCE_FLOOR');
+    expect(nibbler).toContain('no Nibbler Inference floor');
   });
 
   test('the handlers carry the defaults: no Layout Check floor, the committed RF-DETR-Seg floor', () => {
@@ -351,6 +367,12 @@ describe('a deploy whose installer policy predates the floor parameters', () => 
       expect(earlier.floors[handler][LAYOUT_VARIABLE]).toEqual({});
       expect(earlier.floors[handler][SEG_VARIABLE]).toEqual(nothingStored.floors[handler][SEG_VARIABLE]);
       expect(earlier.floors[handler][SEG_VARIABLE]).not.toEqual(STORED_SEG);
+    }
+  });
+
+  test('and no Nibbler Inference floor', () => {
+    for (const handler of FLOOR_HANDLERS) {
+      expect(earlier.floors[handler][NIBBLER_VARIABLE]).toEqual({});
     }
   });
 });
@@ -370,6 +392,7 @@ describe('a deploy with the installer policy and no floor stored', () => {
   test('the handlers carry the defaults', () => {
     for (const handler of FLOOR_HANDLERS) {
       expect(nothingStored.floors[handler][LAYOUT_VARIABLE]).toEqual({});
+      expect(nothingStored.floors[handler][NIBBLER_VARIABLE]).toEqual({});
       expect(Object.keys(nothingStored.floors[handler][SEG_VARIABLE] as object).length).toBeGreaterThan(0);
     }
   });
