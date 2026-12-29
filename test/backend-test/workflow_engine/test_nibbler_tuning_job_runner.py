@@ -36,7 +36,10 @@ dummy value.
   then the registered ones, then the Candidate's four fields in either
   spelling, then ``anomaly_mode`` true. The three settings are the
   registered node's alone, and a job on a device that has not
-  registered the node fails before it sends a request.
+  registered the node fails before it sends a request. The
+  registration is one that the device runs: over a device database,
+  also one that the device's own watcher writes, a registration of
+  another status names nothing.
 - **Property 6: Every failure is one outcome with the node's reason,
   and the job completes.** Each row of the design's replay table, and
   any sequence of server behaviours.
@@ -113,8 +116,15 @@ from test_tuning_job_runner_unit import (
     batches,
     no_registrations,
 )
-from workflow_engine_test_utils import DEVICE_ARCH, make_session_factory
+from workflow_engine_test_utils import (
+    DEVICE_ARCH,
+    VALID_MANIFEST,
+    make_session_factory,
+    make_watcher,
+    write_artifact_set,
+)
 
+from workflow_engine import watcher as watcher_module
 from workflow_engine.models import WorkflowRegistration
 from workflow_engine.nibbler_inference import (
     METADATA_SECTION,
@@ -216,6 +226,17 @@ NOT_REGISTERED = (
     "registration of the node, so the job sent no request. Deploy the "
     "workflow version that holds the node to this device and start the "
     "score run again.")
+
+#: The reason of a job on a device that holds registrations of the
+#: workflow and runs none of them. ``{versions}`` names each version it
+#: holds with its status.
+NONE_THAT_RUNS = (
+    "node '{node}' of workflow '{workflow}' is in no registration that "
+    "this device runs: the device holds the workflow as {versions}. A "
+    "score job takes the server address, the model and the key file from "
+    "the registration of the node that the device runs, so the job sent "
+    "no request. Deploy a version of the workflow that holds the node and "
+    "that the device can run, and start the score run again.")
 
 #: The reason of a job on a device whose registrations cannot be read.
 #: ``{error}`` is the class of what the read raised.
@@ -352,7 +373,8 @@ def resolved_settings(document, session_factory=None):
 def registered(folder, parameters, node_type=NODE_TYPE, node_id=NODE_ID):
     """A session factory over one registration of the workflow, whose
     ``workflow.json`` declares the node with ``parameters``. The fake
-    session of ``test_tuning_job_runner_unit.py``."""
+    session of ``test_tuning_job_runner_unit.py``. The registration has
+    the status ``registered``: it is one that the device runs."""
     artifact_path = os.path.join(str(folder), "registration")
     os.makedirs(artifact_path, exist_ok=True)
     with open(os.path.join(artifact_path, "workflow.json"), "w") as handle:
@@ -361,7 +383,8 @@ def registered(folder, parameters, node_type=NODE_TYPE, node_id=NODE_ID):
                    "connections": []}, handle)
     registration = types.SimpleNamespace(
         id="reg-1", workflow_id=WORKFLOW_ID, version="7",
-        artifact_path=artifact_path, registered_at=1000000)
+        artifact_path=artifact_path, status="registered",
+        registered_at=1000000)
 
     class _Session:
         def __enter__(self):
@@ -400,6 +423,95 @@ def registered_device(folder, workflow_id, node):
             arch=DEVICE_ARCH, artifact_path=artifact_path,
             status="registered", registered_at=1000000))
         session.commit()
+    return factory
+
+
+def nibbler_node(base_url, node_id=NODE_ID, **settings_of_the_node):
+    """The Nibbler node as a registration's ``workflow.json`` declares
+    it: in anomaly mode, with the deployed prompt and ``base_url``."""
+    return {"id": node_id, "type": NODE_TYPE,
+            "parameters": node_settings(base_url, **settings_of_the_node)}
+
+
+def device_database(folder, *registrations):
+    """A session factory over a device database that holds
+    ``registrations``. Each is a mapping with the registration's
+    ``version`` and ``status``, its ``registered_at`` (1000000 unless it
+    names one), its ``workflow_id`` (the manifest's unless it names one)
+    and the ``node`` that its ``workflow.json`` declares. A
+    registration's id is the watcher's, ``<workflow id>:<version>``. The
+    query of a job is the real one."""
+    factory = make_session_factory()
+    with factory() as session:
+        for entry in registrations:
+            workflow_id = entry.get("workflow_id", WORKFLOW_ID)
+            version = str(entry["version"])
+            artifact_path = os.path.join(str(folder), workflow_id, version)
+            os.makedirs(artifact_path)
+            with open(os.path.join(artifact_path, "workflow.json"),
+                      "w") as handle:
+                json.dump({"nodes": [entry["node"]], "connections": []},
+                          handle)
+            session.add(WorkflowRegistration(
+                id="{0}:{1}".format(workflow_id, version),
+                workflow_id=workflow_id, version=version, arch=DEVICE_ARCH,
+                artifact_path=artifact_path, status=entry["status"],
+                registered_at=entry.get("registered_at", 1000000)))
+        session.commit()
+    return factory
+
+
+def held_by(factory, workflow_id=WORKFLOW_ID):
+    """The registrations of the workflow in a device database, in the
+    order of a job's query: ``(version, status, registered_at)``."""
+    with factory() as session:
+        return [
+            (row.version, row.status, row.registered_at)
+            for row in session.query(WorkflowRegistration)
+            .filter(WorkflowRegistration.workflow_id == workflow_id)
+            .order_by(WorkflowRegistration.registered_at.desc(),
+                      WorkflowRegistration.id.desc())
+            .all()]
+
+
+class WatcherClock:
+    """The ``time`` of the device's watcher, which writes the time of a
+    registration with ``time.time()``. A test sets ``now``."""
+
+    def __init__(self, now):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+
+def deploy_version(root, version, node, manifest=None):
+    """A version folder of the workflow as its component leaves it on a
+    device: the manifest, the compiled pipeline, and a ``workflow.json``
+    that declares ``node``."""
+    folder = write_artifact_set(
+        root, workflow_id=WORKFLOW_ID, version=version, manifest=manifest)
+    with open(os.path.join(folder, "workflow.json"), "w") as handle:
+        json.dump({"schemaVersion": 1, "nodes": [node], "connections": []},
+                  handle)
+    return folder
+
+
+def watched_device(root, monkeypatch, first, second):
+    """A device database that the device's own watcher writes. The
+    version folder ``first`` is deployed and scanned at the time 1000;
+    then ``second`` arrives, while the folder of ``first`` is still on
+    the device, and is scanned at the time 2000. Each is ``(version,
+    node, manifest)``. Returns the session factory."""
+    clock = WatcherClock(1000)
+    monkeypatch.setattr(watcher_module, "time", clock)
+    factory = make_session_factory()
+    watcher = make_watcher(root, factory)
+    deploy_version(root, *first)
+    watcher.sync_once()
+    clock.now = 2000
+    deploy_version(root, *second)
+    watcher.sync_once()
     return factory
 
 
@@ -458,6 +570,11 @@ def expected_settings(manifest_settings, registered_settings, prompt_set):
 
 def not_registered(node_id=NODE_ID, workflow_id=WORKFLOW_ID):
     return NOT_REGISTERED.format(node=node_id, workflow=workflow_id)
+
+
+def none_that_runs(versions, node_id=NODE_ID, workflow_id=WORKFLOW_ID):
+    return NONE_THAT_RUNS.format(
+        node=node_id, workflow=workflow_id, versions=versions)
 
 
 def unreadable_registrations():
@@ -1054,6 +1171,226 @@ def test_property_5_a_request_goes_to_the_registered_server_alone(
         "Is part P-0 whole?" + INSTRUCTION)
     assert [outcome["category"] for outcome in outcomes_of(s3)] == ["correct"]
     assert shadow.statuses()[-1] == STATUS_COMPLETED
+
+
+# The registration that a job reads, over a device database and the real
+# query (findings R1 and R2 of the second review).
+
+def assert_failed_before_any_request(s3, shadow, caplog, reason, total):
+    """The job was reported failed at ``done`` 0 with ``reason``, wrote
+    no batch, and logged the reason at ERROR."""
+    entries = shadow.entries()
+    assert [(entry["status"], entry["done"], entry["total"])
+            for entry in entries] == [(STATUS_FAILED, 0, total)]
+    assert entries[-1]["error"] == reason
+    assert batches(s3) == []
+    assert [record.getMessage() for record in caplog.records
+            if record.name == JOB_LOGGER
+            and record.levelno == logging.ERROR] == [
+        "Workflow-tuning job {0} failed: {1}".format(JOB_ID, reason)]
+
+
+def test_property_5_a_node_that_only_other_workflows_hold_is_not_registered(
+        qwen, tmp_path, caplog):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    A device database in which two other workflows hold a Nibbler node
+    in anomaly mode under the manifest's node id, registered and naming
+    a server that answers. The id of one of them begins with the id of
+    the manifest's workflow, which has no registration. The query reads
+    the manifest's workflow alone: the job fails as not registered, and
+    the server receives nothing.
+
+    Validates: Requirements 3.5, 3.11."""
+    caplog.set_level(logging.DEBUG)
+    factory = device_database(
+        tmp_path,
+        {"workflow_id": "wf-other", "version": "3", "status": "registered",
+         "node": nibbler_node(qwen.base_url)},
+        {"workflow_id": WORKFLOW_ID + "-2", "version": "5",
+         "status": "registered", "registered_at": 2000000,
+         "node": nibbler_node(qwen.base_url)})
+    document, objects = job(node_settings(qwen.base_url), sample_count=2)
+
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert held_by(factory) == []
+    assert_failed_before_any_request(s3, shadow, caplog, not_registered(), 2)
+    assert qwen.requests == []
+
+
+@pytest.mark.parametrize("first, second, read", [
+    # The device runs version 10. It has superseded version 9, whose
+    # folder is still there. The two times are equal, and the query
+    # puts version 9 first, because "wf-nibbler:9" sorts after
+    # "wf-nibbler:10".
+    ({"version": "9", "status": "superseded"},
+     {"version": "10", "status": "registered"}, "10"),
+    # The device runs both, as it does beside a version folder whose
+    # name is not a number: the newer registration is read.
+    ({"version": "dev", "status": "registered", "registered_at": 2000000},
+     {"version": "10", "status": "registered"}, "dev"),
+], ids=["one-it-runs-and-one-it-retired", "two-it-runs"])
+def test_property_5_of_two_registrations_the_job_reads_the_one_the_device_runs(
+        stand_ins, tmp_path, first, second, read):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    Two registrations of the workflow in a device database, each with
+    the node in anomaly mode and each naming a server of its own. The
+    request goes to the server of the one that the device runs, and of
+    two that it runs to the newer one's. The other server receives
+    nothing, and so does the server that the manifest names.
+
+    Validates: Requirements 3.5."""
+    servers = {entry["version"]: stand_ins(QWEN_MODEL)
+               for entry in (first, second)}
+    servers[read].script_completion(VERDICT_TRUE)
+    factory = device_database(tmp_path, *(
+        dict(entry, node=nibbler_node(servers[entry["version"]].base_url))
+        for entry in (first, second)))
+    document, objects = job(node_settings("http://manifest.invalid/v1"))
+
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert [row[0] for row in held_by(factory)] == [
+        first["version"], second["version"]]
+    assert {version: len(server.requests)
+            for version, server in servers.items()} == {
+        version: (1 if version == read else 0) for version in servers}
+    assert [outcome["category"] for outcome in outcomes_of(s3)] == ["correct"]
+    assert shadow.statuses()[-1] == STATUS_COMPLETED
+
+
+def test_property_5_a_job_takes_the_version_that_the_watcher_registered(
+        stand_ins, tmp_path, monkeypatch):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    The device's own watcher over the workflow's folders. Version 9 is
+    deployed, then version 10 arrives while the folder of version 9 is
+    still on the device. The watcher registers version 10 and marks
+    version 9 superseded, and it writes the same time on both rows, so
+    the query puts version 9 first. Each version names a server of its
+    own. The request goes to the server of version 10, the version that
+    the device runs.
+
+    Validates: Requirements 3.5."""
+    of_version_9, of_version_10 = (
+        stand_ins(QWEN_MODEL), stand_ins(QWEN_MODEL))
+    of_version_10.script_completion(VERDICT_TRUE)
+    factory = watched_device(
+        tmp_path / "workflows", monkeypatch,
+        ("9", nibbler_node(of_version_9.base_url)),
+        ("10", nibbler_node(of_version_10.base_url)))
+    document, objects = job(node_settings("http://manifest.invalid/v1"))
+
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert held_by(factory) == [
+        ("9", "superseded", 2000), ("10", "registered", 2000)]
+    assert of_version_9.requests == []
+    assert len(of_version_10.requests) == 1
+    assert [outcome["category"] for outcome in outcomes_of(s3)] == ["correct"]
+    assert shadow.statuses()[-1] == STATUS_COMPLETED
+
+
+def test_property_5_a_version_with_the_node_in_freeform_mode_fails_the_job(
+        qwen, tmp_path, monkeypatch, caplog):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    Version 3 holds the node in anomaly mode. Version 4 holds it in
+    freeform mode and is deployed while the folder of version 3 is still
+    on the device. The watcher runs version 4 and supersedes version 3.
+    The version that the device runs does not hold the node as a
+    tunable node, so the job fails as not registered, and the server
+    that version 3 names receives nothing.
+
+    Validates: Requirements 3.5, 3.11."""
+    caplog.set_level(logging.DEBUG)
+    factory = watched_device(
+        tmp_path / "workflows", monkeypatch,
+        ("3", nibbler_node(qwen.base_url)),
+        ("4", nibbler_node(qwen.base_url, anomaly_mode=False)))
+    document, objects = job(node_settings(qwen.base_url))
+
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert held_by(factory) == [
+        ("4", "registered", 2000), ("3", "superseded", 2000)]
+    assert_failed_before_any_request(s3, shadow, caplog, not_registered(), 1)
+    assert qwen.requests == []
+
+
+def test_property_5_a_device_that_runs_none_of_its_versions_names_them(
+        qwen, tmp_path, monkeypatch, caplog):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    Version 3 is deployed and registered. Version 4 arrives and asks for
+    a LocalServer newer than the device's, so the watcher registers it
+    as invalid and supersedes version 3. Both hold the node in anomaly
+    mode and name a server that answers. The device runs neither: the
+    job fails at ``done`` 0 with the reason that names both versions
+    with their status, and nothing is sent.
+
+    Validates: Requirements 3.11."""
+    caplog.set_level(logging.DEBUG)
+    factory = watched_device(
+        tmp_path / "workflows", monkeypatch,
+        ("3", nibbler_node(qwen.base_url)),
+        ("4", nibbler_node(qwen.base_url),
+         dict(VALID_MANIFEST, minLocalServerVersion="99.0.0")))
+    document, objects = job(node_settings(qwen.base_url), sample_count=2)
+
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert held_by(factory) == [
+        ("4", "invalid", 2000), ("3", "superseded", 2000)]
+    assert_failed_before_any_request(
+        s3, shadow, caplog,
+        none_that_runs("version 4 (invalid) and version 3 (superseded)"), 2)
+    assert qwen.requests == []
+
+
+@pytest.mark.parametrize("held, versions", [
+    ([("4", "invalid")], "version 4 (invalid)"),
+    ([("4", "superseded")], "version 4 (superseded)"),
+    ([("4", "removed")], "version 4 (removed)"),
+    ([("5", "removed"), ("4", "invalid"), ("3", "superseded")],
+     "version 5 (removed), version 4 (invalid) and version 3 (superseded)"),
+], ids=["invalid", "superseded", "removed", "three-of-them"])
+def test_property_5_a_registration_that_the_device_does_not_run_counts_not(
+        qwen, tmp_path, caplog, held, versions):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    A device database that holds the workflow only in registrations with
+    a status that the device does not run, each with the node in anomaly
+    mode and naming a server that answers. None of them gives the
+    settings: the job fails at ``done`` 0 with the reason that names
+    each version with its status, in the order of the query, and
+    nothing is sent.
+
+    Validates: Requirements 3.5, 3.11."""
+    caplog.set_level(logging.DEBUG)
+    factory = device_database(tmp_path, *(
+        {"version": version, "status": status,
+         "registered_at": 1000000 + int(version),
+         "node": nibbler_node(qwen.base_url)}
+        for version, status in held))
+    document, objects = job(node_settings(qwen.base_url))
+
+    with pytest.raises(ValueError) as raised:
+        resolved_settings(document, factory)
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert str(raised.value) == none_that_runs(versions)
+    assert_failed_before_any_request(
+        s3, shadow, caplog, none_that_runs(versions), 1)
+    assert qwen.requests == []
 
 
 def test_property_5_a_nibbler_job_needs_no_model_name():
@@ -2648,6 +2985,30 @@ def test_property_11_a_registered_local_node_is_found_as_before(
             "modelName": "the-registered-model", "anomaly_mode": True}
     assert JobRunner(CONFIG, session_factory=nibbler).registered_parameters(
         WORKFLOW_ID, NODE_ID) == {}
+
+
+@pytest.mark.parametrize(
+    "status", ["registered", "invalid", "superseded", "removed"])
+def test_property_11_the_local_nodes_lookup_reads_every_status_as_before(
+        tmp_path, status):
+    """Feature: nibbler-workflow-tuning, Property 11: Nothing changes for
+    the other node types.
+
+    Only the Nibbler path reads the registration that the device runs
+    alone. ``registered_parameters``, the lookup of the local node, is
+    ``main``'s and finds the node in a registration of any status, as it
+    did before.
+
+    Validates: Requirements 3.10."""
+    settings_of_the_node = {
+        "modelName": "the-registered-model", "anomaly_mode": True}
+    factory = device_database(tmp_path, {
+        "version": "3", "status": status,
+        "node": {"id": "llm_1", "type": "llm_inference",
+                 "parameters": settings_of_the_node}})
+
+    assert JobRunner(CONFIG, session_factory=factory).registered_parameters(
+        WORKFLOW_ID, "llm_1") == settings_of_the_node
 
 
 # ---------------------------------------------------------------------------

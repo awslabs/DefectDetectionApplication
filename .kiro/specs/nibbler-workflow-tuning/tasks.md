@@ -136,7 +136,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 3.5, 3.7, 3.10**
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py`: a definition that leaves settings out is run as its compiled binding and replayed, and the two requests are equal, `temperature` and `top_p` included; the settings of a replay start from the 13 defaults of the catalog; over the parity fixture, the case with only the required settings resolves with the defaults; a job of a local node gets no default of a catalog.
     - _Requirements: 3.5_
-  - [ ] 4.8 Read only the registration that the device runs
+  - [x] 4.8 Read only the registration that the device runs
     - Finding R1 of the second review, with the two tests of finding R2. In `src/backend/workflow_engine/tuning/job_runner.py`, `_registered_nibbler_settings` reads only the registrations with the status `registered`, and raises a reason of its own when the device holds registrations of the workflow and runs none of them. The query and its order stay. `registered_parameters` is not edited.
     - **Property 5: The replay's settings are layered in one order**
     - **Property 11: Nothing changes for the other node types** (the Job_Runner)

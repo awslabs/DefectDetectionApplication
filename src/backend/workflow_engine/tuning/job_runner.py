@@ -73,15 +73,15 @@ takes the steps above unchanged:
 - **The settings** (:meth:`JobRunner._resolve_nibbler_parameters`) are
   the defaults of the node's catalog descriptor, as the compiler lays
   them under the binding of a run, then the manifest's without the
-  server address, the model and the key file, then the node's as
-  registered on this device, then the Candidate's four fields: the
-  prompt, the system prompt,
+  server address, the model and the key file, then the node's in the
+  registration of the workflow that this device runs, then the
+  Candidate's four fields: the prompt, the system prompt,
   ``max_tokens`` and ``reasoning_effort``, under the node's setting
   name or under the name the Tuning_API keeps. The server address, the
   model and the key file are the registered node's alone: the manifest
   holds the Portal's latest definition, which need not be the one
-  deployed to this device. A device that has not registered the node
-  fails the job before it sends a request.
+  deployed to this device. A device that runs no registration with the
+  node fails the job before it sends a request.
 - **The early stop.** A failure of the server is the sample's outcome
   and the job goes on. After
   :data:`NIBBLER_MAX_CONSECUTIVE_CONNECT_FAILURES` invocations in a row
@@ -1254,8 +1254,8 @@ class JobRunner:
         2. the manifest's ``nodeParameters`` without ``base_url``,
            ``model`` and ``api_key_file``
            (:data:`_NIBBLER_REGISTERED_ONLY_SETTINGS`);
-        3. the node's settings as registered on this device
-           (:meth:`_registered_nibbler_settings`);
+        3. the node's settings in the registration of the workflow that
+           this device runs (:meth:`_registered_nibbler_settings`);
         4. the Candidate's four fields from ``promptSet``: the prompt
            (``prompt_template`` or ``prompt``), the system prompt
            (``system_prompt`` or ``systemPrompt``), the token budget
@@ -1277,10 +1277,10 @@ class JobRunner:
         registered node's. Where the registered node names none, the
         node's default applies, as in a run of that node.
 
-        Raises ``ValueError`` with the reason when this device has not
-        registered the node or its registrations cannot be read
-        (:meth:`_registered_nibbler_settings`). The job then fails as a
-        whole, before a request is sent.
+        Raises ``ValueError`` with the reason when this device runs no
+        registration that holds the node, or its registrations cannot be
+        read (:meth:`_registered_nibbler_settings`). The job then fails
+        as a whole, before a request is sent.
 
         No ``modelName`` is required: a ``nibbler_inference`` node has
         none, and its address and its model have a default.
@@ -1306,27 +1306,38 @@ class JobRunner:
     def _registered_nibbler_settings(
         self, manifest: JobManifest
     ) -> Dict[str, Any]:
-        """The settings of the manifest's node as this device has it
-        registered.
+        """The settings of the manifest's node in the registration of
+        the workflow that this device runs.
 
         The query of :meth:`registered_parameters`: this device's
-        registrations of the workflow, the newest first, and of these
-        the first whose ``workflow.json`` holds the node under the
-        manifest's id as a ``nibbler_inference`` node in anomaly mode.
-        Unlike that method this one is not contained: a job for a
-        ``nibbler_inference`` node has no other source for its server
-        address, its model and its key file. It raises ``ValueError``
-        with the reason the job is reported with:
+        registrations of the workflow, the newest first. Of these only a
+        registration with the status ``registered`` is read, because the
+        device runs no other: an ``invalid`` registration is never run,
+        and a ``superseded`` or ``removed`` one is a version that the
+        device has retired. Of the registrations that it runs, the first
+        whose ``workflow.json`` holds the node under the manifest's id
+        as a ``nibbler_inference`` node in anomaly mode gives the
+        settings. Unlike :meth:`registered_parameters` this method is not
+        contained: a job for a ``nibbler_inference`` node has no other
+        source for its server address, its model and its key file. It
+        raises ``ValueError`` with the reason the job is reported with:
 
-        - no registration holds the node: the workflow is not registered
-          on this device, or it is registered with the node under
-          another id, as another type or in freeform mode;
+        - the device holds registrations of the workflow and runs none
+          of them. The reason names each version with its status, in the
+          order of the query;
+        - no registration that the device runs holds the node: the
+          workflow is not registered on this device, or the version that
+          the device runs holds the node under another id, as another
+          type, in freeform mode or not at all;
         - the registrations could not be read. The reason names the
           class of what was raised and not its message, which could
           hold a path of this device. The traceback is logged at DEBUG.
         """
+        not_run: List[Tuple[str, str]] = []
+        runs_one = False
         try:
             factory = self._session_factory or _default_session_factory()
+            from workflow_engine.discovery import STATUS_REGISTERED
             from workflow_engine.models import WorkflowRegistration
 
             with factory() as session:
@@ -1342,6 +1353,12 @@ class JobRunner:
                     .all()
                 )
                 for registration in registrations:
+                    if registration.status != STATUS_REGISTERED:
+                        not_run.append(
+                            (str(registration.version),
+                             str(registration.status)))
+                        continue
+                    runs_one = True
                     for node in tunable_nodes(_graph_document(registration)):
                         if node.node_id == manifest.node_id and (
                             node.node_type == NODE_TYPE_NIBBLER_INFERENCE
@@ -1358,6 +1375,17 @@ class JobRunner:
                 "address, model or key file and sent no request".format(
                     manifest.workflow_id, type(error).__name__,
                     manifest.node_id)) from error
+        if not_run and not runs_one:
+            raise ValueError(
+                "node '{0}' of workflow '{1}' is in no registration that "
+                "this device runs: the device holds the workflow as {2}. A "
+                "score job takes the server address, the model and the key "
+                "file from the registration of the node that the device "
+                "runs, so the job sent no request. Deploy a version of the "
+                "workflow that holds the node and that the device can run, "
+                "and start the score run again.".format(
+                    manifest.node_id, manifest.workflow_id,
+                    _versions_and_statuses(not_run)))
         raise ValueError(
             "node '{0}' of workflow '{1}' is not registered on this device "
             "as a Nibbler Inference node in anomaly mode. A score job takes "
@@ -1568,6 +1596,19 @@ def _default_session_factory():
     from dao.sqlite_db.sqlite_db_operations import SessionLocal
 
     return SessionLocal
+
+
+def _versions_and_statuses(registrations: List[Tuple[str, str]]) -> str:
+    """Each ``(version, status)`` of ``registrations``, in their order,
+    as a job's reason names them: ``version 4 (invalid) and version 3
+    (superseded)``."""
+    named = [
+        "version {0} ({1})".format(version, status)
+        for version, status in registrations
+    ]
+    if len(named) == 1:
+        return named[0]
+    return "{0} and {1}".format(", ".join(named[:-1]), named[-1])
 
 
 def _graph_document(registration: Any) -> Optional[dict]:
