@@ -2,7 +2,7 @@
 
 ## Overview
 
-The tasks follow the design in dependency order: the shared rule, its fingerprint and its frontend port, the device export, the device score job, the backfill, the Portal backend, the Portal frontend, the documents, and the verification. The owner asked for the implementation on 2026-12-26. On 2026-12-27 a review left seven findings, and the owner answered the five that needed a decision: the sub-tasks 1.3, 3.6, 4.6, 4.7, 7.6, 8.4 and 9.2 are the work of those answers. The boxes record what is done: a ticked box is done at the commit that holds this file, an open box is not. The box of a task with sub-tasks is ticked together with the last of its sub-tasks.
+The tasks follow the design in dependency order: the shared rule, its fingerprint and its frontend port, the device export, the device score job, the backfill, the Portal backend, the Portal frontend, the documents, and the verification. The owner asked for the implementation on 2026-12-26. On 2026-12-27 a review left seven findings, and the owner answered the five that needed a decision: the sub-tasks 1.3, 3.6, 4.6, 4.7, 7.6, 8.4 and 9.2 are the work of those answers. On 2026-12-29 the owner answered the five findings of a second review: the sub-tasks 1.4, 3.7, 4.8, 4.9, 8.5 and 9.3 are the work of those answers. The boxes record what is done: a ticked box is done at the commit that holds this file, an open box is not. The box of a task with sub-tasks is ticked together with the last of its sub-tasks.
 
 Two rules hold for the whole plan.
 
@@ -25,6 +25,9 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - [x] 1.3 Record the owner's answers on the review's findings
     - A review of 2026-12-27 left seven findings, none of them blocking. The owner confirmed the picks for the five that needed a decision, F1, F2, F3, F4 and F6, on 2026-12-27 with the words "rec all for tuning findings". The section "Decisions of the owner" of the requirements document records each finding, the answer, who gave it and what it changed, and the readings that the answers left to the document. The requirements and the design are rewritten for the answers, and the tasks 3.6, 4.6, 4.7, 7.6, 8.4 and 9.2 below are their work. F5 and F7 needed no decision and are closed by the rebuild of the branch on `main`.
     - _Requirements: 2.11, 3.5, 3.11, 6.8, 7.9, 7.10_
+  - [x] 1.4 Record the owner's answers on the second review's findings
+    - A second review of 2026-12-27 left five findings, R1 to R5, none of them blocking. The owner confirmed the picks for all five on 2026-12-29 with the words "rec all". The section "Decisions of the owner" of the requirements document records each finding, the answer, who gave it and what it changed, and the readings that the answers left to the document; one of them is a working choice of the orchestrator that the owner has not confirmed. The requirements and the design are rewritten for the answers, and the tasks 3.7, 4.8, 4.9, 8.5 and 9.3 below are their work. R4 corrects a record that is not a file of the repository.
+    - _Requirements: 2.11, 3.5, 3.11, 3.12, 6.8, 7.3_
 
 - [x] 2. Shared rule, fingerprint and frontend port
   - [x] 2.1 Teach the rule the third node type
@@ -54,7 +57,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `anomaly_invocation.py`: `fingerprint_payload(payload)` after `prompt_fingerprint`, which is not edited. In `nibbler_invocation.py`: `nibbler_prompt_fingerprint(prompt_set)` after `resolve_nibbler_reasoning_effort`, with no new top-level import. Re-vendor (task 2.2).
     - In the test file of task 2.3: for `nibbler_prompt_fingerprint`, absent equals default for `max_tokens` and `reasoning_effort`, a blank system prompt equals none, `prompt` and `prompt_template` are one field, and a change of one resolved field changes the fingerprint; for `prompt_fingerprint`, digests pinned as literals, a `reasoning_effort` key is ignored, and `fingerprint_payload` of the three-field payload equals it.
 
-- [x] 3. Device export
+- [ ] 3. Device export
   - [x] 3.1 Extract the request path of the processor
     - In `src/backend/workflow_engine/nibbler_inference.py`: the new exceptions `NibblerConnectError` and `NibblerInvocationFailed(reason, connect_failed=False)`, the new function `no_verdict_reason(text)`, and the new function `invoke_nibbler(invocation, parameters, invoker=None, notice_sink=None)` returning `(answer, mask)`, cut out of `NibblerInferenceProcessor._run_one` as the design describes; `_run_one` calls them. No result, log line or request changes.
     - `test/backend-test/workflow_engine/test_nibbler_inference_processor.py` passes unchanged, the import-surface case included. No test file changes in this task.
@@ -84,8 +87,15 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 2.11, 6.8**
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_sample_export.py`: the test of the function asks about numbers; a run whose recorded metadata holds a number with the digits of a key made of digits exports nothing and logs the INFO line; the property test also draws keys made of digits and a number of the metadata that holds one. In `test/backend-test/workflow_engine/test_nibbler_tuning_backfill.py`: an execution whose recorded metadata holds such a number, or whose answer was recorded as one, is skipped under `answer_holds_api_key`. In both files a number that does not hold the key's digits is exported as the number it is. A dummy key made of digits has 16 digits.
     - _Requirements: 2.11, 6.8_
+  - [ ] 3.7 Compare the verdict's confidence with the key as well
+    - Finding R3 of the second review. In `src/backend/workflow_engine/tuning/sample_export.py`, `sample_holds_key` gains a last argument `verdict` and asks about its `confidence` as the text the sidecar writes for it; `export_nibbler_sample` passes its verdict, and its INFO line names the verdict. In `src/backend/workflow_engine/tuning/backfill.py`, `build_sample` passes the verdict it records.
+    - **Property 8: The key appears nowhere** (device export side)
+    - **Property 9: Backfill pairs a Nibbler run by the local node's rules**
+    - **Validates: Requirements 2.11, 6.8**
+    - In `test/backend-test/workflow_engine/test_nibbler_tuning_sample_export.py`: an answer whose verdict's confidence holds the digits of a key made of digits exports nothing and logs the INFO line, also when the answer writes the number in another notation than the sidecar does; the test of the function asks about the confidence and not about `is_anomalous`; the property test draws a behaviour in which the confidence holds the key. In `test/backend-test/workflow_engine/test_nibbler_tuning_backfill.py`: such an execution is skipped under `answer_holds_api_key`, and a confidence without the key's digits is exported as it is.
+    - _Requirements: 2.11, 6.8_
 
-- [x] 4. Device score job
+- [ ] 4. Device score job
   - [x] 4.1 Read the node type and resolve the four fields
     - In `src/backend/workflow_engine/tuning/job_runner.py`: `JobManifest.node_type` from `nodeType`, default `llm_inference`; `JobRunner.__init__(..., nibbler_invoker=None)`; `resolve_parameters` sends a Nibbler manifest to the new method `_resolve_nibbler_parameters`, which reads the Candidate's four fields under both spellings, applies a field only when its value is not null, and requires no `modelName`. Every other manifest takes the existing lines. Where the method takes the node's registered settings from is the work of task 4.6.
     - _Requirements: 3.5, 3.6, 3.10_
@@ -126,6 +136,19 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 3.5, 3.7, 3.10**
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py`: a definition that leaves settings out is run as its compiled binding and replayed, and the two requests are equal, `temperature` and `top_p` included; the settings of a replay start from the 13 defaults of the catalog; over the parity fixture, the case with only the required settings resolves with the defaults; a job of a local node gets no default of a catalog.
     - _Requirements: 3.5_
+  - [ ] 4.8 Read only the registration that the device runs
+    - Finding R1 of the second review, with the two tests of finding R2. In `src/backend/workflow_engine/tuning/job_runner.py`, `_registered_nibbler_settings` reads only the registrations with the status `registered`, and raises a reason of its own when the device holds registrations of the workflow and runs none of them. The query and its order stay. `registered_parameters` is not edited.
+    - **Property 5: The replay's settings are layered in one order**
+    - **Property 11: Nothing changes for the other node types** (the Job_Runner)
+    - **Validates: Requirements 3.5, 3.10, 3.11**
+    - In `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py`, over a device database and the real query: a node that only other workflows hold fails the job as not registered, and nothing is sent; of two registrations of the workflow the job reads the one that the device runs, also when a superseded one comes first in the order of the query, and of two that the device runs the newer one; with the device's own watcher over two version folders, a job takes the server of the version that the watcher registered and not of the one it superseded, and fails as not registered when that version holds the node in freeform mode; a device that holds the workflow only in registrations with the status `superseded`, `removed` or `invalid` fails the job with the reason of its own, at `done` 0 and without a request. The fake registration of the helper `registered` has the status `registered`.
+    - _Requirements: 3.5, 3.11_
+  - [ ] 4.9 Leave a confidence that holds the key out of an outcome
+    - Finding R3 of the second review. In `_replay_nibbler` of `src/backend/workflow_engine/tuning/job_runner.py`, the outcome's `confidence` is null when the text the outcome batch writes for it holds the key, which the mask of `invoke_nibbler` tells.
+    - **Property 8: The key appears nowhere** (score job side)
+    - **Validates: Requirements 3.9, 3.12, 11.1**
+    - In `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py`: an answer whose confidence holds the key, written as the batch writes it or in another notation, gives an outcome with the category of its verdict and the confidence null, and no batch holds the key; a confidence without the key is recorded as it is; the property test draws keys made of digits and a behaviour in which the confidence holds the key.
+    - _Requirements: 3.12_
 
 - [x] 5. Backfill
   - [x] 5.1 Read the nibbler section
@@ -176,7 +199,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `edge-cv-portal/backend/tests/test_tuning_nibbler.py`: the whole message for a Nibbler node; the whole message for an `llm_inference` node, as it was; and, for the Portal's side of task 4.6, a job that the device reports `failed` at `done` 0 because it has not registered the node ends the Score_Run as failed with the device's reason and frees the session, which needs no change of the Tuning_API.
     - _Requirements: 7.10_
 
-- [x] 8. Portal frontend
+- [ ] 8. Portal frontend
   - [x] 8.1 Type, label and messages
     - `edge-cv-portal/frontend/src/pages/workflow-tuning/types.ts`: `TuningNodeType` gains `'nibbler_inference'`, and the optional fields of the thinking level. `edge-cv-portal/frontend/src/pages/workflow-tuning/AnomalyTuningOverview.tsx`: `nodeTypeLabel` returns `Nibbler (local server)`; `NO_TUNABLE_WORKFLOWS_MESSAGE`, the header description and the empty state name the node. `edge-cv-portal/frontend/src/pages/workflow-tuning/ApplyTab.tsx` and `edge-cv-portal/frontend/src/pages/workflow-tuning/WorkflowTuningLanding.tsx`: the texts that list the tunable kinds, and for a Nibbler session a note and a confirmation sentence of the Apply tab that name four settings. `edge-cv-portal/frontend/src/pages/UseCases.tsx`: the description of tuning sample export names the Nibbler node.
     - Moved pin: five of the seven texts of `edge-cv-portal/frontend/src/pages/workflow-tuning/tuningTexts.inspection.test.tsx`.
@@ -196,8 +219,14 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 7.9, 9.5**
     - In `edge-cv-portal/frontend/src/pages/workflow-tuning/nibblerTuning.test.tsx`: for a Nibbler node the starter gives 1024 in the field and in the preview, with the starter's prompt and without the thinking warning; for a VLM node and a Bedrock node it gives 512.
     - _Requirements: 7.9_
+  - [ ] 8.5 Say on the Score runs tab which settings a device takes
+    - Finding R5 of the second review. In `edge-cv-portal/frontend/src/pages/workflow-tuning/ScoreRunsTab.tsx`, `NIBBLER_SCORE_RUN_DESCRIPTION` gains the sentence that the run uses the server address, the model and the key file of the node as it is deployed on that device, not those of the latest workflow version. The texts for the other node types stay.
+    - **Property 11: Nothing changes for the other node types** (the Tuning_UI)
+    - **Validates: Requirements 7.3, 9.5**
+    - In `edge-cv-portal/frontend/src/pages/workflow-tuning/nibblerTuning.test.tsx`: the tab of a Nibbler node shows the sentence, and the tab of a Bedrock node and of a VLM node shows neither it nor the rest of the Nibbler description.
+    - _Requirements: 7.3_
 
-- [x] 9. Documents
+- [ ] 9. Documents
   - [x] 9.1 User guide and changelog
     - `docs/user-guide/09-workflow-tuning.md`: the lead paragraph and the prerequisite, the type label in 9.1, the row for the thinking level and the default of an empty `max_tokens` in the Candidates table, the Device row of the score run table, four settings in the Apply paragraph, and a list "Nibbler Inference nodes" in 9.2 (the server runs with the node's model loaded during a score run; a run stops after five failures to connect in a row and keeps the outcomes it has; the four candidate fields and the thinking warning; the key file stays on the device, and a sample whose answer contains the key's text is not exported; a text-only node exports nothing; a backfill that already ran is not run again; which LocalServer release exports and scores).
     - `docs/user-guide/08-workflows.md`: in the Nibbler subsection, the bullet "The answer" drops the sentence that Workflow Tuning does not cover the node and links to chapter 9.
@@ -207,9 +236,12 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - [x] 9.2 Say in the guide and the changelog what the review's answers changed
     - `docs/user-guide/09-workflow-tuning.md`, the list "Nibbler Inference nodes": a score run uses the server address, the model and the key file of the node as it is deployed on the device, and never those of the Portal's latest version; where the deployed node names none of the three, the node's default applies, as in a run; a device on which the workflow with this node in anomaly mode is not deployed reports the run as failed with a message that says so; the key check covers a number as well as a text, and a key of digits alone is advised against, because the confidence of a verdict is recorded as a number; **Insert starter template** sets `max_tokens` to the node's 1024. `edge-cv-portal/CHANGELOG.md`: the bullets "Candidates", "Score runs" and "API key" of this feature's entry say the same.
     - _Requirements: 7.8, 7.9, 10.3_
+  - [ ] 9.3 Say in the guide and the changelog what the second review's answers changed
+    - `docs/user-guide/09-workflow-tuning.md`, the list "Nibbler Inference nodes": a score run takes the three settings from the version that the device runs, and a version that the device has retired or cannot run does not count; a device that holds versions of the workflow and runs none of them reports the run as failed with a message that names them; the key check covers the confidence of a verdict, and a score run records no confidence that holds the key, so the advice against a key of digits alone goes. `edge-cv-portal/CHANGELOG.md`: the bullets "Score runs" and "API key" of this feature's entry say the same, and "Score runs" names the sentence of the Score runs tab.
+    - _Requirements: 7.3, 7.8_
 
 - [ ] 10. Final verification
-  - [x] 10.1 Run every suite the change touches, beside the base
+  - [ ] 10.1 Run every suite the change touches, beside the base
     - Layer: `python -m pytest tests -q -p no:cacheprovider` in `edge-cv-portal/backend/layers/workflow_core`, Python 3.11.
     - Portal backend: every file of `edge-cv-portal/backend/tests`, one file per process, compared file by file with the result of the commit before task 2.
     - Device: the commands of task 6, and the other folders of `test/backend-test`.
@@ -224,8 +256,9 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - Beside the base, which is the `main` commit the branch starts from: no case, file, unit, step or test that passes there fails or is missing. That commit holds the node and nothing of this feature, and the commit before task 2 differs from it in this spec only. The 18 Portal backend files without exit code 0, none of them a file of the tuning path, and the 20 device units without it are the same on both sides, with the same counts. The result has 436 cases more (30 of the layer, 256 of the device, 107 of the Portal backend, 43 of the Portal frontend), and none of them fails.
     - Properties: each of the 13 has passing tests that are named for it, in the six test files this feature added and in `edge-cv-portal/frontend/src/pages/workflow-tuning/eligibility.property.test.ts`: Property 1 has 19 cases, 2 has 31, 3 has 7, 4 has 4, 5 has 30, 6 has 23, 7 has 4, 8 has 25, 9 has 55, 10 has 10, 11 has 56, 12 has 18 and 13 has 60. None of them failed or was skipped.
     - Not run, because the change touches none of their files: the suite of the device web UI, the suite of the CDK project, the test sandbox and the bats suite of the deploy scripts.
+    - That record does not hold for the branch as it is now either: the tasks 3.7, 4.8, 4.9 and 8.5 change code after it, so every suite runs again.
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 10.5, 11.3_
-  - [x] 10.2 Run the export and a score job against a real Nibbler server
+  - [ ] 10.2 Run the export and a score job against a real Nibbler server
     - The device's export code and score-job code of the branch, run where a real Nibbler server answers: an anomaly-mode invocation with a picture exports a sample; a score job replays at least two Candidates that differ in `reasoning_effort` over the exported samples and records an outcome for each sample; a job against an address where nothing listens ends by the Early_Stop; a score job takes the server address, the model and the key file from the device's registration of the node; and a job for a node that the device has not registered fails with its reason.
     - When it is done, record here the model, the kind of host in general words, the date, and what the run did not cover. No device name, host name, address or other access value goes into this file.
     - First done on 2026-12-27 against Qwen4-35B-A3B without an API key, on an arm64 host with an NVIDIA GPU that runs DDA inside WSL, with the device code of the first build of the feature, outside the LocalServer's container. Fourteen answered invocations with a picture each exported exactly one Tuning_Sample. Three times, a job for the node's own Prompt_Set and a job for a Candidate that differs in `reasoning_effort` only were each reported `completed` with one Sample_Outcome for each sample. A job against an address where nothing listens was reported `failed` at 5 of 6 by the Early_Stop.
@@ -234,14 +267,15 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - What that run showed. Seven answered invocations with a picture each exported exactly one Tuning_Sample, with the answer and the verdict the node recorded. A job for the node's own Prompt_Set and a job for a Candidate that differs in `reasoning_effort` only were each reported `completed` with one Sample_Outcome with a category for each of four samples. The manifests of these two jobs named an address where nothing listens, another model name and a Key_File, and the registration named the real server, its model and no Key_File: all eight requests went to the registered server, with the registered model and without a key. A job for a workflow without a registration, and a job for a node that was registered in freeform mode, were each reported `failed` at 0 of 4 with the reason of Requirement 3.11 for a node that is not registered; neither sent a request or wrote an outcome, while both manifests named the real server. A job whose registration named an address where nothing listens and a Key_File, while its manifest named the real server, was reported `failed` at 5 of 6 by the Early_Stop; its five attempts to connect went to the registered address, each with the key of the registered file.
     - The Verdict_Parser read all fifteen answers of that run. An answer it does not read would have been counted and would have failed nothing: the node records its reason and the sample is exported with it, and a replay records `parse_failure`.
     - What that run did not cover: a server with an API_Key (the key of the registered file was read and reached no server, because no connection was made); Mistral 5 Nano; a run inside a LocalServer, which is task 10.3; the device's own database, the watcher that writes its registrations and a workflow deployed to it; registrations that cannot be read; real S3 and a real device shadow; the Portal; a reference picture, a metadata snippet, `max_image_dimension` and a system prompt; the Backfill; a cancelled job; an address that lets a connection time out.
+    - That run does not hold for the code as it is now: the tasks 3.7, 4.8 and 4.9 change files that it ran. So it runs again, with one more case: a workflow with two registrations on the device, of which the device runs one, where the score job takes the settings of the one that the device runs.
     - _Requirements: 10.6_
   - [ ] 10.3 Run the feature on a device from a built component
-    - Needs the owner: a LocalServer built from the branch and a Portal deployed from it, a device that reaches a Nibbler server, and tuning sample export enabled for the use case. With a deployed workflow that holds a Nibbler node in anomaly mode: a run exports one sample and the backend stays healthy; the backfill exports the earlier runs once; the Portal lists the node as `Nibbler (local server)`, and a session's baseline shows four fields; a score run of the baseline and of a Candidate that differs in `reasoning_effort` runs on the device and its outcomes arrive; with the server stopped during a run, the run ends as failed after five failures to connect, and a new run can be started; a run with a long `timeout_s` is not ended by the Portal's 15 minutes of silence; apply saves a version with the four settings, and the deployed node runs with them; a Bedrock session and a local-node session on the same device behave as before. Record what was run and against which model. State as not validated whatever was not run: Mistral 5 Nano, a server with an API key.
+    - Needs the owner: a LocalServer built from the branch and a Portal deployed from it, a device that reaches a Nibbler server, and tuning sample export enabled for the use case. With a deployed workflow that holds a Nibbler node in anomaly mode: a run exports one sample and the backend stays healthy; the backfill exports the earlier runs once; the Portal lists the node as `Nibbler (local server)`, and a session's baseline shows four fields; a score run of the baseline and of a Candidate that differs in `reasoning_effort` runs on the device and its outcomes arrive; the run takes the server address, the model and the key file of the version that the device runs, also after a later version was deployed beside an earlier one, and a device that runs no version with the node in anomaly mode fails the run with its reason; with the server stopped during a run, the run ends as failed after five failures to connect, and a new run can be started; a run with a long `timeout_s` is not ended by the Portal's 15 minutes of silence; apply saves a version with the four settings, and the deployed node runs with them; a Bedrock session and a local-node session on the same device behave as before. Record what was run and against which model. State as not validated whatever was not run: Mistral 5 Nano, a server with an API key.
     - _Requirements: 10.2, 10.4_
 
 ## Notes
 
-- Every design property has a test task: Property 1 in 2.3 to 2.5; Properties 2 and 3 in 3.5; Property 4 in 4.5, 4.6 and 4.7; Property 5 in 4.5, 4.6 and 4.7; Properties 6 and 7 in 4.5; Property 8 in 3.5, 3.6, 4.5 and 7.5; Property 9 in 5.2 and 3.6; Property 10 in 7.5; Property 11 in 2.6, 4.5, 4.6, 4.7, 5.2, 7.5, 7.6, 8.3 and 8.4 and in the unchanged existing files run by tasks 6 and 10.1; Property 12 in 4.5 and 7.5; Property 13 in 2.6, 3.5, 4.5, 4.6, 5.2 and 7.5.
+- Every design property has a test task: Property 1 in 2.3 to 2.5; Properties 2 and 3 in 3.5; Property 4 in 4.5, 4.6 and 4.7; Property 5 in 4.5, 4.6, 4.7 and 4.8; Properties 6 and 7 in 4.5; Property 8 in 3.5, 3.6, 3.7, 4.5, 4.9 and 7.5; Property 9 in 5.2, 3.6 and 3.7; Property 10 in 7.5; Property 11 in 2.6, 4.5, 4.6, 4.7, 4.8, 5.2, 7.5, 7.6, 8.3, 8.4 and 8.5 and in the unchanged existing files run by tasks 6 and 10.1; Property 12 in 4.5 and 7.5; Property 13 in 2.6, 3.5, 4.5, 4.6, 5.2 and 7.5.
 - Baseline-pinned files: only `src/backend/workflow_engine/pipeline_executor.py` (task 3.4). `.kiro/steering/builds.md` asks that the commit names the hash that moved.
 - No test of the suites needs a GPU, a Nibbler server, AWS or the network. Task 10.2 is a run by hand and no test of a suite.
 - A LocalServer that has the node and not this feature exports no Nibbler samples, so the Portal never offers it for a score run.
@@ -266,8 +300,11 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     { "id": 10, "tasks": ["1.3"] },
     { "id": 11, "tasks": ["3.6", "4.6", "7.6", "8.4"] },
     { "id": 12, "tasks": ["4.7", "9.2"] },
-    { "id": 13, "tasks": ["10.1", "10.2"] },
-    { "id": 14, "tasks": ["10.3"] }
+    { "id": 13, "tasks": ["1.4"] },
+    { "id": 14, "tasks": ["3.7", "4.8", "8.5"] },
+    { "id": 15, "tasks": ["4.9", "9.3"] },
+    { "id": 16, "tasks": ["10.1", "10.2"] },
+    { "id": 17, "tasks": ["10.3"] }
   ]
 }
 ```
