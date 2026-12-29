@@ -199,7 +199,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `edge-cv-portal/backend/tests/test_tuning_nibbler.py`: the whole message for a Nibbler node; the whole message for an `llm_inference` node, as it was; and, for the Portal's side of task 4.6, a job that the device reports `failed` at `done` 0 because it has not registered the node ends the Score_Run as failed with the device's reason and frees the session, which needs no change of the Tuning_API.
     - _Requirements: 7.10_
 
-- [ ] 8. Portal frontend
+- [x] 8. Portal frontend
   - [x] 8.1 Type, label and messages
     - `edge-cv-portal/frontend/src/pages/workflow-tuning/types.ts`: `TuningNodeType` gains `'nibbler_inference'`, and the optional fields of the thinking level. `edge-cv-portal/frontend/src/pages/workflow-tuning/AnomalyTuningOverview.tsx`: `nodeTypeLabel` returns `Nibbler (local server)`; `NO_TUNABLE_WORKFLOWS_MESSAGE`, the header description and the empty state name the node. `edge-cv-portal/frontend/src/pages/workflow-tuning/ApplyTab.tsx` and `edge-cv-portal/frontend/src/pages/workflow-tuning/WorkflowTuningLanding.tsx`: the texts that list the tunable kinds, and for a Nibbler session a note and a confirmation sentence of the Apply tab that name four settings. `edge-cv-portal/frontend/src/pages/UseCases.tsx`: the description of tuning sample export names the Nibbler node.
     - Moved pin: five of the seven texts of `edge-cv-portal/frontend/src/pages/workflow-tuning/tuningTexts.inspection.test.tsx`.
@@ -219,7 +219,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 7.9, 9.5**
     - In `edge-cv-portal/frontend/src/pages/workflow-tuning/nibblerTuning.test.tsx`: for a Nibbler node the starter gives 1024 in the field and in the preview, with the starter's prompt and without the thinking warning; for a VLM node and a Bedrock node it gives 512.
     - _Requirements: 7.9_
-  - [ ] 8.5 Say on the Score runs tab which settings a device takes
+  - [x] 8.5 Say on the Score runs tab which settings a device takes
     - Finding R5 of the second review. In `edge-cv-portal/frontend/src/pages/workflow-tuning/ScoreRunsTab.tsx`, `NIBBLER_SCORE_RUN_DESCRIPTION` gains the sentence that the run uses the server address, the model and the key file of the node as it is deployed on that device, not those of the latest workflow version. The texts for the other node types stay.
     - **Property 11: Nothing changes for the other node types** (the Tuning_UI)
     - **Validates: Requirements 7.3, 9.5**

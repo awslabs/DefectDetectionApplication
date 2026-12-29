@@ -73,15 +73,18 @@ export const CANCEL_NOTE =
   + 'already produced; the run is marked cancelled with its partial summary.';
 
 /**
- * Where a score run of a `nibbler_inference` node executes, and when it
- * stops by itself (nibbler-workflow-tuning, Requirement 7.3).
+ * Where a score run of a `nibbler_inference` node executes, with which
+ * settings of the node, and when it stops by itself
+ * (nibbler-workflow-tuning, Requirement 7.3).
  */
 export const NIBBLER_SCORE_RUN_DESCRIPTION =
   'This node calls a Nibbler server that only a device reaches: a score run '
   + 'is executed by the selected device against the Nibbler server that '
-  + 'device reaches. The server has to be running with the node\'s model '
-  + 'loaded. A run stops when the server cannot be reached five times in a '
-  + 'row, and keeps the outcomes it already has.';
+  + 'device reaches. The run uses the server address, the model and the key '
+  + 'file of the node as it is deployed on that device, not those of the '
+  + 'latest workflow version. The server has to be running with the '
+  + 'node\'s model loaded. A run stops when the server cannot be reached '
+  + 'five times in a row, and keeps the outcomes it already has.';
 
 /** The Device field's description for a `nibbler_inference` node. */
 export const NIBBLER_DEVICE_DESCRIPTION =

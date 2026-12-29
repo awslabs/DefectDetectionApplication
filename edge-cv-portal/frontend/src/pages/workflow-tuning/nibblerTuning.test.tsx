@@ -673,6 +673,15 @@ describe('Requirement 7.3: the Score runs tab of a Nibbler node', () => {
     );
   });
 
+  it('says that the run uses the node as it is deployed on that device', () => {
+    renderScoreRuns(NIBBLER_NODE);
+    expect(screen.getByText(NIBBLER_SCORE_RUN_DESCRIPTION)).toBeTruthy();
+    expect(NIBBLER_SCORE_RUN_DESCRIPTION).toContain(
+      'The run uses the server address, the model and the key file of the node as it is '
+        + 'deployed on that device, not those of the latest workflow version.'
+    );
+  });
+
   it('shows the device picker with its Nibbler wording and sends the chosen device', async () => {
     renderScoreRuns(NIBBLER_NODE);
     fireEvent.click(screen.getByTestId('start-score-run'));
@@ -870,6 +879,7 @@ describe('Property 11: Nothing changes for the other node types', () => {
       )
     ).toBeTruthy();
     expect(screen.queryByText(NIBBLER_SCORE_RUN_DESCRIPTION)).toBeNull();
+    expect(screen.queryByText(/as it is deployed on that device/)).toBeNull();
     fireEvent.click(screen.getByTestId('start-score-run'));
     await waitFor(() => expect(screen.getByTestId('planned-invocations')).toBeTruthy());
     expect(screen.queryByTestId('run-device')).toBeNull();
@@ -890,6 +900,7 @@ describe('Property 11: Nothing changes for the other node types', () => {
       )
     ).toBeTruthy();
     expect(screen.queryByText(NIBBLER_SCORE_RUN_DESCRIPTION)).toBeNull();
+    expect(screen.queryByText(/as it is deployed on that device/)).toBeNull();
     fireEvent.click(screen.getByTestId('start-score-run'));
     await waitFor(() => expect(screen.getByTestId('run-device')).toBeTruthy());
     expect(
