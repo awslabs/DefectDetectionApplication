@@ -93,7 +93,7 @@ What is interpretation: that Triton's Python backend waits for a stub's answer a
 
 [2026-12-27: done for `arm64Nvidia`: `design.md`, `tasks.md`, `verification-notes.md`.]
 
-[2026-12-27, the work that follows: for the components with Triton 2.45.0 the fault and its absence with the patch are shown in a container, and so is the reload, with Triton 2.45.0 and with Triton 2.63.0 (`design.md`). The builds and the checks on devices are tasks 13 and 14 of `tasks.md`.]
+[2026-12-27, the work that follows, worded anew on 2026-12-29: in a container the fault is shown for all five components with Triton 2.45.0. Its absence with the patch, and the reload, are shown for `arm64JP6` and `arm64`, with the patched files of one compile in place of their images' own. For `arm64JP5`, `amd64` and `amd64Nvidia` both wait for a build, because no patched file exists that loads in their images (`design.md`, "Variants"). The reload is also shown with Triton 2.63.0. The builds and the checks on devices are tasks 13 and 14 of `tasks.md`.]
 
 - A change in the LocalServer image, in Triton's Python backend or in how the backend calls it, and a build of the component. Nothing was built for the device run that found the fault.
 - A way to reproduce the fault on demand. None was tried. On the Reference_Device the fault came with the time service running (`systemctl enable --now systemd-timesyncd` starts it again) under a continuous workflow at 2 runs a second, after 2 and after 6 minutes.

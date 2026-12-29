@@ -75,15 +75,17 @@ Tasks 9 to 15 (2026-12-27) take up tasks 8.1 to 8.3, by the owner's decisions of
   - [x] 10.1 `src/backend/dda_triton/stub_reload.py` (design, "Loading a model again"), and its call for an Error trace in `src/backend/utils/edgemlsdk_trace_listener.py`.
     - _Requirements: 2.4, 2.5, 3.4, 3.5_
   - [x] 10.2 `test/backend-test/dda_triton/test_stub_reload.py`, which the build gate workflow runs with the `dda_triton` suites.
+    - _Requirements: 2.4, 2.5, 3.4, 3.5_
   - [x] 10.3 After the review of 2026-12-27: only the texts of the two patched backends start a reload, and a model's own error with the words `is not healthy` does not; a report that names no instance starts none, and the refusal of the next request does; the unload is requested inside `TRITON_NATIVE_LOCK`, which both pipeline starts hold.
     - _Requirements: 2.4, 3.4_
-    - _Requirements: 2.4, 2.5, 3.4, 3.5_
 
 - [x] 11. The reproduction
   - [x] 11.1 Triton 2.45.0 in a container: `run-scenarios.sh <JetPack 6 image> unfixed` with the image's own files, `fixed` with the patched files in their place, and the time of a run with and without the patch. `unfixed` also against the images of `arm64JP5` 1.0.56 and `arm64` 1.1.0, and under emulation against those of `amd64` 1.0.52 and `amd64Nvidia` 1.0.2; `fixed` with the same patched files also in the image of `arm64` 1.1.0 (design, "Variants").
     - _Requirements: 2.1, 2.2, 2.3, 3.1, 3.2_
   - [x] 11.2 The reload in a container: the kind `reload` of `run-scenarios.sh`, with Triton 2.45.0 (the same image with the patched files) and with Triton 2.63.0 (the image of `arm64Nvidia` 1.0.2), each with this change's backend in place of the image's own, for the model `slow` and for the ensemble `model-a` of two Python steps.
     - _Requirements: 2.4, 3.2_
+  - [x] 11.3 [2026-12-29, after the second review] A stub ended four times in one process: the scenario `ensemble-kill-limit` of the kind `reload`, with Triton 2.45.0 and with Triton 2.63.0. The backend loads the model again after each of the first three kills, logs the limit once at the fourth, and loads it no more (design, "What was measured").
+    - _Requirements: 2.4, 2.5_
 
 - [ ] 12. The owner's word for the builds and the devices
   - Before the first build, and before anything is changed on a device: for each component the build, the device by its kind, what it runs now, what is deployed to it for the check, how the clock steps and the ended stub are produced on it and undone, and what it runs afterwards. `design.md`, "Owner Decisions", gets the word.
@@ -99,7 +101,8 @@ Tasks 9 to 15 (2026-12-27) take up tasks 8.1 to 8.3, by the owner's decisions of
   - One sub-task for each device, by its kind, written when the word is given. A JetPack 7 device for `arm64JP7` is among them if the word covers it (task 8.1).
   - On each: the built component deployed through its Portal; a triggered run gives the result it gave before; runs at two a second under clock steps of a second or more for at least 40 minutes, with no failed run and no restart of the backend container; the stub of the workflow's model stopped and, in a second pass, killed, and the model loaded again by the LocalServer; at the end the device's time keeping as it was found.
   - A device with Triton 2.45.0 stays on the new build only if the model was loaded again in both passes. Otherwise it goes back to what the owner's word of task 12 names (design, "Rollout").
-  - _Requirements: 2.1, 2.2, 2.4, 2.5, 3.1, 3.4_
+  - The check ends the stub of one model twice, which is two of the three reloads of an hour for that model, and no pass is repeated within the hour. So it shows a second reload in one LocalServer process and does not reach the limit: 2.5 is covered by tasks 10.2 and 11.3, not on a device.
+  - _Requirements: 2.1, 2.2, 2.4, 3.1, 3.2, 3.4_
 
 - [ ] 15. The record
   - `verification-notes.md`: the builds, the reproduction against the built images, each device check with its numbers, and what was not verified. `design.md`: "Owner Decisions" and "Variants" as done. `bugfix.md`: its two status notes. README 7.7 and the changelog.
