@@ -226,7 +226,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `edge-cv-portal/frontend/src/pages/workflow-tuning/nibblerTuning.test.tsx`: the tab of a Nibbler node shows the sentence, and the tab of a Bedrock node and of a VLM node shows neither it nor the rest of the Nibbler description.
     - _Requirements: 7.3_
 
-- [ ] 9. Documents
+- [x] 9. Documents
   - [x] 9.1 User guide and changelog
     - `docs/user-guide/09-workflow-tuning.md`: the lead paragraph and the prerequisite, the type label in 9.1, the row for the thinking level and the default of an empty `max_tokens` in the Candidates table, the Device row of the score run table, four settings in the Apply paragraph, and a list "Nibbler Inference nodes" in 9.2 (the server runs with the node's model loaded during a score run; a run stops after five failures to connect in a row and keeps the outcomes it has; the four candidate fields and the thinking warning; the key file stays on the device, and a sample whose answer contains the key's text is not exported; a text-only node exports nothing; a backfill that already ran is not run again; which LocalServer release exports and scores).
     - `docs/user-guide/08-workflows.md`: in the Nibbler subsection, the bullet "The answer" drops the sentence that Workflow Tuning does not cover the node and links to chapter 9.
@@ -236,7 +236,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - [x] 9.2 Say in the guide and the changelog what the review's answers changed
     - `docs/user-guide/09-workflow-tuning.md`, the list "Nibbler Inference nodes": a score run uses the server address, the model and the key file of the node as it is deployed on the device, and never those of the Portal's latest version; where the deployed node names none of the three, the node's default applies, as in a run; a device on which the workflow with this node in anomaly mode is not deployed reports the run as failed with a message that says so; the key check covers a number as well as a text, and a key of digits alone is advised against, because the confidence of a verdict is recorded as a number; **Insert starter template** sets `max_tokens` to the node's 1024. `edge-cv-portal/CHANGELOG.md`: the bullets "Candidates", "Score runs" and "API key" of this feature's entry say the same.
     - _Requirements: 7.8, 7.9, 10.3_
-  - [ ] 9.3 Say in the guide and the changelog what the second review's answers changed
+  - [x] 9.3 Say in the guide and the changelog what the second review's answers changed
     - `docs/user-guide/09-workflow-tuning.md`, the list "Nibbler Inference nodes": a score run takes the three settings from the version that the device runs, and a version that the device has retired or cannot run does not count; a device that holds versions of the workflow and runs none of them reports the run as failed with a message that names them; the key check covers the confidence of a verdict, and a score run records no confidence that holds the key, so the advice against a key of digits alone goes. `edge-cv-portal/CHANGELOG.md`: the bullets "Score runs" and "API key" of this feature's entry say the same, and "Score runs" names the sentence of the Score runs tab.
     - _Requirements: 7.3, 7.8_
 
