@@ -41,7 +41,8 @@ registration.
 
 What is fetched of a file is bounded: blocks of ``RANGE_BLOCK_BYTES`` from
 its start, as far as the block in which the tensor infos end, and nothing
-past its first ``MAX_HEADER_BYTES``.
+past its first ``MAX_HEADER_BYTES``. A header that names more than
+``MAX_TENSOR_COUNT`` tensors is read no further than its counts.
 """
 import logging
 import struct
@@ -134,6 +135,12 @@ GGUF_DEFAULT_ALIGNMENT = 32
 # MAX_HEADER_BYTES: a header that does not end there gives no summary.
 RANGE_BLOCK_BYTES = 4 * MIB
 MAX_HEADER_BYTES = 64 * MIB
+
+# A header that names more tensors than this is not read past its counts.
+# A real model's header names a few thousand; one written to fill the
+# 64 MiB cap with tensor infos names millions, and reading them all holds
+# the request for seconds and hundreds of MiB.
+MAX_TENSOR_COUNT = 65536
 
 HF_RESOLVE_URL = 'https://huggingface.co/{repo}/resolve/{commit}/{path}'
 
@@ -417,6 +424,10 @@ def _read_header(source: Any) -> GgufHeader:
             'the GGUF version {0} is not read, only the little-endian '
             'versions 2 and 3'.format(version))
     tensor_count = cursor.u64()
+    if tensor_count > MAX_TENSOR_COUNT:
+        raise GgufHeaderError(
+            'the header names {0} tensors; a header of more than {1} '
+            'tensors is not read'.format(tensor_count, MAX_TENSOR_COUNT))
     metadata_count = cursor.u64()
     cursor.need(metadata_count * _MIN_METADATA_ENTRY_BYTES)
     metadata = _read_metadata(cursor, metadata_count)
@@ -443,11 +454,11 @@ def parse_gguf_header(source: Any) -> Optional[GgufHeader]:
     ``general.alignment`` (default 32) after the last tensor info.
 
     Returns ``None``, and never raises, for anything that gives no summary:
-    another magic; a version other than little-endian 2 or 3; a count, a
-    length or a read that passes the file's end or its first
-    ``MAX_HEADER_BYTES``; two tensors with one offset; an offset that is
-    not a multiple of the alignment; an offset beyond the file. A file with
-    no tensor is consistent.
+    another magic; a version other than little-endian 2 or 3; a tensor
+    count above ``MAX_TENSOR_COUNT``; a count, a length or a read that
+    passes the file's end or its first ``MAX_HEADER_BYTES``; two tensors
+    with one offset; an offset that is not a multiple of the alignment; an
+    offset beyond the file. A file with no tensor is consistent.
     """
     try:
         return _read_header(source)

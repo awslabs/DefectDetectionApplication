@@ -18,6 +18,9 @@ Beside the property test ``test_property_llamacpp_gguf_sizing.py``:
   ``required_bytes <= budget_bytes``.
 * What the reader accepts and what gives nothing, how a file is read in
   ranges, and what a range request sends and takes.
+* A header of more tensors than ``MAX_TENSOR_COUNT`` gives nothing and is
+  read no further than its counts, quickly and in little memory; a header
+  of exactly that many is read.
 
 Everything runs on headers built in memory by ``llamacpp_gguf_helpers`` and
 makes no network call, but one test: it reads the first target's real
@@ -28,6 +31,7 @@ import os
 import struct
 import sys
 import time
+import tracemalloc
 import urllib.error
 import urllib.request
 from decimal import Decimal
@@ -76,6 +80,7 @@ def test_each_constant_has_the_value_of_the_design(name):
 def test_the_limits_of_a_read_and_of_the_sizing():
     assert fit.RANGE_BLOCK_BYTES == 4 * MIB
     assert fit.MAX_HEADER_BYTES == 64 * MIB
+    assert fit.MAX_TENSOR_COUNT == 65536
     assert fit.GGUF_DEFAULT_ALIGNMENT == 32
     assert fit.HOST_RESIDENT_SMALL_MAX_BYTES == 4 * GIB
     assert fit.THIN_MARGIN_BYTES == 1 * GIB
@@ -902,6 +907,84 @@ def test_nothing_is_read_past_the_first_64_mib_of_a_file():
     assert hub.calls == [(URL, 60 * MIB, 64 * MIB - 1)]
     assert source.read(64 * MIB, 10) == b''
     assert len(hub.calls) == 1
+
+
+def tensor_infos(count):
+    """``count`` tensor infos of 24 bytes, the fewest one takes: no name,
+    no dimension, type 0, and the offsets 0, 32, 64, ..."""
+    return b''.join(struct.pack('<QIIQ', 0, 0, 0, 32 * index)
+                    for index in range(count))
+
+
+def counted_header(count, infos):
+    return b'GGUF' + struct.pack('<IQQ', 3, count, 0) + infos
+
+
+def test_a_header_of_more_tensors_than_the_limit_is_read_no_further():
+    count = fit.MAX_TENSOR_COUNT + 1
+    data = counted_header(count, tensor_infos(count))
+    source = MemorySource(data, len(data) + 32 * count)
+    with pytest.raises(fit.GgufHeaderError, match=(
+            'the header names 65537 tensors; a header of more than 65536 '
+            'tensors is not read')):
+        fit._read_header(source)
+    # One read: the first window, which holds the two counts.
+    assert len(source.reads) == 1
+    assert fit.parse_gguf_header(
+        MemorySource(data, len(data) + 32 * count)) is None
+
+
+def test_a_header_of_as_many_tensors_as_the_limit_is_read():
+    count = fit.MAX_TENSOR_COUNT
+    data = counted_header(count, tensor_infos(count))
+    data_start = -(-len(data) // 32) * 32
+    header = fit.parse_gguf_header(
+        MemorySource(data, data_start + 32 * count))
+    assert header is not None
+    assert len(header.tensors) == count
+    assert {tensor.size for tensor in header.tensors} == {32}
+
+
+def test_a_64_mib_header_of_tensor_infos_is_refused_quickly_and_small():
+    # 2,796,199 tensor infos of 24 bytes fill the 64 MiB cap. Read in
+    # full, such a header takes about 15 s and hundreds of MiB more memory.
+    count = 2796199
+    data = counted_header(count, bytes(24 * count))
+    assert len(data) <= 64 * MIB
+    source = MemorySource(data, len(data) + 32 * count)
+    tracemalloc.start()
+    try:
+        started = time.perf_counter()
+        header = fit.parse_gguf_header(source)
+        seconds = time.perf_counter() - started
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert header is None
+    assert len(source.reads) == 1
+    assert seconds < 1.0
+    assert peak < 4 * MIB
+
+
+def test_a_header_of_too_many_tensors_is_reported_as_the_other_refusals():
+    count = fit.MAX_TENSOR_COUNT + 1
+    data = counted_header(count, tensor_infos(count))
+    size = len(data) + 32 * count          # 3,670,096 bytes, under one block
+    hub = FakeHub()
+    hub.add(URL, data, size)
+    model_source = {'huggingface_repo': REPO, 'revision': COMMIT, 'files': [
+        {'role': 'model', 'path': 'model.gguf', 'size': size}]}
+    summary, files, reason = fit.read_gguf_summary(
+        model_source, hub.fetch_range)
+    assert summary is None and files == []
+    assert reason == ('model.gguf: the header names 65537 tensors; a header '
+                      'of more than 65536 tensors is not read')
+    # One fetch: the first block, which here ends at the file's end.
+    assert hub.calls == [(URL, 0, min(size, 4 * MIB) - 1)]
+    result = fit.evaluate_llamacpp_fit(
+        FIRST_TARGET_CONFIGURATION, summary, files=files, reason=reason)
+    assert_unverified(result, None)
+    assert result['estimate']['detail'] == 'No GGUF header was read: ' + reason
 
 
 def test_a_range_that_is_answered_with_other_bytes_gives_nothing():
