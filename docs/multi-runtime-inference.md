@@ -1154,10 +1154,12 @@ Startup waits for pass with `httpProxy` set. No version number names these
 builds, because each account numbers its own LocalServer versions. The
 device shows which it runs (`docker ps` lists the two containers):
 `docker exec <backend-container-name> grep -c ProxyHandler /healthcheck.py`
-prints `0` for a backend without that change and a higher number for one
-with it, and
-`docker inspect --format '{{json .Config.Healthcheck.Test}}' <frontend-container-name>`
-lists `"-Y","off"` for a web UI container with it.
+prints a number above `0` for a backend with that change. For a backend
+without it the read prints `0`, or, where the backend is an older image
+that has no `/healthcheck.py`, it prints no number and ends with grep's
+`No such file or directory` and exit status 2. The second read,
+`docker inspect --format '{{json .Config.Healthcheck.Test}}' <frontend-container-name>`,
+lists `"-Y","off"` for a web UI container with the change.
 
 With a LocalServer without that change and `httpProxy` set in Docker's
 client configuration, both containers' health checks and some of the
