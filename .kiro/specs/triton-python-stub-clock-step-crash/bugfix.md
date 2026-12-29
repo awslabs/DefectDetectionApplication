@@ -77,6 +77,8 @@ What is interpretation: that Triton's Python backend waits for a stub's answer a
 - README 7.7 and the user guide (26.1) tell an owner of such a device how to see the steps in the journal and how the Reference_Device was set.
 - Docker starts the backend again after a crash, and a continuous workflow resumes by itself.
 
+[2026-12-28: the Reference_Device runs a build of `main` with the fix (`aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.3), and its time service is enabled and on again: `verification-notes.md`, "Task 8.4". The first bullet above describes the device until then.]
+
 ## What a fix needs
 
 [2026-12-27: done for `arm64Nvidia`: `design.md`, `tasks.md`, `verification-notes.md`.]
