@@ -33,10 +33,11 @@ and in its ``http.status_code`` field, with the status the client receives.
   for unhandled errors, and the client receives 500. ``CASES`` has such an
   exception for each handler of the application's own exception types: one
   with a message that cannot be written as UTF-8.
-* The handler of a failed validation answers a body however deeply it is
-  nested: it cuts what it logs and echoes at a fixed depth. ``CASES`` has a
-  body nested more deeply than that, and a test holds the answer on both
-  sides of the cut.
+* The handler of a failed validation makes its answer and its log record
+  from each error's type, place and message and copies nothing of a body,
+  so it answers a body however deeply it is nested. ``CASES`` has a body
+  nested 700 levels deep, and tests at the end of this file hold what the
+  answer and the record of a failed validation hold.
 * A request that succeeds, an ``HTTPException`` and an error nobody handles
   have the status in their line that they had before the line took the
   status of other exceptions.
@@ -56,6 +57,7 @@ Run (finite, non-watch):
 import ast
 import builtins
 import importlib
+import logging
 from pathlib import Path
 
 import grpc
@@ -200,10 +202,9 @@ CASES = {
         Case("RequestValidationError raised by the route", 400, lambda: RequestValidationError(
             [{"type": "json_invalid", "loc": ("body", 0), "msg": "JSON decode error",
               "input": {}}])),
-        # request_validation_exception_handler copies 500 levels of a body for its log line
-        # and its answer. 700 is between that and the depth from which FastAPI cannot read
-        # a body and answers 400 itself, about 960 under Python 3.10 and 3.11.
-        Case("a body nested more deeply than the handler copies it", 400, method="POST",
+        # 700 is below the depth from which FastAPI cannot read a body and answers 400
+        # itself, about 960 under Python 3.10 and 3.11.
+        Case("a body nested 700 levels deep", 400, method="POST",
              path="/items", content=b'{"limit": ' + b"[" * 700 + b"]" * 700 + b"}",
              headers={"content-type": "application/json"}),
     ],
@@ -290,6 +291,11 @@ class Item(BaseModel):
     limit: int
 
 
+class Login(BaseModel):
+    username: str
+    password: str
+
+
 class AccessLog:
     """Stands in for the ``api.access`` logger: keeps what ``log_info``
     hands it, the text of each line and its fields."""
@@ -339,6 +345,10 @@ def make_app(raises=None):
     def add_item(item: Item):
         return {"limit": item.limit}
 
+    @router.post("/login")
+    def log_in(login: Login):
+        return {"username": login.username}
+
     app.include_router(router)
     return app
 
@@ -347,6 +357,13 @@ def send(case):
     """The answer the client receives for the request of ``case``."""
     client = TestClient(make_app(case.raises), raise_server_exceptions=False)
     return client.request(case.method, case.path, **case.request)
+
+
+def handler_records(caplog):
+    """The text of each record that the module of the handlers logged. The
+    test client logs each request under a logger of its own."""
+    return [record.getMessage() for record in caplog.records
+            if record.name == exception_handlers.__name__]
 
 
 # ---------------------------------------------------------------------------
@@ -406,22 +423,26 @@ def test_a_body_the_framework_cannot_read_has_its_status_in_the_line(access_log)
     assert access_log.statuses() == [(400, 400)]
 
 
-def test_the_validation_handler_cuts_what_it_echoes_at_its_bound(access_log):
-    """The answer of a failed validation echoes the value that failed. A list
-    nested 500 levels deep is echoed whole. One level more, and a notice
-    stands for what the handler cut. A lower bound would change answers
-    that clients receive, so the two depths are written out here."""
-    for depth, cut in ((500, False), (501, True)):
-        response = send(Case("a nested list", 400, method="POST", path="/items",
-                             content=b'{"limit": ' + b"[" * depth + b"]" * depth + b"}",
-                             headers={"content-type": "application/json"}))
-        message = response.json()["message"]
+def test_a_nested_body_is_answered_without_any_part_of_it(access_log, caplog):
+    """The handler of a failed validation copies nothing of a body. A list
+    nested 500, 501 and 700 levels deep is answered as any other value of the
+    wrong type is, and neither the answer nor the handler's record holds a
+    part of it."""
+    with caplog.at_level(logging.ERROR, logger=exception_handlers.__name__):
+        for depth in (500, 501, 700):
+            response = send(Case("a nested list", 400, method="POST", path="/items",
+                                 content=b'{"limit": ' + b"[" * depth + b"]" * depth + b"}",
+                                 headers={"content-type": "application/json"}))
 
-        assert response.status_code == 400
-        assert (exception_handlers._NESTED_TOO_DEEPLY in message) is cut
-        assert ("[" * depth in message) is not cut
+            assert response.status_code == 400
+            assert response.json()["message"] == (
+                "1 validation error(s): [{'type': 'int_type', 'loc': ('body', 'limit'), "
+                "'msg': 'Input should be a valid integer'}]")
 
-    assert access_log.statuses() == [(400, 400)] * 2
+    records = handler_records(caplog)
+    assert len(records) == 3
+    assert not any("[[" in record for record in records)
+    assert access_log.statuses() == [(400, 400)] * 3
 
 
 def test_a_request_without_an_application_has_the_status_of_an_unhandled_error():
@@ -433,3 +454,175 @@ def test_a_request_without_an_application_has_the_status_of_an_unhandled_error()
     assert status_of(request, UnexpectedTypeException("not a camera")) == 500
     assert status_of(request, HTTPException(status_code=404)) == 404
     assert status_of(request, RequestValidationError([])) == 400
+
+
+# ---------------------------------------------------------------------------
+# What the answer and the log record of a failed validation hold
+#
+# Each test takes ``access_log``, so that the access line of its request goes
+# to the stand-in and not to the ``api.access`` logger.
+# ---------------------------------------------------------------------------
+
+#: A login name, a password and a number, each made up for these tests.
+MADE_UP_LOGIN = "made-up-login"
+MADE_UP_PASSWORD = "made-up-0000"
+MADE_UP_NUMBER = 1000000000000000001
+MADE_UP_VALUES = (MADE_UP_LOGIN, MADE_UP_PASSWORD, str(MADE_UP_NUMBER))
+
+#: A body of the made-up values that ends too early to be JSON. The parser
+#: stops at its end, after 32 characters.
+CUT_SHORT = '["{0}", "{1}"'.format(MADE_UP_LOGIN, MADE_UP_PASSWORD).encode("ascii")
+
+#: Requests that fail validation in the query, in the path and in the body,
+#: each with the message of its answer.
+ANSWERS = [
+    (Case("a query value that is not a whole number", 400, path="/items?limit=many"),
+     "1 validation error(s): [{'type': 'int_parsing', 'loc': ('query', 'limit'), "
+     "'msg': 'Input should be a valid integer, unable to parse string as an integer'}]"),
+    (Case("a path value that is not a whole number", 400, path="/items/many"),
+     "1 validation error(s): [{'type': 'int_parsing', 'loc': ('path', 'limit'), "
+     "'msg': 'Input should be a valid integer, unable to parse string as an integer'}]"),
+    (Case("a body value that is not a whole number", 400, method="POST", path="/items",
+          json={"limit": "many"}),
+     "1 validation error(s): [{'type': 'int_parsing', 'loc': ('body', 'limit'), "
+     "'msg': 'Input should be a valid integer, unable to parse string as an integer'}]"),
+    (Case("a body without its field", 400, method="POST", path="/items", json={}),
+     "1 validation error(s): [{'type': 'missing', 'loc': ('body', 'limit'), "
+     "'msg': 'Field required'}]"),
+    (Case("a request without a body", 400, method="POST", path="/items"),
+     "1 validation error(s): [{'type': 'missing', 'loc': ('body',), 'msg': 'Field required'}]"),
+    (Case("a body that is not JSON", 400, method="POST", path="/items",
+          content=b'{"limit": ', headers={"content-type": "application/json"}),
+     "1 validation error(s): [{'type': 'json_invalid', 'loc': ('body', 10), "
+     "'msg': 'JSON decode error'}]"),
+]
+
+PASSWORD_IS_NOT_TEXT = (
+    "1 validation error(s): [{'type': 'string_type', 'loc': ('body', 'password'), "
+    "'msg': 'Input should be a valid string'}]")
+BODY_IS_NOT_A_MAPPING = (
+    "1 validation error(s): [{'type': 'model_attributes_type', 'loc': ('body',), "
+    "'msg': 'Input should be a valid dictionary or object to extract fields from'}]")
+
+#: Requests to ``POST /login`` that fail validation, each with the message of
+#: its answer. Every body holds made-up values.
+LOGINS = [
+    (Case("a login whose password is a number", 400, method="POST", path="/login",
+          json={"username": MADE_UP_LOGIN, "password": MADE_UP_NUMBER}),
+     PASSWORD_IS_NOT_TEXT),
+    (Case("a login whose password is a list", 400, method="POST", path="/login",
+          json={"username": MADE_UP_LOGIN, "password": [MADE_UP_PASSWORD]}),
+     PASSWORD_IS_NOT_TEXT),
+    (Case("a login whose password is a mapping", 400, method="POST", path="/login",
+          json={"username": MADE_UP_LOGIN, "password": {"value": MADE_UP_PASSWORD}}),
+     PASSWORD_IS_NOT_TEXT),
+    (Case("a login that is a list", 400, method="POST", path="/login",
+          json=[MADE_UP_LOGIN, MADE_UP_PASSWORD]),
+     BODY_IS_NOT_A_MAPPING),
+    (Case("a login that is one text", 400, method="POST", path="/login",
+          json=MADE_UP_LOGIN + ":" + MADE_UP_PASSWORD),
+     BODY_IS_NOT_A_MAPPING),
+    (Case("a login whose fields have other names", 400, method="POST", path="/login",
+          json={"user": MADE_UP_LOGIN, "pass": MADE_UP_PASSWORD}),
+     "2 validation error(s): [{'type': 'missing', 'loc': ('body', 'username'), "
+     "'msg': 'Field required'}, {'type': 'missing', 'loc': ('body', 'password'), "
+     "'msg': 'Field required'}]"),
+    (Case("a login whose password has another name", 400, method="POST", path="/login",
+          json={"username": MADE_UP_LOGIN, "pwd": MADE_UP_PASSWORD}),
+     "1 validation error(s): [{'type': 'missing', 'loc': ('body', 'password'), "
+     "'msg': 'Field required'}]"),
+    (Case("a login that is not JSON", 400, method="POST", path="/login",
+          content=CUT_SHORT, headers={"content-type": "application/json"}),
+     "1 validation error(s): [{'type': 'json_invalid', 'loc': ('body', 32), "
+     "'msg': 'JSON decode error'}]"),
+]
+
+
+class RewordedRequestValidationError(RequestValidationError):
+    """A ``RequestValidationError`` with a text of its own, made up here, in
+    the place of the text that FastAPI makes for the exception."""
+
+    def __str__(self):
+        return ('1 validation error:\n  File "/made-up/endpoints/made_up.py", line 7, in '
+                'made_up_endpoint\n    GET /raises')
+
+
+@pytest.mark.parametrize("case, message", [
+    pytest.param(case, message, id=case.name) for case, message in ANSWERS + LOGINS])
+def test_the_answer_names_each_error_by_its_type_place_and_message(case, message, access_log):
+    response = send(case)
+
+    assert response.status_code == 400
+    assert response.json()["message"] == message
+
+
+def test_the_answer_is_made_from_the_errors_and_not_from_the_text_of_the_exception(
+        access_log, caplog):
+    """FastAPI words the text of the exception, and words it differently
+    from version to version. The answer and the record hold the errors of
+    the exception and nothing of its text, which is made up here."""
+    with caplog.at_level(logging.ERROR, logger=exception_handlers.__name__):
+        response = send(Case("a RequestValidationError with a text of its own", 400,
+                             lambda: RewordedRequestValidationError(
+                                 [{"type": "json_invalid", "loc": ("body", 0),
+                                   "msg": "JSON decode error", "input": {}}])))
+
+    records = handler_records(caplog)
+    assert response.status_code == 400
+    assert response.json()["message"] == (
+        "1 validation error(s): [{'type': 'json_invalid', 'loc': ('body', 0), "
+        "'msg': 'JSON decode error'}]")
+    assert "made_up" not in response.text
+    assert len(records) == 1
+    assert "made_up" not in records[0]
+
+
+def test_an_error_is_named_by_the_fields_that_it_has(access_log):
+    """FastAPI takes any sequence as the errors of the exception. An error
+    without a type and a place is named by what it has, and an error that
+    is not a mapping by nothing."""
+    response = send(Case("RequestValidationError raised by the route", 400,
+                         lambda: RequestValidationError(
+                             [{"msg": "made up, without a type and a place"},
+                              "made up, not a mapping"])))
+
+    assert response.status_code == 400
+    assert response.json()["message"] == (
+        "2 validation error(s): [{'msg': 'made up, without a type and a place'}, {}]")
+    assert access_log.statuses() == [(400, 400)]
+
+
+@pytest.mark.parametrize("case", [pytest.param(case, id=case.name) for case, _ in LOGINS])
+def test_the_answer_and_the_log_record_hold_no_value_of_the_body(case, access_log, caplog):
+    with caplog.at_level(logging.ERROR, logger=exception_handlers.__name__):
+        response = send(case)
+
+    records = handler_records(caplog)
+    assert response.status_code == 400
+    assert len(records) == 1
+    for value in MADE_UP_VALUES:
+        assert value not in response.text
+        assert value not in records[0]
+
+
+def test_the_log_record_holds_the_errors_and_the_query_string(access_log, caplog):
+    with caplog.at_level(logging.ERROR, logger=exception_handlers.__name__):
+        send(Case("a query value that is not a whole number", 400, path="/items?limit=many"))
+
+    assert handler_records(caplog) == [
+        "{'errors': [{'type': 'int_parsing', 'loc': ('query', 'limit'), 'msg': 'Input should "
+        "be a valid integer, unable to parse string as an integer'}], "
+        "'query_params': QueryParams('limit=many')}"]
+
+
+def test_a_query_string_that_names_a_sensitive_key_is_not_logged(access_log, caplog):
+    with caplog.at_level(logging.ERROR, logger=exception_handlers.__name__):
+        response = send(Case("a query value that is not a whole number, beside a token", 400,
+                             path="/items?limit=many&token=" + MADE_UP_PASSWORD))
+
+    records = handler_records(caplog)
+    assert response.status_code == 400
+    assert MADE_UP_PASSWORD not in response.text
+    assert len(records) == 1
+    assert MADE_UP_PASSWORD not in records[0]
+    assert records[0].endswith("'query_params': '[body withheld: it may contain credentials]'}")
