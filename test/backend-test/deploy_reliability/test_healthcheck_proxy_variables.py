@@ -182,6 +182,8 @@ def tls_backend(certificate):
     """A stand-in for the backend's TLS listener, with a certificate that
     nothing trusts."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    # TLS 1.2 at the least, set here and not left to the interpreter's default.
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(*certificate)
     server = StandIn(200, tls=context)
     yield server
