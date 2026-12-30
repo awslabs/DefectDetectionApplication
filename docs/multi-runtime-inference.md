@@ -939,13 +939,14 @@ or at an update to one.
     (`src/backend/workflow_engine/continuous_runner.py`).
   - **The start route,**
     `GET /feature-configurations/models/{modelName}/start`, for a model
-    that is `UNKNOWN` or `UNAVAILABLE`. On a device with neither local
-    login nor token authentication, like the device in the check of the
-    wait, a vision model component's Startup calls it, so a restart of
-    that component loads the model, and a LocalServer restart restarts
-    every model component. With either setting that call does not load
-    the model: see "Not fixed: vision models on a device with local
-    login or token authentication" below.
+    that is `UNKNOWN` or `UNAVAILABLE`. A vision model component's
+    Startup calls it, so a restart of that component loads the model,
+    and a LocalServer restart restarts every model component. That holds
+    on a device with neither local login nor token authentication, like
+    the device in the check of the wait. With either setting it holds on
+    a LocalServer with the model-control listener, and a LocalServer
+    without it does not load the model: see "Vision models on a device
+    with local login or token authentication" below.
 - **What is on record for the vision models:**
   - **The check of the wait,** on a JetPack 6 device with three vision
     models and a 7B vLLM model. The three reported `UNKNOWN` in every
@@ -1005,14 +1006,42 @@ or at an update to one.
   LocalServer, then add the component back. The model is then loaded
   once, by its component's Startup.
 
-**Not fixed: vision models on a device with local login or token
-authentication.** On such a device a vision model is not loaded when
-its model component starts: not at a LocalServer restart or update,
-not at a reboot, and not at the model's first deployment. The
-component's Startup (`src/backend/dda_triton/model_convertor.py`)
-publishes the model's repository entries and then calls the start
-route at `http://localhost:5000` without a credential, and the route
-is behind the device API's authorization
+**Vision models on a device with local login or token
+authentication.** A LocalServer with the model-control listener loads
+a vision model when its model component starts, with any sign-in
+setting: at a LocalServer restart or update, at a reboot and at the
+model's first deployment. The listener
+(`src/backend/dda_triton/model_control_server.py`) runs in the
+backend's process on `127.0.0.1:8903`, started after the MCP
+supervisor and before the device API (`src/backend/app.py`). It
+serves the three requests of the component's Startup and Shutdown,
+the model list and the start and stop routes, with the device API's
+paths and the device API's own route functions, and no other
+request. It needs no credential, and it serves only a loopback peer
+whose request names the listener in its `Host` header, carries the
+header `X-DDA-Model-Control: 1` and has no `Origin` header; every
+other request is answered 403. The scripts' helper
+(`choose_backend` in `src/backend/dda_triton/model_autostart_utils.py`)
+waits for the listener's port, probes `GET /model-control`, and uses
+the device API on port 5000 when the listener does not answer as
+itself, with one WARNING in the component's log that names the
+reason. A model component's log names the endpoint:
+`StartModel: using the model-control listener at localhost:8903`, or
+`StartModel: not using the model-control listener at localhost:8903 (<reason>); using the device API at localhost:5000`.
+A new version of a model component replaces the loaded model there:
+the Shutdown unloads the old version through the listener before it
+removes the repository entries. This rests on the code and its tests.
+
+On a LocalServer without the listener, an earlier version or one
+whose listener could not start (its backend logs
+`[MODEL CONTROL SERVER STARTUP FAILED]`), a vision model on such a
+device is not loaded when its model component starts: not at a
+LocalServer restart or update, not at a reboot, and not at the
+model's first deployment. The component's Startup
+(`src/backend/dda_triton/model_convertor.py`) publishes the model's
+repository entries and then calls the start route at
+`http://localhost:5000` without a credential, and the route is behind
+the device API's authorization
 (`src/backend/endpoints/route/access_log_router.py`).
 
 - **With local login and no token authentication** the API answers
@@ -1044,7 +1073,8 @@ is behind the device API's authorization
   (`GET /feature-configurations/models/{modelName}/stop`) and a start,
   each with a credential, load the new version. That was not run.
 - **The load of a vLLM model is not affected.**
-- **On record on devices** is the outcome with local login
+- **On record on devices,** for a LocalServer without the listener, is
+  the outcome with local login
   (`.kiro/specs/mcp-servers/tasks.md`, task 28.2). On 2026-11-02, on a
   JetPack 5 device and a JetPack 6 device, an Operator, signed in with
   local login, restarted LocalServer with the Edge MCP server's
