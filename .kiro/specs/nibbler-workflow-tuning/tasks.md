@@ -236,7 +236,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `edge-cv-portal/frontend/src/pages/workflow-tuning/nibblerTuning.test.tsx`: the tab of a Nibbler node shows the sentence, and the tab of a Bedrock node and of a VLM node shows neither it nor the rest of the Nibbler description.
     - _Requirements: 7.3_
 
-- [ ] 9. Documents
+- [x] 9. Documents
   - [x] 9.1 User guide and changelog
     - `docs/user-guide/09-workflow-tuning.md`: the lead paragraph and the prerequisite, the type label in 9.1, the row for the thinking level and the default of an empty `max_tokens` in the Candidates table, the Device row of the score run table, four settings in the Apply paragraph, and a list "Nibbler Inference nodes" in 9.2 (the server runs with the node's model loaded during a score run; a run stops after five failures to connect in a row and keeps the outcomes it has; the four candidate fields and the thinking warning; the key file stays on the device, and a sample whose answer contains the key's text is not exported; a text-only node exports nothing; a backfill that already ran is not run again; which LocalServer release exports and scores).
     - `docs/user-guide/08-workflows.md`: in the Nibbler subsection, the bullet "The answer" drops the sentence that Workflow Tuning does not cover the node and links to chapter 9.
@@ -249,8 +249,8 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - [x] 9.3 Say in the guide and the changelog what the second review's answers changed
     - `docs/user-guide/09-workflow-tuning.md`, the list "Nibbler Inference nodes": a score run takes the three settings from the version that the device runs, and a version that the device has retired or cannot run does not count; a device that holds versions of the workflow and runs none of them reports the run as failed with a message that names them; the key check covers the confidence of a verdict, and a score run records no confidence that holds the key, so the advice against a key of digits alone goes. `edge-cv-portal/CHANGELOG.md`: the bullets "Score runs" and "API key" of this feature's entry say the same, and "Score runs" names the sentence of the Score runs tab.
     - _Requirements: 7.3, 7.8_
-  - [ ] 9.4 Say in the guide and the changelog what the third review's answer changed
-    - `docs/user-guide/09-workflow-tuning.md`, the list "Nibbler Inference nodes", and the bullet "Score runs" of this feature's entry in `edge-cv-portal/CHANGELOG.md`: the message of a device that holds versions of the workflow and runs none of them says first what to do and names the newest three versions with their state and the number of the others, and a device on which every version of the workflow was removed gets the message of a workflow that is not deployed. The bullet "Not tested" of the entry says that each run against a real server ran the code of the entry as it was on the day of that run.
+  - [x] 9.4 Say in the guide and the changelog what the third review's answer changed
+    - `docs/user-guide/09-workflow-tuning.md`, the list "Nibbler Inference nodes", and the bullet "Score runs" of this feature's entry in `edge-cv-portal/CHANGELOG.md`: the message of a device that holds versions of the workflow and runs none of them says first what to do and names the newest three versions with their state and the number of the others, and a device on which every version of the workflow was removed gets the message of a workflow that is not deployed. The bullet "Not tested" of the entry says that each run against a real server ran the code of the entry as it then was.
     - _Requirements: 7.8_
 
 - [ ] 10. Final verification
