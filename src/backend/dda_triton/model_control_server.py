@@ -56,7 +56,10 @@ backend's process alone.
 import ipaddress
 import logging
 import re
+import threading
+import time
 
+import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
@@ -282,3 +285,86 @@ async def _send_refusal(send, code):
         (_CONTROL_HEADER_KEY, CONTROL_HEADER_VALUE.encode("latin-1")),
     ]})
     await send({"type": "http.response.body", "body": body})
+
+
+class ModelControlServer:
+    """The listener's app in a uvicorn server on a daemon thread, started and
+    stopped by ``app.py``.
+
+    It binds ``127.0.0.1`` alone (:data:`MODEL_CONTROL_HOST`, which no
+    argument changes); only the port can be chosen. ``proxy_headers=False``
+    keeps the scope's ``client`` the connection's own peer, so that a
+    forwarding header cannot name another peer to the admission.
+    """
+
+    def __init__(self, operations, port=DEFAULT_MODEL_CONTROL_PORT):
+        self.operations = operations
+        self.app = create_app(operations, port=port)
+        self.host = MODEL_CONTROL_HOST
+        self.port = port
+        self._server = None
+        self._thread = None
+        self._stop_requested = None
+
+    def start(self, startup_timeout_seconds=15.0):
+        """Start serving on ``127.0.0.1:{port}`` and return once the port
+        accepts connections. Raises ``RuntimeError`` when the server does not
+        come up, for example because the port is taken; uvicorn logs the
+        operating system's error itself. Does nothing while the server runs."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        config = uvicorn.Config(
+            self.app, host=self.host, port=self.port, log_config=None, access_log=False,
+            # The plain asyncio loop, as for the backend's other servers: the
+            # default would install the uvloop policy for the whole process.
+            loop="asyncio",
+            proxy_headers=False)
+        server = uvicorn.Server(config)
+        stop_requested = threading.Event()
+        thread = threading.Thread(target=self._serve, args=(server, stop_requested),
+                                  name="model-control-http", daemon=True)
+        self._server, self._thread, self._stop_requested = server, thread, stop_requested
+        thread.start()
+        deadline = time.monotonic() + startup_timeout_seconds
+        while not server.started:
+            if not thread.is_alive():
+                raise RuntimeError("the model-control listener failed to start on {0}:{1}".format(
+                    self.host, self.port))
+            if time.monotonic() > deadline:
+                stop_requested.set()
+                server.should_exit = True
+                raise RuntimeError(
+                    "the model-control listener did not start within {0} s on {1}:{2}".format(
+                        startup_timeout_seconds, self.host, self.port))
+            time.sleep(0.02)
+        logger.info("model-control listener listening on %s:%s", self.host, self.port)
+
+    def _serve(self, server, stop_requested):
+        try:
+            server.run()
+        except SystemExit:
+            # How uvicorn ends when it cannot bind its port, after it has
+            # logged the cause. start() reports the thread that ended.
+            pass
+        except Exception:  # noqa: BLE001 - logged below, the backend runs on
+            logger.debug("the model-control listener's server raised", exc_info=True)
+        if server.started and not stop_requested.is_set():
+            logger.error(
+                "model-control listener on %s:%s ended; the model components' scripts use the "
+                "device API until the backend restarts", self.host, self.port)
+
+    def stop(self, shutdown_timeout_seconds=10.0):
+        """Ask the server to exit and wait for its thread. Safe to call when
+        the server was never started or has ended."""
+        if self._stop_requested is not None:
+            self._stop_requested.set()
+        if self._server is not None:
+            self._server.should_exit = True
+        if self._thread is not None:
+            self._thread.join(shutdown_timeout_seconds)
+            if self._thread.is_alive():
+                logger.warning("model-control listener on %s:%s did not stop within %s s",
+                               self.host, self.port, shutdown_timeout_seconds)
+        self._server = None
+        self._thread = None
+        self._stop_requested = None
