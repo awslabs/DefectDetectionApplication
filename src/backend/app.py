@@ -430,6 +430,27 @@ def start_llamacpp_runtime():
         return None
 
 
+def start_model_control_server():
+    """
+    Start the model-control listener on 127.0.0.1:8903: the loopback endpoint
+    through which a vision model component's own Startup and Shutdown ask the
+    backend to load and to unload its model, without a credential, also while
+    the station's local login or token authentication is on. Failures are
+    contained: the backend starts as before, and the scripts use the device
+    API, as they do with a backend that has no listener.
+    """
+    try:
+        from dda_triton.model_control_server import BackendOperations, ModelControlServer
+        server = ModelControlServer(BackendOperations())
+        server.start()
+        return server
+    except Exception as error:
+        logger.error("[MODEL CONTROL SERVER STARTUP FAILED] %s; the model components' scripts "
+                     "use the device API", error)
+        logger.error(traceback.format_exc())
+        return None
+
+
 def setup_workflow_digital_inputs():
     logger.info("Setting up digital input workflows")
     with SessionLocal() as session:
@@ -551,6 +572,10 @@ if __name__ == "__main__":  # pragma: no cover
     except Exception:
         logger.exception("MCP supervisor could not be started; LocalServer runs without it")
 
+    # Start the model-control listener last, before the device API's server,
+    # so that a model component's script that finds it finds a full backend.
+    model_control_server = start_model_control_server()
+
     # Run the server to completion. main() awaits uvicorn's serve(), which
     # returns once the SIGTERM-triggered graceful shutdown (including the
     # bounded shutdown_event cleanup) has finished — no run_forever(): the
@@ -585,6 +610,13 @@ if __name__ == "__main__":  # pragma: no cover
                 logger.error(traceback.format_exc())
             try:
                 llamacpp_server.manager.shutdown()
+            except Exception:
+                logger.error(traceback.format_exc())
+        # Stop the model-control listener (bounded: its thread is joined for
+        # at most 10 s).
+        if model_control_server is not None:
+            try:
+                model_control_server.stop()
             except Exception:
                 logger.error(traceback.format_exc())
         # Stop the MCP child (SIGTERM, then SIGKILL after 10 s).
