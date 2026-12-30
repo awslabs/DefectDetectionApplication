@@ -368,3 +368,98 @@ class ModelControlServer:
         self._server = None
         self._thread = None
         self._stop_requested = None
+
+
+class BackendOperations:
+    """The three operations of the running backend.
+
+    ``load`` and ``unload`` call the device API's own route functions,
+    ``start_feature_config`` and ``stop_feature_configs`` of
+    ``endpoints/feature_config.py``, so that a start or a stop does here what
+    it does there, with its 400, 403 and 409. ``states`` lists the vision
+    models as the device API's list does, from the Triton index and the
+    recorded load outcomes, without the models of the LLM runtime and
+    without reading the models' configurations.
+
+    Each function of the backend is a constructor argument whose default is
+    the backend's own function, imported at its first use, so that a test
+    passes stand-ins and the module imports without the backend's packages.
+    ``unlisted_recorded_models(listed)`` returns the names of the published
+    models that ``listed`` lacks and whose Startup recorded an outcome.
+    """
+
+    def __init__(self, start_feature_config=None, stop_feature_configs=None, get_is_triton=None,
+                 triton_repo_has_models=None, index_states=None, unlisted_recorded_models=None):
+        self._start_feature_config = start_feature_config
+        self._stop_feature_configs = stop_feature_configs
+        self._get_is_triton = get_is_triton
+        self._triton_repo_has_models = triton_repo_has_models
+        self._index_states = index_states
+        self._unlisted_recorded_models = unlisted_recorded_models
+
+    def states(self):
+        """The state list (:func:`state_entries`): empty on a device without
+        Triton, and without touching Triton while the repository holds no
+        model (creating the server for an empty repository blocks)."""
+        if not (self._get_is_triton or _backend_get_is_triton)():
+            return []
+        if not (self._triton_repo_has_models or _backend_triton_repo_has_models)():
+            return []
+        index = (self._index_states or _backend_index_states)()
+        recorded = []
+        try:
+            recorded = list((self._unlisted_recorded_models or _backend_unlisted_recorded_models)(
+                list(index)))
+        except Exception as error:  # noqa: BLE001 - as in the device API's list
+            logger.warning("model-control: the recorded models could not be read: %s", error)
+        return state_entries(index, recorded)
+
+    def load(self, model_name):
+        """``{type, modelName, status}`` of the device API's start function;
+        its ``HTTPException`` passes through."""
+        return _fields((self._start_feature_config or _backend_start_feature_config())(model_name))
+
+    def unload(self, model_name):
+        """``{type, modelName, status}`` of the device API's stop function;
+        its ``HTTPException`` passes through."""
+        return _fields((self._stop_feature_configs or _backend_stop_feature_configs())(model_name))
+
+
+def _fields(result):
+    if isinstance(result, dict):
+        return {key: result.get(key) for key in ("type", "modelName", "status")}
+    return {key: getattr(result, key, None) for key in ("type", "modelName", "status")}
+
+
+def _backend_start_feature_config():
+    from endpoints.feature_config import start_feature_config
+    return start_feature_config
+
+
+def _backend_stop_feature_configs():
+    from endpoints.feature_config import stop_feature_configs
+    return stop_feature_configs
+
+
+def _backend_get_is_triton():
+    from utils.get_is_triton import get_is_triton
+    return get_is_triton()
+
+
+def _backend_triton_repo_has_models():
+    from utils import feature_configs_utils
+    return feature_configs_utils.triton_repo_has_models()
+
+
+def _backend_index_states():
+    from dda_triton.triton_edge_client import TritonEdgeClient
+    return TritonEdgeClient.get_instance().index_states()
+
+
+def _backend_unlisted_recorded_models(listed):
+    from dda_triton import load_watchdog, model_status_records
+    from dda_triton.constants import TRITON_MODEL_DIR
+    from dda_triton.triton_edge_client import TritonEdgeClient
+    repo_dir = getattr(TritonEdgeClient.get_instance(), "model_dir", None) or TRITON_MODEL_DIR
+    return [name for name, _record in model_status_records.unlisted_recorded_models(
+        listed, repo_dir, records_dir=load_watchdog.records_dir())]
