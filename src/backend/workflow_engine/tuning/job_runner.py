@@ -196,6 +196,12 @@ _NIBBLER_PROMPT_SET_FIELDS = (
 #: device's registration of the node and never from the manifest.
 _NIBBLER_REGISTERED_ONLY_SETTINGS = ("base_url", "model", "api_key_file")
 
+#: How many registrations the reason of a job on a device that runs none
+#: of the workflow's versions names, the newest first. The others are
+#: counted, so that the reason stays short on a device with a long
+#: history of the workflow.
+_NAMED_VERSIONS = 3
+
 #: Repeats per sample are bounded to 1..3 (Requirement 6.7). The Portal
 #: enforces the bound; the device clamps defensively so a malformed
 #: manifest can never issue an unbounded number of invocations.
@@ -1332,22 +1338,30 @@ class JobRunner:
         source for its server address, its model and its key file. It
         raises ``ValueError`` with the reason the job is reported with:
 
-        - the device holds registrations of the workflow and runs none
-          of them. The reason names each version with its status, in the
-          order of the query;
+        - the device holds registrations of the workflow, runs none of
+          them, and not all of them are ``removed``. The reason begins
+          with what to do, so that a report, which keeps the first 512
+          characters, keeps it, and names the newest versions with their
+          status (:func:`_versions_and_statuses`);
         - no registration that the device runs holds the node: the
-          workflow is not registered on this device, or the version that
-          the device runs holds the node under another id, as another
-          type, in freeform mode or not at all;
+          workflow is not registered on this device, every registration
+          of it is ``removed`` (the device holds the folder of none of
+          its versions), or the version that the device runs holds the
+          node under another id, as another type, in freeform mode or
+          not at all;
         - the registrations could not be read. The reason names the
           class of what was raised and not its message, which could
           hold a path of this device. The traceback is logged at DEBUG.
         """
         not_run: List[Tuple[str, str]] = []
         runs_one = False
+        holds_one = False
         try:
             factory = self._session_factory or _default_session_factory()
-            from workflow_engine.discovery import STATUS_REGISTERED
+            from workflow_engine.discovery import (
+                STATUS_REGISTERED,
+                STATUS_REMOVED,
+            )
             from workflow_engine.models import WorkflowRegistration
 
             with factory() as session:
@@ -1367,6 +1381,8 @@ class JobRunner:
                         not_run.append(
                             (str(registration.version),
                              str(registration.status)))
+                        if registration.status != STATUS_REMOVED:
+                            holds_one = True
                         continue
                     runs_one = True
                     for node in tunable_nodes(_graph_document(registration)):
@@ -1385,15 +1401,15 @@ class JobRunner:
                 "address, model or key file and sent no request".format(
                     manifest.workflow_id, type(error).__name__,
                     manifest.node_id)) from error
-        if not_run and not runs_one:
+        if holds_one and not runs_one:
             raise ValueError(
-                "node '{0}' of workflow '{1}' is in no registration that "
-                "this device runs: the device holds the workflow as {2}. A "
-                "score job takes the server address, the model and the key "
-                "file from the registration of the node that the device "
-                "runs, so the job sent no request. Deploy a version of the "
-                "workflow that holds the node and that the device can run, "
-                "and start the score run again.".format(
+                "Deploy a version of workflow '{1}' that holds node '{0}' "
+                "and that this device can run, and start the score run "
+                "again. The node is in no registration that this device "
+                "runs: the device holds the workflow as {2}. A score job "
+                "takes the server address, the model and the key file from "
+                "the registration of the node that the device runs, so the "
+                "job sent no request.".format(
                     manifest.node_id, manifest.workflow_id,
                     _versions_and_statuses(not_run)))
         raise ValueError(
@@ -1609,13 +1625,19 @@ def _default_session_factory():
 
 
 def _versions_and_statuses(registrations: List[Tuple[str, str]]) -> str:
-    """Each ``(version, status)`` of ``registrations``, in their order,
-    as a job's reason names them: ``version 4 (invalid) and version 3
-    (superseded)``."""
+    """The first :data:`_NAMED_VERSIONS` ``(version, status)`` of
+    ``registrations``, in their order, which is the newest first, and
+    the number of the others, as a job's reason names them: ``version 4
+    (invalid) and version 3 (superseded)``, or ``version 7 (invalid),
+    version 6 (superseded), version 5 (removed) and 1 more version``."""
     named = [
         "version {0} ({1})".format(version, status)
-        for version, status in registrations
+        for version, status in registrations[:_NAMED_VERSIONS]
     ]
+    others = len(registrations) - len(named)
+    if others:
+        named.append("{0} more version{1}".format(
+            others, "" if others == 1 else "s"))
     if len(named) == 1:
         return named[0]
     return "{0} and {1}".format(", ".join(named[:-1]), named[-1])

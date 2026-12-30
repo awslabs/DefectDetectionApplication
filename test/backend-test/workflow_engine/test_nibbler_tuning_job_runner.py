@@ -39,7 +39,10 @@ dummy value.
   registered the node fails before it sends a request. The
   registration is one that the device runs: over a device database,
   also one that the device's own watcher writes, a registration of
-  another status names nothing.
+  another status names nothing. The reason of a device that runs none
+  of the workflow's versions says first what to do and names the
+  newest three, and a device whose versions were all removed is one
+  that has not registered the node.
 - **Property 6: Every failure is one outcome with the node's reason,
   and the job completes.** Each row of the design's replay table, and
   any sequence of server behaviours.
@@ -67,9 +70,11 @@ import json
 import logging
 import os
 import pathlib
+import shutil
 import socket
 import tempfile
 import types
+import uuid
 from contextlib import contextmanager
 
 import pytest
@@ -230,15 +235,16 @@ NOT_REGISTERED = (
     "score run again.")
 
 #: The reason of a job on a device that holds registrations of the
-#: workflow and runs none of them. ``{versions}`` names each version it
-#: holds with its status.
+#: workflow, runs none of them and has not removed all of them. It
+#: begins with what to do. ``{versions}`` names the newest three of
+#: them with their status, and the number of the others.
 NONE_THAT_RUNS = (
-    "node '{node}' of workflow '{workflow}' is in no registration that "
-    "this device runs: the device holds the workflow as {versions}. A "
-    "score job takes the server address, the model and the key file from "
-    "the registration of the node that the device runs, so the job sent "
-    "no request. Deploy a version of the workflow that holds the node and "
-    "that the device can run, and start the score run again.")
+    "Deploy a version of workflow '{workflow}' that holds node '{node}' "
+    "and that this device can run, and start the score run again. The "
+    "node is in no registration that this device runs: the device holds "
+    "the workflow as {versions}. A score job takes the server address, "
+    "the model and the key file from the registration of the node that "
+    "the device runs, so the job sent no request.")
 
 #: The reason of a job on a device whose registrations cannot be read.
 #: ``{error}`` is the class of what the read raised.
@@ -515,6 +521,42 @@ def watched_device(root, monkeypatch, first, second):
     deploy_version(root, *second)
     watcher.sync_once()
     return factory
+
+
+def removed_from_device(root, monkeypatch, *versions):
+    """A device database that the device's own watcher writes. Each of
+    ``versions``, ``(version, node)``, is deployed and scanned in turn,
+    at the times 1000, 2000 and on, while the folders before it are
+    still on the device. Then the folders of all of them are deleted, as
+    when the workflow is taken off the device, and the watcher scans
+    once more. Returns the session factory."""
+    clock = WatcherClock(1000)
+    monkeypatch.setattr(watcher_module, "time", clock)
+    factory = make_session_factory()
+    watcher = make_watcher(root, factory)
+    folders = []
+    for version, node in versions:
+        folders.append(deploy_version(root, version, node))
+        watcher.sync_once()
+        clock.now += 1000
+    for folder in folders:
+        shutil.rmtree(folder)
+    watcher.sync_once()
+    return factory
+
+
+def device_with_history(folder, base_url, held, workflow_id=WORKFLOW_ID,
+                        node_id=NODE_ID):
+    """A device database that holds the workflow in the registrations
+    ``held``, each a ``(version, status)`` with the node in anomaly mode
+    naming ``base_url``. A higher version has the later time, so the
+    order of a job's query is the order of ``held`` when ``held`` lists
+    the versions from the highest down."""
+    return device_database(folder, *(
+        {"workflow_id": workflow_id, "version": version, "status": status,
+         "registered_at": 1000000 + int(version),
+         "node": nibbler_node(base_url, node_id=node_id)}
+        for version, status in held))
 
 
 def is_nibbler_job(document):
@@ -1335,8 +1377,8 @@ def test_property_5_a_device_that_runs_none_of_its_versions_names_them(
     a LocalServer newer than the device's, so the watcher registers it
     as invalid and supersedes version 3. Both hold the node in anomaly
     mode and name a server that answers. The device runs neither: the
-    job fails at ``done`` 0 with the reason that names both versions
-    with their status, and nothing is sent.
+    job fails at ``done`` 0 with the reason that says first what to do
+    and names both versions with their status, and nothing is sent.
 
     Validates: Requirements 3.11."""
     caplog.set_level(logging.DEBUG)
@@ -1360,29 +1402,24 @@ def test_property_5_a_device_that_runs_none_of_its_versions_names_them(
 @pytest.mark.parametrize("held, versions", [
     ([("4", "invalid")], "version 4 (invalid)"),
     ([("4", "superseded")], "version 4 (superseded)"),
-    ([("4", "removed")], "version 4 (removed)"),
     ([("5", "removed"), ("4", "invalid"), ("3", "superseded")],
      "version 5 (removed), version 4 (invalid) and version 3 (superseded)"),
-], ids=["invalid", "superseded", "removed", "three-of-them"])
+], ids=["invalid", "superseded", "three-of-them"])
 def test_property_5_a_registration_that_the_device_does_not_run_counts_not(
         qwen, tmp_path, caplog, held, versions):
     """Feature: nibbler-workflow-tuning, Property 5: The replay's
     settings are layered in one order.
 
     A device database that holds the workflow only in registrations with
-    a status that the device does not run, each with the node in anomaly
-    mode and naming a server that answers. None of them gives the
-    settings: the job fails at ``done`` 0 with the reason that names
-    each version with its status, in the order of the query, and
-    nothing is sent.
+    a status that the device does not run, not all of them ``removed``,
+    each with the node in anomaly mode and naming a server that answers.
+    None of them gives the settings: the job fails at ``done`` 0 with
+    the reason that says first what to do and names each version with
+    its status, in the order of the query, and nothing is sent.
 
     Validates: Requirements 3.5, 3.11."""
     caplog.set_level(logging.DEBUG)
-    factory = device_database(tmp_path, *(
-        {"version": version, "status": status,
-         "registered_at": 1000000 + int(version),
-         "node": nibbler_node(qwen.base_url)}
-        for version, status in held))
+    factory = device_with_history(tmp_path, qwen.base_url, held)
     document, objects = job(node_settings(qwen.base_url))
 
     with pytest.raises(ValueError) as raised:
@@ -1392,6 +1429,146 @@ def test_property_5_a_registration_that_the_device_does_not_run_counts_not(
     assert str(raised.value) == none_that_runs(versions)
     assert_failed_before_any_request(
         s3, shadow, caplog, none_that_runs(versions), 1)
+    assert qwen.requests == []
+
+
+@pytest.mark.parametrize("held, versions", [
+    ([("7", "invalid"), ("6", "superseded"), ("5", "removed"),
+      ("4", "removed")],
+     "version 7 (invalid), version 6 (superseded), version 5 (removed) "
+     "and 1 more version"),
+    ([("12", "invalid")] + [(str(version), "removed")
+                            for version in range(11, 0, -1)],
+     "version 12 (invalid), version 11 (removed), version 10 (removed) "
+     "and 9 more versions"),
+    ([(str(version), "removed") for version in range(9, 5, -1)]
+     + [("5", "superseded")],
+     "version 9 (removed), version 8 (removed), version 7 (removed) "
+     "and 2 more versions"),
+], ids=["four", "twelve", "the-newest-three-removed"])
+def test_property_5_the_reason_names_the_newest_three_versions(
+        qwen, tmp_path, caplog, held, versions):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    A device database that holds the workflow in more than three
+    registrations that the device does not run, not all of them
+    ``removed``. The reason names the first three in the order of the
+    query, which are the newest, with their status, whatever that
+    status is, and the number of the others. The job fails at ``done``
+    0 with it, and nothing is sent.
+
+    Validates: Requirements 3.11."""
+    caplog.set_level(logging.DEBUG)
+    factory = device_with_history(tmp_path, qwen.base_url, held)
+    document, objects = job(node_settings(qwen.base_url))
+
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert [(version, status) for version, status, _time
+            in held_by(factory)] == held
+    assert_failed_before_any_request(
+        s3, shadow, caplog, none_that_runs(versions), 1)
+    assert qwen.requests == []
+
+
+def test_property_5_a_report_carries_the_whole_reason_of_a_long_history(
+        qwen, tmp_path, caplog):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    A workflow id as the Portal makes one, a UUID, a node id as the
+    Workflow Builder gives one, and forty registrations of the workflow
+    that the device does not run: the newest is invalid, the three
+    below it are superseded, the others removed. A report carries the
+    first 512 characters of a reason. The reason begins with what to
+    do, and the report and the device's ERROR line carry the whole of
+    it.
+
+    Validates: Requirements 3.11."""
+    caplog.set_level(logging.DEBUG)
+    workflow_id = str(uuid.UUID(int=1))
+    node_id = "nibbler_inference_12"
+    held = ([("40", "invalid")]
+            + [(str(version), "superseded") for version in (39, 38, 37)]
+            + [(str(version), "removed") for version in range(36, 0, -1)])
+    factory = device_with_history(
+        tmp_path, qwen.base_url, held, workflow_id=workflow_id,
+        node_id=node_id)
+    document, objects = job(
+        node_settings(qwen.base_url), workflowId=workflow_id, nodeId=node_id)
+    reason = none_that_runs(
+        "version 40 (invalid), version 39 (superseded), version 38 "
+        "(superseded) and 37 more versions",
+        node_id=node_id, workflow_id=workflow_id)
+
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert len(held_by(factory, workflow_id)) == 40
+    assert reason.startswith(
+        "Deploy a version of workflow '{0}' that holds node '{1}' and "
+        "that this device can run, and start the score run again. ".format(
+            workflow_id, node_id))
+    assert len(reason) <= 512
+    assert_failed_before_any_request(s3, shadow, caplog, reason, 1)
+    assert qwen.requests == []
+
+
+@pytest.mark.parametrize("held", [
+    [("4", "removed")],
+    [("5", "removed"), ("4", "removed"), ("3", "removed")],
+], ids=["one", "three"])
+def test_property_5_a_device_whose_versions_were_all_removed_is_not_registered(
+        qwen, tmp_path, caplog, held):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    A device database that holds the workflow only in registrations with
+    the status ``removed``: the folders of its versions are gone, and
+    the device's watcher keeps a row for each. Each names a server that
+    answers. The device holds no version of the workflow, so the job
+    fails at ``done`` 0 with the reason of a node that is not
+    registered, and nothing is sent.
+
+    Validates: Requirements 3.11."""
+    caplog.set_level(logging.DEBUG)
+    factory = device_with_history(tmp_path, qwen.base_url, held)
+    document, objects = job(node_settings(qwen.base_url))
+
+    with pytest.raises(ValueError) as raised:
+        resolved_settings(document, factory)
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert str(raised.value) == not_registered()
+    assert_failed_before_any_request(s3, shadow, caplog, not_registered(), 1)
+    assert qwen.requests == []
+
+
+def test_property_5_versions_that_the_watcher_marked_removed_are_not_registered(
+        qwen, tmp_path, monkeypatch, caplog):
+    """Feature: nibbler-workflow-tuning, Property 5: The replay's
+    settings are layered in one order.
+
+    The device's own watcher. Version 3 is deployed, then version 4
+    while the folder of version 3 is still on the device, and then the
+    folders of both are deleted. The watcher marks both ``removed`` and
+    keeps their rows. Both hold the node in anomaly mode and name a
+    server that answers. The job fails with the reason of a node that is
+    not registered, and nothing is sent.
+
+    Validates: Requirements 3.11."""
+    caplog.set_level(logging.DEBUG)
+    factory = removed_from_device(
+        tmp_path / "workflows", monkeypatch,
+        ("3", nibbler_node(qwen.base_url)),
+        ("4", nibbler_node(qwen.base_url)))
+    document, objects = job(node_settings(qwen.base_url), sample_count=2)
+
+    s3, shadow = run_job(document, objects, session_factory=factory)
+
+    assert held_by(factory) == [
+        ("4", "removed", 2000), ("3", "removed", 2000)]
+    assert_failed_before_any_request(s3, shadow, caplog, not_registered(), 2)
     assert qwen.requests == []
 
 

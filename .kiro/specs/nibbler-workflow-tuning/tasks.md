@@ -98,7 +98,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_sample_export.py`: an answer whose verdict's confidence holds the digits of a key made of digits exports nothing and logs the INFO line, also when the answer writes the number in another notation than the sidecar does; the test of the function asks about the confidence and not about `is_anomalous`; the property test draws a behaviour in which the confidence holds the key. In `test/backend-test/workflow_engine/test_nibbler_tuning_backfill.py`: such an execution is skipped under `answer_holds_api_key`, and a confidence without the key's digits is exported as it is.
     - _Requirements: 2.11, 6.8_
 
-- [ ] 4. Device score job
+- [x] 4. Device score job
   - [x] 4.1 Read the node type and resolve the four fields
     - In `src/backend/workflow_engine/tuning/job_runner.py`: `JobManifest.node_type` from `nodeType`, default `llm_inference`; `JobRunner.__init__(..., nibbler_invoker=None)`; `resolve_parameters` sends a Nibbler manifest to the new method `_resolve_nibbler_parameters`, which reads the Candidate's four fields under both spellings, applies a field only when its value is not null, and requires no `modelName`. Every other manifest takes the existing lines. Where the method takes the node's registered settings from is the work of task 4.6.
     - _Requirements: 3.5, 3.6, 3.10_
@@ -152,7 +152,7 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     - **Validates: Requirements 3.9, 3.12, 11.1**
     - In `test/backend-test/workflow_engine/test_nibbler_tuning_job_runner.py`: an answer whose confidence holds the key, written as the batch writes it or in another notation, gives an outcome with the category of its verdict and the confidence null, and no batch holds the key; a confidence without the key is recorded as it is; the property test draws keys made of digits and a behaviour in which the confidence holds the key.
     - _Requirements: 3.12_
-  - [ ] 4.10 Say first what to do, and name the newest three versions, in the reason of a device that runs none of the workflow's versions
+  - [x] 4.10 Say first what to do, and name the newest three versions, in the reason of a device that runs none of the workflow's versions
     - Findings V1 and V2 of the third review. In `src/backend/workflow_engine/tuning/job_runner.py`, `_registered_nibbler_settings`: the reason for a device that holds registrations of the workflow and runs none of them begins with the sentence that says what to do, and the new constant `_NAMED_VERSIONS` (3) bounds what `_versions_and_statuses` names: the first three registrations in the order of the query with their status, and the number of the others. A device whose registrations of the workflow all have the status `removed` gets the reason of a node that is not registered. The query, its order, the other two reasons, `run_job` and `registered_parameters` are not edited.
     - **Property 5: The replay's settings are layered in one order**
     - **Validates: Requirements 3.11**
