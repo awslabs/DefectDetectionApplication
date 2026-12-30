@@ -794,6 +794,26 @@ def test_a_parse_failure_records_the_reason_beside_the_raw_answer():
     assert outcome["isAnomalous"] is None
 
 
+def test_a_verdict_followed_by_text_with_a_brace_is_categorized_by_it():
+    """The span from the first ``{`` to the last ``}`` of the answer is
+    not one JSON value; the verdict object still gives the verdict, so
+    the outcome is categorized by it and not as a parse failure."""
+    answer = (VERDICT_TRUE
+              + "\n\nThe part matches the rule: $\\boxed{\\text{anomalous}}$.")
+    document, objects = manifest_document(sample_count=1, labels=("NOK",))
+    s3 = FakeS3(objects)
+    shadow = FakeShadow({JOB_ID: {}})
+    runner = build_runner(s3, shadow, RecordingInvoker([answer]))
+    run_to_completion(runner)
+
+    outcome = batches(s3)[0]["outcomes"][0]
+    assert outcome["category"] == "correct"
+    assert outcome["isAnomalous"] is True
+    assert outcome["confidence"] == 0.91
+    assert outcome["rawAnswer"] == answer
+    assert outcome["parseError"] is None
+
+
 @pytest.mark.parametrize("kind", ["missing_input", "missing_reference",
                                   "unresolved_placeholder", "transport"])
 def test_per_sample_failures_are_invocation_errors_not_job_failures(kind):

@@ -947,6 +947,30 @@ class TestBedrockScorer:
         assert view["summary"]["parseFailure"] == 1
         assert view["summary"]["invocationError"] == 1
 
+    def test_a_verdict_followed_by_text_with_a_brace_is_scored_by_it(
+            self, bedrock_env):
+        # The verdict object, then prose with a brace in a formula: the
+        # span from the first "{" to the last "}" is not one JSON value,
+        # and the verdict object still gives the verdict.
+        answer = ANOMALOUS_ANSWER + (
+            "\n\nThe part matches the rule: $\\boxed{\\text{anomalous}}$.")
+        sample = bedrock_env.index_sample(bedrock_env.session, label="NOK",
+                                          execution="brace1")
+        bedrock_env.script_bedrock(script={"brace1": answer})
+        _status, body = bedrock_env.start_run(bedrock_env.session,
+                                             bedrock_env.candidate_id)
+        bedrock_env.drive()
+        status, view = bedrock_env.outcomes(body["runId"])
+        assert status == 200, view
+        by_sample = {o["sampleId"]: o for o in view["outcomes"]}
+        outcome = by_sample[sample["sampleId"]]
+        assert outcome["category"] == "correct"
+        assert outcome["isAnomalous"] is True
+        assert outcome["confidence"] == 0.9
+        assert outcome["rawAnswer"] == answer
+        assert outcome["parseError"] is None
+        assert view["summary"]["parseFailure"] == 0
+
     def test_outcome_records_tokens_confidence_and_latency(self,
                                                            bedrock_env):
         bedrock_env.index_sample(bedrock_env.session, label="NOK")

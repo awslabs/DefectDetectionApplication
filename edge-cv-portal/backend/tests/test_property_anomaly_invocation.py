@@ -682,7 +682,7 @@ ANSWER_SHAPES = (
     "plain_json", "fenced_json", "fenced_plain", "prose_wrapped",
     "string_values", "confidence_missing", "confidence_prose",
     "array_wrapped", "missing_key", "truncated", "empty", "prose_only",
-    "two_objects",
+    "two_objects", "verdict_then_braces", "verdict_repeated", "two_verdicts",
 )
 
 PROSE = st.text(
@@ -727,7 +727,16 @@ def build_answer(shape, is_anomalous, confidence, prose):
     if shape == "prose_only":
         return prose, None
     if shape == "two_objects":
-        return json.dumps({"note": prose}) + "\n" + verdict_object, None
+        # An object before the verdict object no longer hides it.
+        return json.dumps({"note": prose}) + "\n" + verdict_object, accepted
+    if shape == "verdict_then_braces":
+        return verdict_object + "\n" + prose + " {" + prose + "}", accepted
+    if shape == "verdict_repeated":
+        return verdict_object + "\n" + prose + "\n" + verdict_object, accepted
+    if shape == "two_verdicts":
+        # Of two verdict objects that disagree, the first counts.
+        return verdict_object + "\n" + json.dumps(
+            {"is_anomalous": not is_anomalous, "confidence": confidence}), accepted
     raise AssertionError("unhandled answer shape {0!r}".format(shape))
 
 

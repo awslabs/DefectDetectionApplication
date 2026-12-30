@@ -323,6 +323,26 @@ class TestBedrockInferenceProcessor:
             processor.process(make_document(), {}, str(tmp_path))
         assert excinfo.value.node_id == "bedrock1"
 
+    def test_a_verdict_followed_by_text_with_a_brace_is_merged(
+            self, tmp_path):
+        # The span from the first "{" to the last "}" is not one JSON
+        # value; the verdict object still gives the verdict.
+        write_frames(str(tmp_path))
+        answer = (
+            '{"is_anomalous": true, "confidence": 0.9}'
+            "\n\nThe part matches the rule: $\\boxed{\\text{anomalous}}$.")
+        processor = BedrockInferenceProcessor(
+            invoker=RecordingInvoker(answer=answer))
+
+        metadata = processor.process(
+            make_document(), {"existing": "kept"}, str(tmp_path))
+
+        assert metadata == {
+            "existing": "kept", "is_anomalous": True, "confidence": 0.9,
+            "bedrock_text": answer,
+            "bedrock": {"bedrock1": {
+                "text": answer, "is_anomalous": True, "confidence": 0.9}}}
+
     def test_documents_without_bedrock_bindings_are_untouched(self):
         processor = BedrockInferenceProcessor(invoker=RecordingInvoker())
         document = make_document(

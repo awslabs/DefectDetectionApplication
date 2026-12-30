@@ -101,6 +101,16 @@ DUMMY_KEY = "dummy-nibbler-key-for-tests-only"
 #: The verdict the real Qwen4 server gave to an anomaly prompt.
 VERDICT_ANSWER = '{"is_anomalous": true, "confidence": 0.98}'
 
+#: An answer the real Qwen4 server gave with thinking ``high``: a verdict
+#: object, a paragraph, and the same verdict object again.
+REPEATED_VERDICT_ANSWER = (
+    '{"is_anomalous": false, "confidence": 0.95}\n\n'
+    'The image is a standard red field with a centered white disc, matching '
+    'the normal design of the Japanese flag (Hinomaru). There are no '
+    'deviations such as an off\u2011center, misshapen, or discolored circle, '
+    'so nothing is anomalous.\n\n'
+    '{"is_anomalous": false, "confidence": 0.95}')
+
 LOGGER_NAME = "workflow_engine.nibbler_inference"
 
 NOT_A_CHAT_COMPLETION = "the Nibbler server's answer is not a chat completion"
@@ -692,6 +702,23 @@ class TestAnomalyMode:
         assert node_log(caplog, logging.ERROR) == [
             "Nibbler inference node nib1 failed: {0}; other bindings are "
             "unaffected".format(result["error"])]
+
+    def test_a_verdict_followed_by_text_with_a_brace_gives_the_verdict(
+            self, qwen):
+        # The span from the first "{" to the last "}" holds the object,
+        # the paragraph and the object again, which is not one JSON value.
+        qwen.script_completion(REPEATED_VERDICT_ANSWER)
+
+        metadata = run(make_document(
+            nibbler_binding("nib1", qwen.base_url, anomaly_mode=True)))
+
+        result = metadata[METADATA_SECTION]["nib1"]
+        assert "error" not in result
+        assert result["generated_text"] == REPEATED_VERDICT_ANSWER
+        assert result["is_anomalous"] is False
+        assert result["confidence"] == 0.95
+        assert metadata["is_anomalous"] is False
+        assert metadata["confidence"] == 0.95
 
     def test_the_last_verdict_wins_flat(self, qwen):
         qwen.script_completion('{"is_anomalous": true, "confidence": 0.9}')
