@@ -1193,6 +1193,16 @@ def build_llm_invocation(
 
 _FENCED_BLOCK = re.compile(r"```[A-Za-z0-9_-]*\s*(.*?)```", re.DOTALL)
 
+#: Where a JSON object with at least one key begins: ``{``, JSON
+#: whitespace, and the quote that opens the first key. A verdict object
+#: can begin nowhere else, so :func:`_first_verdict_object` tries no
+#: other ``{``.
+_KEYED_OBJECT_START = re.compile(r'\{[ \t\n\r]*"')
+
+#: The decoder ``json.loads`` uses, for ``raw_decode``: one JSON value
+#: from a given index on, ignoring what follows it.
+_JSON_DECODER = json.JSONDecoder()
+
 
 def parse_verdict(text: str) -> Dict[str, Any]:
     """Parse a model answer into ``{is_anomalous, confidence}``.
@@ -1204,32 +1214,72 @@ def parse_verdict(text: str) -> Dict[str, Any]:
     ``is_anomalous`` wins. A non-numeric/boolean ``confidence`` degrades
     to ``0.0``. Raises ``ValueError`` — carrying an excerpt of the
     answer — when no such object can be extracted.
+
+    The candidates are the content of each fenced block, in order, then
+    the whole answer. Each is read first as it always was: the span from
+    its first ``{`` to its last ``}`` as one JSON value
+    (:func:`_span_verdict_object`). Only when no candidate reads that way
+    is each candidate, in the same order, searched for its first JSON
+    object that carries ``is_anomalous`` (:func:`_first_verdict_object`),
+    so that other text with braces before or after the verdict object no
+    longer hides it. An answer that the first reading reads keeps its
+    verdict.
     """
     candidates = [match.group(1) for match in _FENCED_BLOCK.finditer(text or "")]
     candidates.append(text or "")
-    for candidate in candidates:
-        start = candidate.find("{")
-        end = candidate.rfind("}")
-        if start < 0 or end <= start:
-            continue
-        try:
-            parsed = json.loads(candidate[start:end + 1])
-        except ValueError:
-            continue
-        if not isinstance(parsed, dict) or "is_anomalous" not in parsed:
-            continue
-        is_anomalous = coerce_parameter_value(parsed.get("is_anomalous"))
-        confidence = coerce_parameter_value(parsed.get("confidence", 0.0))
-        if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
-            confidence = 0.0
-        return {
-            "is_anomalous": bool(is_anomalous),
-            "confidence": float(confidence),
-        }
+    for reading in (_span_verdict_object, _first_verdict_object):
+        for candidate in candidates:
+            parsed = reading(candidate)
+            if parsed is None:
+                continue
+            is_anomalous = coerce_parameter_value(parsed.get("is_anomalous"))
+            confidence = coerce_parameter_value(parsed.get("confidence", 0.0))
+            if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
+                confidence = 0.0
+            return {
+                "is_anomalous": bool(is_anomalous),
+                "confidence": float(confidence),
+            }
     raise ValueError(
         "Bedrock response did not contain the expected JSON object "
         "{{\"is_anomalous\": ..., \"confidence\": ...}}: {0!r}".format(
             (text or "")[:200]))
+
+
+def _span_verdict_object(candidate: str) -> Optional[Dict[str, Any]]:
+    """The first reading of :func:`parse_verdict`, as it always was: the
+    span from the first ``{`` to the last ``}`` of ``candidate`` decoded
+    as one JSON value, when that value is an object that carries
+    ``is_anomalous``; else ``None``. A ``RecursionError`` of the decoder
+    is not caught here, as it never was."""
+    start = candidate.find("{")
+    end = candidate.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        parsed = json.loads(candidate[start:end + 1])
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict) or "is_anomalous" not in parsed:
+        return None
+    return parsed
+
+
+def _first_verdict_object(candidate: str) -> Optional[Dict[str, Any]]:
+    """The second reading of :func:`parse_verdict`: the first JSON object
+    in ``candidate`` that carries ``is_anomalous``, or ``None``. Each place
+    where an object with a key begins (:data:`_KEYED_OBJECT_START`) is
+    tried from the left as the start of one JSON value, and what follows
+    that value is not read. A start that does not decode, or that nests
+    deeper than the decoder goes (``RecursionError``), is passed over."""
+    for match in _KEYED_OBJECT_START.finditer(candidate):
+        try:
+            parsed = _JSON_DECODER.raw_decode(candidate, match.start())[0]
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(parsed, dict) and "is_anomalous" in parsed:
+            return parsed
+    return None
 
 
 # ---------------------------------------------------------------------------

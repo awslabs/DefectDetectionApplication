@@ -190,6 +190,29 @@ def test_anomaly_mode_unparseable_answer_records_error_never_raises(
     assert metadata["existing"] == "kept"
 
 
+def test_anomaly_mode_reads_a_verdict_followed_by_text_with_a_brace():
+    """The span from the first ``{`` to the last ``}`` of the answer is
+    not one JSON value; the verdict object still gives the verdict, which
+    merges as for a bare verdict object."""
+    answer = ('{"is_anomalous": false, "confidence": 0.95}'
+              "\n\nThe part matches the rule: $\\boxed{\\text{anomalous}}$.")
+    processor = LlmInferenceProcessor(invoker=RecordingInvoker(text=answer))
+
+    metadata = processor.process(
+        make_document([llm_binding(anomaly_mode=True)]), {"existing": "kept"})
+
+    assert metadata == {
+        "existing": "kept",
+        "is_anomalous": False,
+        "confidence": 0.95,
+        "llm": {"llm1": {
+            "generated_text": answer,
+            "is_anomalous": False,
+            "confidence": 0.95,
+        }},
+    }
+
+
 @given(prompt=_PROMPTS, answer=st.text(max_size=200),
        anomaly_mode=_FALSY_ANOMALY_MODES)
 @settings(deadline=None)
