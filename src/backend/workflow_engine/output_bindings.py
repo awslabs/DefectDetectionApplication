@@ -4786,6 +4786,22 @@ def _merge_generation_metrics(
     return outcome
 
 
+def post_to_text_generation_api(url, json, timeout):
+    """POST ``json`` to the device's own Text_Generation_API and return
+    the answer.
+
+    The request goes to the backend's own listener on this device, so it
+    is sent without the proxy settings of the environment: a session with
+    ``trust_env`` off reads none of them. ``requests`` is imported lazily
+    so this module stays importable everywhere.
+    """
+    import requests
+
+    with requests.Session() as session:
+        session.trust_env = False
+        return session.post(url, json=json, timeout=timeout)
+
+
 def _default_llm_invoker(
     model_name: str,
     prompt: str,
@@ -4797,8 +4813,8 @@ def _default_llm_invoker(
     metrics_sink: Optional[Callable[[dict], None]] = None,
 ) -> str:
     """POST the rendered prompt to the local Text_Generation_API and
-    return the generated text. ``requests`` is imported lazily so this
-    module stays importable everywhere; any HTTP/validation failure is
+    return the generated text. The request is sent by
+    :func:`post_to_text_generation_api`; any HTTP/validation failure is
     raised for the processor to record as the node's error.
 
     ``image_b64`` (edge-vlm-image-inference Requirement 2.1) carries the
@@ -4839,8 +4855,6 @@ def _default_llm_invoker(
     identical body for the identical invocation. The transport keeps
     owning the URL, the timeout, the loading-wait policy and the
     generated-text/metrics extraction."""
-    import requests
-
     body = LlmInvocation(
         model_name=model_name,
         prompt=prompt,
@@ -4854,7 +4868,7 @@ def _default_llm_invoker(
     url = TEXT_GENERATION_URL.format(model_name=model_name)
     deadline = time.monotonic() + LLM_LOADING_BUDGET_SEC
     while True:
-        response = requests.post(
+        response = post_to_text_generation_api(
             url,
             json=body,
             timeout=LLM_GENERATION_TIMEOUT_SEC,
