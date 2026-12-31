@@ -422,28 +422,16 @@ class TestRunLogCapture:
 
 
 class TestRequestBodies:
-    def test_sensitive_keys_are_masked_at_any_depth(self):
-        body = {"name": "line1", "credentials": {"username": USER, "password": SECRET},
-                "items": [{"urlSecret": STORED_SECRET, "port": 554}],
-                "nested": {"Password": SECRET, "token": ""}}
-
-        masked = exception_handlers._body_for_log(body)
-
-        assert masked == {"name": "line1", "credentials": "***",
-                          "items": [{"urlSecret": "***", "port": 554}],
-                          "nested": {"Password": "***", "token": ""}}
-
     @pytest.mark.parametrize("raw", [
         json.dumps({"credentials": {"password": SECRET}}),
         json.dumps({"credentials": {"password": SECRET}}).encode("utf-8"),
     ])
-    def test_a_raw_body_naming_a_sensitive_key_is_withheld(self, raw):
-        assert exception_handlers._body_for_log(raw) == "[body withheld: it may contain credentials]"
+    def test_a_text_naming_a_sensitive_key_is_withheld(self, raw):
+        assert exception_handlers._text_for_log(raw) == "[body withheld: it may contain credentials]"
 
     @pytest.mark.parametrize("value", ["plain text", b"bytes", 42, None, ["a", 1]])
-    def test_other_bodies_are_unchanged(self, value):
-        expected = list(value) if isinstance(value, list) else value
-        assert exception_handlers._body_for_log(value) == expected
+    def test_other_values_are_unchanged(self, value):
+        assert exception_handlers._text_for_log(value) is value
 
     @staticmethod
     def _handle(errors, body):
@@ -453,7 +441,7 @@ class TestRequestBodies:
         response = asyncio.run(exception_handlers.request_validation_exception_handler(request, exc))
         return exc, response.status_code, json.loads(response.body)
 
-    def test_a_validation_error_echoing_credentials_is_answered_and_logged_masked(self, caplog):
+    def test_a_validation_error_is_answered_and_logged_without_its_input_and_the_body(self, caplog):
         body = {"type": "RTSP", "credentials": {"username": USER, "password": SECRET}}
         errors = [{"type": "missing", "loc": ("body", "name"), "msg": "Field required",
                    "input": body}]
@@ -465,17 +453,22 @@ class TestRequestBodies:
         assert "Field required" in payload["message"]
         assert _leaks(payload["message"]) == []
         assert _leaks(caplog.text) == []
-        assert "'credentials': '***'" in caplog.text
+        assert "credentials" not in caplog.text
+        assert ("{'errors': [{'type': 'missing', 'loc': ('body', 'name'), 'msg': 'Field required'}], "
+                "'query_params': QueryParams('')}") in caplog.text
 
-    def test_a_secret_free_validation_error_keeps_its_exact_message(self):
+    def test_the_message_names_the_error_and_not_the_value_that_failed(self):
         body = {"type": "Folder", "name": "not-an-int"}
         errors = [{"type": "int_parsing", "loc": ("body", "gain"),
                    "msg": "Input should be a valid integer", "input": "not-an-int"}]
 
-        exc, status, payload = self._handle(errors, body)
+        _, status, payload = self._handle(errors, body)
 
         assert status == 400
-        assert payload["message"] == str(exc)
+        assert payload["message"] == (
+            "1 validation error(s): [{'type': 'int_parsing', 'loc': ('body', 'gain'), "
+            "'msg': 'Input should be a valid integer'}]")
+        assert "not-an-int" not in payload["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -574,8 +567,11 @@ _HTTP_STATUSES = [400, 401, 403, 404, 409, 422, 442, 500, 502]
 
 
 class TestHandlerBodiesPreserved:
-    """Item 1 preservation (Property 2): the two handlers' response bodies are
-    byte-identical to the unfixed tree. Oracle = the unfixed expressions."""
+    """Item 1 preservation (Property 2): the response body of the handler for
+    an ``HTTPException`` is byte-identical to the unfixed tree. Oracle = the
+    unfixed expression. The body of the handler for a failed validation
+    names each error by its type, its place and its message. Oracle = those
+    three fields of each error."""
 
     @settings(max_examples=50, deadline=None)
     @given(status=st.sampled_from(_HTTP_STATUSES), detail=st.text())
@@ -612,12 +608,8 @@ class TestHandlerBodiesPreserved:
         request = _request()
         response = asyncio.run(
             exception_handlers.request_validation_exception_handler(request, exc))
-        safe_errors = [dict(e, input=exception_handlers._body_for_log(e["input"]))
-                       if "input" in e else e for e in exc.errors()]
-        expected_message = (str(exc) if safe_errors == exc.errors()
-                            else "{} validation error(s): {}".format(
-                                len(safe_errors), safe_errors))
-        expected = {"message": expected_message,
+        named = [{"type": e["type"], "loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+        expected = {"message": "{} validation error(s): {}".format(len(named), named),
                     "request_id": exception_handlers.get_request_id()}
         assert response.status_code == 400
         assert json.loads(response.body) == expected
@@ -675,8 +667,9 @@ class TestRejectedQueryLog:
     @given(raw=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789=&-_./", max_size=60))
     def test_property_9_preservation_half_secret_free_log_unchanged(self, raw):
         # task 2 (Property 9 preservation half): a query naming no sensitive
-        # key is logged byte-identically to the unfixed expression. The filter
-        # is on the re-encoded text the handler logs. PASSES unfixed and after.
+        # key is logged with its exact QueryParams(...) text, beside the type,
+        # the place and the message of each error. The filter is on the
+        # re-encoded text the handler logs.
         from starlette.datastructures import QueryParams
         query_params = QueryParams(raw)
         if any(key in str(query_params).lower()
@@ -686,10 +679,7 @@ class TestRejectedQueryLog:
                    "msg": "bad", "input": raw[:10]}]
         request = _request(query_string=raw.encode("utf-8"))
         exc = RequestValidationError(errors, body=None)
-        safe_errors = [dict(e, input=exception_handlers._body_for_log(e["input"]))
-                       if "input" in e else e for e in exc.errors()]
-        expected = str({"errors": safe_errors,
-                        "body": exception_handlers._body_for_log(exc.body),
+        expected = str({"errors": [{"type": "value_error", "loc": ("query", "x"), "msg": "bad"}],
                         "query_params": request.query_params})
         with _collect(exception_handlers.logger) as handler:
             asyncio.run(
@@ -703,10 +693,9 @@ class TestRejectedQueryLog:
                    "msg": "String should match pattern", "input": "not-a-capture-path"}]
         request = _request(query_string=raw.encode("utf-8"))
         exc = RequestValidationError(errors, body=None)
-        safe_errors = [dict(e, input=exception_handlers._body_for_log(e["input"]))
-                       if "input" in e else e for e in exc.errors()]
-        expected = str({"errors": safe_errors,
-                        "body": exception_handlers._body_for_log(exc.body),
+        expected = str({"errors": [{"type": "string_pattern_mismatch",
+                                    "loc": ("query", "captureIdPath"),
+                                    "msg": "String should match pattern"}],
                         "query_params": request.query_params})
         with caplog.at_level(logging.ERROR, logger=exception_handlers.__name__):
             asyncio.run(

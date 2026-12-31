@@ -51,7 +51,7 @@ class TestCapturedImages(LocalServerBaseTestCase):
     def test_list_captured_images_invalid_path(self):
         response = self.client.get("/captured-images")
         assert response.status_code == 400, f"status_code: {response.status_code}"
-        assert "{'type': 'missing', 'loc': ('query', 'path'), 'msg': 'Field required', 'input': None, 'url': 'https://errors.pydantic.dev/2.6/v/missing'}" in  response.json()['message']
+        assert "{'type': 'missing', 'loc': ('query', 'path'), 'msg': 'Field required'}" in  response.json()['message']
 
     def test_list_captured_images_non_exist_path(self):
         response = self.client.get("/captured-images?path=/aws_dda/image-capture/nonexist")
@@ -77,4 +77,4 @@ class TestCapturedImages(LocalServerBaseTestCase):
         response = self.client.delete("/captured-images")
         logger.info(response.json())
         assert response.status_code == 400, f"status_code: {response.status_code}"
-        assert "{'type': 'missing', 'loc': ('query', 'filePath'), 'msg': 'Field required', 'input': None, 'url': 'https://errors.pydantic.dev/2.6/v/missing'}" in  response.json()['message']
+        assert "{'type': 'missing', 'loc': ('query', 'filePath'), 'msg': 'Field required'}" in  response.json()['message']

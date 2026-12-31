@@ -27,6 +27,7 @@
 # limitations under the License.
 import sys
 
+from collections.abc import Mapping
 from typing import Union
 
 from fastapi import Request
@@ -46,51 +47,24 @@ def get_request_id():
     return correlation_id.get()
  
 
-#: Request body keys whose values are never logged: stream camera
-#: credentials and the like (rtsp-rtmp-stream-cameras Requirement 6.1).
+#: Names that mark a query string as one that may carry a credential: stream
+#: camera credentials and the like (rtsp-rtmp-stream-cameras Requirement 6.1).
+#: A query string that holds one of them is not logged.
 _SENSITIVE_BODY_KEYS = frozenset({"credentials", "password", "passwd", "urlsecret", "secret", "token"})
 
-#: How many levels of lists and mappings, one inside the other, ``_body_for_log``
-#: copies. The answer of a failed validation echoes the input, and what is cut
-#: here is cut there, so the bound is high: half of Python's default limit of
-#: nested calls. The handler compares the copy and makes its text from it,
-#: which nests as deeply as the copy does and stays well within that limit.
-_MAX_BODY_DEPTH = 500
-
-#: What stands for a list or a mapping that is nested more deeply than that.
-_NESTED_TOO_DEEPLY = "[value withheld: it is nested too deeply]"
+#: What the answer and the log record of a failed validation hold of each
+#: error: its type, its place in the request and what is wrong there, each
+#: taken as it is. They hold nothing else of an error, and so not its
+#: ``input``, the value that failed.
+_ERROR_FIELDS = ("type", "loc", "msg")
 
 
-def _body_for_log(body):
-    """``body`` with the values of sensitive keys masked. A raw (unparsed)
-    body naming one of those keys is not logged at all, since its values
-    cannot be told apart from the rest. A list or a mapping inside
-    ``_MAX_BODY_DEPTH`` others is not copied: ``_NESTED_TOO_DEEPLY`` stands
-    for it. The walk is a loop, so that its own depth of calls does not grow
-    with the body's."""
-    if not isinstance(body, (dict, list, tuple)):
-        return _text_for_log(body)
-    masked = {} if isinstance(body, dict) else []
-    pending = [(body, masked, 1)]
-    while pending:
-        source, target, depth = pending.pop()
-        is_mapping = isinstance(source, dict)
-        for key, value in (source.items() if is_mapping else enumerate(source)):
-            if is_mapping and str(key).lower() in _SENSITIVE_BODY_KEYS and value not in (None, "", {}):
-                value = "***"
-            elif not isinstance(value, (dict, list, tuple)):
-                value = _text_for_log(value)
-            elif depth == _MAX_BODY_DEPTH:
-                value = _NESTED_TOO_DEEPLY
-            else:
-                inner = {} if isinstance(value, dict) else []
-                pending.append((value, inner, depth + 1))
-                value = inner
-            if is_mapping:
-                target[key] = value
-            else:
-                target.append(value)
-    return masked
+def _error_fields(error):
+    """``type``, ``loc`` and ``msg`` of one validation error, as far as it
+    has them. An error that is not a mapping has none."""
+    if not isinstance(error, Mapping):
+        return {}
+    return {field: error[field] for field in _ERROR_FIELDS if field in error}
 
 
 def _text_for_log(value):
@@ -105,26 +79,24 @@ def _text_for_log(value):
 
 async def request_validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """
-    This is a wrapper to the default RequestValidationException handler of FastAPI.
-    This function will be called when client input is not valid.
+    Answers a request that fails FastAPI's validation with 400.
+
+    The answer's message and the log record name each error by its type, its
+    place in the request and what is wrong there: the error's ``type``,
+    ``loc`` and ``msg``, taken as they are. Both are made from the errors and
+    not from the text of the exception, which FastAPI words differently from
+    version to version. Neither holds an error's ``input``, the value that
+    failed, and the log record does not hold the body of the request.
     """
-    query_params = request.query_params  # pylint: disable=protected-access
-    errors = exc.errors()
-    safe_errors = [dict(error, input=_body_for_log(error["input"])) if "input" in error else error
-                   for error in errors]
+    errors = [_error_fields(error) for error in exc.errors()]
     # A query string naming a sensitive key is withheld from the log; any other
     # query keeps its exact QueryParams(...) text.
+    query_params = request.query_params
     query_text = str(query_params)
-    logged_query = _body_for_log(query_text)
-    detail = {"errors": safe_errors, "body": _body_for_log(exc.body),
-              "query_params": query_params if logged_query == query_text else logged_query}
-    logger.error(detail)
-    # An error whose input carries a credential would echo it in str(exc),
-    # and str(exc) nests as deeply as the input does. Only when an input was
-    # masked or cut is the message rebuilt from the copy, so every other
-    # response keeps its exact text.
-    message = str(exc) if safe_errors == errors else "{} validation error(s): {}".format(
-        len(safe_errors), safe_errors)
+    logged_query = _text_for_log(query_text)
+    logger.error({"errors": errors,
+                  "query_params": query_params if logged_query == query_text else logged_query})
+    message = "{} validation error(s): {}".format(len(errors), errors)
     return JSONResponse({'message': message, 'request_id': get_request_id()}, status_code = 400)
 
 
