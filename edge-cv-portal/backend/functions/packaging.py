@@ -17,7 +17,6 @@ from decimal import Decimal
 import boto3
 from botocore.exceptions import ClientError
 import uuid
-import tarfile
 import tempfile
 import shutil
 import zipfile
@@ -129,8 +128,10 @@ def create_dda_manifest(trained_model_s3: str, model_type: str, s3_client) -> Tu
         os.makedirs(extract_dir, exist_ok=True)
         
         logger.info("Extracting trained model archive")
-        with tarfile.open(local_tar, 'r:gz') as tar:
-            tar.extractall(extract_dir)
+        # Every member is checked before anything is written: the archive may
+        # hold directories and regular files only, at relative paths without
+        # '..' (dconv.safe_extractall).
+        dconv.safe_extractall(local_tar, extract_dir)
         
         # Clean up the downloaded tar file
         os.remove(local_tar)
@@ -513,8 +514,9 @@ def package_trained_detection_component(trained_model_s3: str, training_job: Dic
 
         extract_dir = os.path.join(temp_dir, 'extracted')
         os.makedirs(extract_dir, exist_ok=True)
-        with tarfile.open(local_tar, 'r:gz') as tar:
-            tar.extractall(extract_dir)
+        # Every member is checked before anything is written, as in
+        # package_onnx_component (dconv.safe_extractall).
+        dconv.safe_extractall(local_tar, extract_dir)
         os.remove(local_tar)
 
         onnx_src = None
@@ -528,6 +530,11 @@ def package_trained_detection_component(trained_model_s3: str, training_job: Dic
         if not onnx_src:
             raise FileNotFoundError(
                 "No .onnx model file found in trained detection artifact")
+        # The model file must be a regular file, as in package_onnx_component.
+        if os.path.islink(onnx_src) or not os.path.isfile(onnx_src):
+            raise dconv.ConversionValidationError(
+                'tar-member',
+                f'model artifact {os.path.basename(onnx_src)!r} is not a regular file')
         # The YOLO trainer's onnx 1.17 re-serialization stamps ir_version 10
         # on an opset-17 graph, which onnxruntime 1.16.3 (JP5, CPU / x86
         # images) refuses to load. Lower the header to what the graph needs
@@ -935,8 +942,9 @@ def package_component(training_id: str, target: str, compiled_model_s3: str,
         
         # Extract compiled model
         logger.info(f"Extracting compiled model for {target}")
-        with tarfile.open(compiled_tar, 'r:gz') as tar:
-            tar.extractall(compiled_model_dir)
+        # Every member is checked before anything is written, as in
+        # package_onnx_component (dconv.safe_extractall).
+        dconv.safe_extractall(compiled_tar, compiled_model_dir)
         
         # Clean up the downloaded tar file
         os.remove(compiled_tar)
@@ -960,6 +968,11 @@ def package_component(training_id: str, target: str, compiled_model_s3: str,
             for root, dirs, files in os.walk(model_artifacts_dir):
                 for file in files:
                     file_path = os.path.join(root, file)
+                    # Only regular files go into the package.
+                    if os.path.islink(file_path) or not os.path.isfile(file_path):
+                        raise dconv.ConversionValidationError(
+                            'tar-member',
+                            f'model artifact {file!r} is not a regular file')
                     arcname = os.path.relpath(file_path, model_artifacts_dir)
                     zipf.write(file_path, arcname)
         
@@ -1022,8 +1035,9 @@ def package_compiled_onnx_component(compiled_model_s3: str, dda_manifest: Dict,
 
         extract_dir = os.path.join(temp_dir, 'extracted')
         os.makedirs(extract_dir, exist_ok=True)
-        with tarfile.open(local_tar, 'r:gz') as tar:
-            tar.extractall(extract_dir)
+        # Every member is checked before anything is written, as in
+        # package_onnx_component (dconv.safe_extractall).
+        dconv.safe_extractall(local_tar, extract_dir)
         os.remove(local_tar)
 
         # Locate the .onnx artifact by recursive scan (same tolerance as the
@@ -1039,6 +1053,11 @@ def package_compiled_onnx_component(compiled_model_s3: str, dda_manifest: Dict,
         if not onnx_src:
             raise FileNotFoundError(
                 "No .onnx model file found in compiled ONNX export archive")
+        # The model file must be a regular file, as in package_onnx_component.
+        if os.path.islink(onnx_src) or not os.path.isfile(onnx_src):
+            raise dconv.ConversionValidationError(
+                'tar-member',
+                f'model artifact {os.path.basename(onnx_src)!r} is not a regular file')
         onnx_file = os.path.basename(onnx_src)
 
         # Compiled_ONNX_Manifest: model_graph + dataset from the Phase 1
@@ -1258,9 +1277,8 @@ def package_detector_conversion(training_id: str, training_job: Dict, body: Dict
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
-    # Req 9.2: exactly the trained-detection packager. Its extractall is safe
-    # on this tarball: it has just been proven to hold exactly two regular
-    # files (design section 7).
+    # Req 9.2: exactly the trained-detection packager, which checks every
+    # member of the tarball before it extracts it (dconv.safe_extractall).
     # RF-DETR-Seg Conversion_Records (Seg spec Req 6.6) take the same packager;
     # their Output_Mode is resolved once here (override -> record -> default)
     # and persisted as `packaged_output_mode` below. A detection record passes
