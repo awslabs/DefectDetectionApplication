@@ -37,34 +37,66 @@
 # process ends with a signal, or hangs with the stub process busy, or keeps
 # failing its runs. Each of these counts as the fault. A scenario that hangs is
 # ended after LIMIT_S seconds (default 150) and reads `exit docker-137`.
+#
+# STRETCH=<n>, a whole number from 1 on, is for an image that runs slower than
+# an image of the host's own architecture: an x86 image on an arm64 host,
+# through qemu. It multiplies five numbers of `fixed` and `reload` by n and
+# changes nothing of what a scenario has to show:
+#   - the model's own time, 50 ms (the harness's SLOW_MS), in the scenarios
+#     that end a stub: `stall`, `kill` and the five of `reload`. The signal
+#     that stops or kills the stub has to arrive while the run is in flight,
+#     and the shell that sends it starts slowly under emulation;
+#   - the time for which a stub is stopped before it is continued, 2.5 s
+#     (`stall`, `stall-reload`, `ensemble-stall-reload`);
+#   - the runs of a scenario with one reload, 40, of which the last ten have
+#     to complete;
+#   - the distance between the four kills of `ensemble-kill-limit`, 20 runs,
+#     from run 4 on; ten runs follow the fourth kill;
+#   - LIMIT_S, 150, unless it is set.
+# Without STRETCH, n is 1. `unfixed` is run without it: what an image without
+# the fix shows in `stall` depends on when the stub continues.
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ $# -ge 2 ] || { echo "usage: run-scenarios.sh <image> <fixed|unfixed|reload> [output directory]" >&2; exit 64; }
 image=$1
 kind=$2
 case "$kind" in fixed|unfixed|reload) ;; *) echo "run-scenarios.sh: fixed, unfixed or reload, not '$kind'" >&2; exit 64 ;; esac
+stretch=${STRETCH:-1}
+case "$stretch" in ''|0*|*[!0-9]*) echo "run-scenarios.sh: STRETCH is a whole number from 1 on, not '$stretch'" >&2; exit 64 ;; esac
+[ "$kind" != unfixed ] || [ "$stretch" = 1 ] || { echo "run-scenarios.sh: STRETCH is for fixed and reload, not for unfixed" >&2; exit 64; }
 out=${3:-$(mktemp -d /tmp/triton-clock-step.XXXXXX)}
 mkdir -p "$out"
 
+# What STRETCH multiplies. With 1: the model's own 50 ms, which the harness
+# has without being told, a stub stopped for 2.5 s, 40 runs for one reload,
+# and the kills of the limit at runs 4, 24, 44 and 64 of 74.
+slow_ms=""
+[ "$stretch" = 1 ] || slow_ms=" SLOW_MS=$((50 * stretch))"
+hold="$((25 * stretch / 10)).$((25 * stretch % 10))"
+runs=$((40 * stretch))
+apart=$((20 * stretch))
+kills="4,$((4 + apart)),$((4 + 2 * apart)),$((4 + 3 * apart))"
+limit_runs=$((4 + 3 * apart + 10))
+
 # name | the harness's variables
-scenarios='
+scenarios="
 plain|RUNS=6 GAP_S=0.2
 step-forward|RUNS=20 GAP_S=0.3 STEP_AT=5,10,15 STEP_MS=1500
 step-back|RUNS=12 GAP_S=0.2 STEP_AT=4,8 STEP_MS=-1500
 step-900ms|RUNS=12 GAP_S=0.2 STEP_AT=4,8 STEP_MS=900
-stall|RUNS=16 GAP_S=0.45 STALL_AT=4 HOLD_S=2.5 RELOAD_AT=10
-kill|RUNS=14 GAP_S=0.45 KILL_AT=4 RELOAD_AT=9
+stall|RUNS=16 GAP_S=0.45 STALL_AT=4 HOLD_S=$hold RELOAD_AT=10$slow_ms
+kill|RUNS=14 GAP_S=0.45 KILL_AT=4 RELOAD_AT=9$slow_ms
 freeze|RUNS=14 GAP_S=0.3 FREEZE_AT=3,6,9,12 HOLD_S=2.5
 freeze-stub-first|RUNS=14 GAP_S=0.3 FREEZE_AT=3,6,9,12 HOLD_S=2.5 FREEZE_STUB_FIRST=1
-'
+"
 # The scenarios of `reload`: no model is loaded again by the harness.
-[ "$kind" = reload ] && scenarios='
-stall-reload|RUNS=40 GAP_S=0.5 STALL_AT=4 HOLD_S=2.5 AUTO_RELOAD=1
-kill-reload|RUNS=40 GAP_S=0.5 KILL_AT=4 AUTO_RELOAD=1
-ensemble-stall-reload|RUNS=40 GAP_S=0.5 MODEL=model-a STUB_OF=base_model-a STALL_AT=4 HOLD_S=2.5 AUTO_RELOAD=1
-ensemble-kill-reload|RUNS=40 GAP_S=0.5 MODEL=model-a STUB_OF=marshal_model-a KILL_AT=4 AUTO_RELOAD=1
-ensemble-kill-limit|RUNS=74 GAP_S=0.5 MODEL=model-a STUB_OF=base_model-a KILL_AT=4,24,44,64 AUTO_RELOAD=1
-'
+[ "$kind" = reload ] && scenarios="
+stall-reload|RUNS=$runs GAP_S=0.5 STALL_AT=4 HOLD_S=$hold AUTO_RELOAD=1$slow_ms
+kill-reload|RUNS=$runs GAP_S=0.5 KILL_AT=4 AUTO_RELOAD=1$slow_ms
+ensemble-stall-reload|RUNS=$runs GAP_S=0.5 MODEL=model-a STUB_OF=base_model-a STALL_AT=4 HOLD_S=$hold AUTO_RELOAD=1$slow_ms
+ensemble-kill-reload|RUNS=$runs GAP_S=0.5 MODEL=model-a STUB_OF=marshal_model-a KILL_AT=4 AUTO_RELOAD=1$slow_ms
+ensemble-kill-limit|RUNS=$limit_runs GAP_S=0.5 MODEL=model-a STUB_OF=base_model-a KILL_AT=$kills AUTO_RELOAD=1$slow_ms
+"
 
 # The width of a scenario's name in its line.
 width=18
@@ -85,6 +117,7 @@ expect() {
     ended=$(count 'It was ended when it stopped answering' "$file")
     retrieve=$(count 'Failed to retrieve the response error' "$file")
     last=$(grep -a ' done: ' "$file" | tail -n 1 | sed -n 's/.*, last failed run: \([0-9]*\);.*/\1/p')
+    runs=$(sed -n 's/.*RUNS=\([0-9]*\).*/\1/p' <<< "$vars")
     model=$(sed -n 's/.*MODEL=\([^ ]*\).*/\1/p' <<< "$vars")
     step=$(sed -n 's/.*STUB_OF=\([^ ]*\).*/\1/p' <<< "$vars")
     again=$(count "Triton model ${model:-slow} is READY again .* after its stub was ended" "$file")
@@ -120,16 +153,16 @@ expect() {
             note="recorded, not judged"
             verdict="ok (not judged)" ;;
         reload:stall-reload|reload:kill-reload|reload:ensemble-stall-reload|reload:ensemble-kill-reload)
-            # 40 runs: the last failed run is not among the last ten.
+            # The last failed run is not among the last ten: of 40 runs, it
+            # is run 30 or an earlier one.
             note="the run in which the stub is ended fails, the backend loads the model again by itself, and the last ten runs complete; last failed run: ${last:-none}"
-            [ "$failed" -ge 1 ] && [ "${last:-40}" -le 30 ] && [ "$status" = 0 ] && [ "$named" -ge 1 ] && [ "$again" -ge 1 ] && verdict="ok" ;;
+            [ "$failed" -ge 1 ] && [ "${last:-$runs}" -le $((runs - 10)) ] && [ "$status" = 0 ] && [ "$named" -ge 1 ] && [ "$again" -ge 1 ] && verdict="ok" ;;
         reload:ensemble-kill-limit)
             # The stub is killed four times in one process. The backend
             # numbers its reloads 1, 2 and 3 and brings the model back each
             # time, so the run before the fourth kill completes. At the
             # fourth it logs the limit once and loads nothing: every run
             # from there to the last one fails.
-            runs=$(sed -n 's/.*RUNS=\([0-9]*\).*/\1/p' <<< "$vars")
             fourth=$(sed -n 's/.*KILL_AT=[0-9,]*,\([0-9]*\).*/\1/p' <<< "$vars")
             reloads=$(grep -a -o 'automatic reload [0-9]* of at most 3 in an hour' "$file" | cut -d' ' -f3 | paste -s -d' ')
             limit=$(count 'is not loaded again by itself until one of those reloads is an hour old' "$file")
@@ -142,12 +175,12 @@ expect() {
     [ "$verdict" != "FAIL" ]
 }
 
-echo "image: $image; expected: $kind; output: $out"
+echo "image: $image; expected: $kind; output: $out${STRETCH:+; STRETCH=$stretch}"
 all=0
 while IFS='|' read -r name vars; do
     [ -n "$name" ] || continue
     # shellcheck disable=SC2086  # the variables are separate words
-    LIMIT_S="${LIMIT_S:-150}" "$here/run-scenario.sh" "$image" "$out/$name.txt" $vars
+    LIMIT_S="${LIMIT_S:-$((150 * stretch))}" "$here/run-scenario.sh" "$image" "$out/$name.txt" $vars
     expect "$name" "$out/$name.txt" "$vars" || all=1
 done <<< "$scenarios"
 if [ $all -eq 0 ]; then
