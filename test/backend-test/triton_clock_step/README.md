@@ -25,6 +25,19 @@ An image without the fix does not show the fault in one way. After Triton has re
 
 An image of another architecture than the host runs where Docker can run it through qemu (binfmt_misc). `unfixed` was run that way with x86 images on an arm64 host, with `LIMIT_S=600`: a set took five minutes instead of one, and a run of the model 125 ms instead of 50. The fault showed as it does with the arm64 images of Triton 2.45.0: the process ended with signal 11 in `step-forward`, `stall` and `kill`. In `freeze`, which `unfixed` records and does not judge, every run completed.
 
+`fixed` and `reload` were run that way too, against the built x86 images of `amd64Nvidia` and `amd64`, with `LIMIT_S=600`.
+
+- `fixed` passes as it does natively, with one caveat. In `stall` the stub is stopped for 2.5 s, and under emulation the backend gives up on it after 1.9 s instead of 1.7 s. Once in seven passes the stub continued before that, the run completed, and the set ended with status 1. A second pass ended with status 0.
+- `reload` does not pass as it is. Its two scenarios with `slow` pass. Its three ensemble scenarios fail, because the ensemble is `READY` again about 19 s after the report there, where it takes 3 s natively: that is after the last of the 40 runs, and in `ensemble-kill-limit` the next kill falls into the load of the reload before it. They pass with more runs, one scenario at a time:
+
+  ```bash
+  LIMIT_S=900 test/backend-test/triton_clock_step/run-scenario.sh <image> <output file> RUNS=120 GAP_S=0.5 MODEL=model-a AUTO_RELOAD=1 STUB_OF=base_model-a STALL_AT=4 HOLD_S=2.5
+  LIMIT_S=900 test/backend-test/triton_clock_step/run-scenario.sh <image> <output file> RUNS=120 GAP_S=0.5 MODEL=model-a AUTO_RELOAD=1 STUB_OF=marshal_model-a KILL_AT=4
+  LIMIT_S=900 test/backend-test/triton_clock_step/run-scenario.sh <image> <output file> RUNS=290 GAP_S=0.5 MODEL=model-a AUTO_RELOAD=1 STUB_OF=base_model-a KILL_AT=4,74,144,214
+  ```
+
+  `run-scenario.sh` gives no verdict. What the output file has to hold is what the table under "The reload" asks, with the run numbers moved: one `READY again` line and completed runs at the end for the first two, and for the third the three numbered reloads, each with its `READY again` line, the limit's line once, and no completed run from run 214 on. With both images the ensemble was `READY` again 18.5 to 19.9 s after the report.
+
 | Scenario | What happens to a run | Image with the fix | Image without it (Triton 2.63.0) |
 |---|---|---|---|
 | `plain` | nothing | every run completes | every run completes |

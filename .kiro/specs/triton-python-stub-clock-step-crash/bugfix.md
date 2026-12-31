@@ -91,11 +91,15 @@ What is interpretation: that Triton's Python backend waits for a stub's answer a
 
 [2026-12-28: the Reference_Device runs a build of `main` with the fix (`aws.edgeml.dda.LocalServer.arm64Nvidia` 1.0.3), and its time service is enabled and on again: `verification-notes.md`, "Task 8.4". The first bullet above describes the device until then.]
 
+[2026-12-31: built with the patch for Triton 2.45.0 and the reload: `aws.edgeml.dda.LocalServer.amd64Nvidia` 1.0.20, `arm64JP6` 1.0.104, `arm64JP5` 1.0.69 and `amd64` 1.0.64; and with the reload, `arm64JP7` 1.0.69. No device runs one of these builds: the two devices that were checked went back to the version they ran before, by the owner's word. So on a device with Triton 2.45.0 the fault is as it was until its component is deployed from a build of this change on. `verification-notes.md`, "Tasks 13 and 14".]
+
 ## What a fix needs
 
 [2026-12-27: done for `arm64Nvidia`: `design.md`, `tasks.md`, `verification-notes.md`.]
 
 [2026-12-27, the work that follows, worded anew on 2026-12-29: in a container the fault is shown for all five components with Triton 2.45.0. Its absence with the patch, and the reload, are shown for `arm64JP6` and `arm64`, with the patched files of one compile in place of their images' own. For `arm64JP5`, `amd64` and `amd64Nvidia` both wait for a build, because no patched file exists that loads in their images (`design.md`, "Variants"). The reload is also shown with Triton 2.63.0. The builds and the checks on devices are tasks 13 and 14 of `tasks.md`.]
+
+[2026-12-31: built and checked. The absence of the fault and the reload are shown in a container of the built image for `amd64Nvidia`, `arm64JP6`, `arm64JP5`, `amd64` and `arm64JP7`. On a device, under 504 set clock steps in 42 minutes and with the stub of the workflow's model stopped and killed: `amd64Nvidia` on a Dell workstation with NVIDIA GPUs and `arm64JP6` on a Jetson AGX Orin, and both passed. Open: `arm64JP7` on a JetPack 7 device, `arm64JP5` and `amd64` on a device, and `arm64`, which was not built. `verification-notes.md`, "Tasks 13 and 14" and "Not verified".]
 
 - A change in the LocalServer image, in Triton's Python backend or in how the backend calls it, and a build of the component. Nothing was built for the device run that found the fault.
 - A way to reproduce the fault on demand. None was tried. On the Reference_Device the fault came with the time service running (`systemctl enable --now systemd-timesyncd` starts it again) under a continuous workflow at 2 runs a second, after 2 and after 6 minutes.
