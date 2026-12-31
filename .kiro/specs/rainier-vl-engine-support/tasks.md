@@ -1672,3 +1672,726 @@ The group makes the work ready to start: the owner's word, the branches, the bas
     - Design: DD28; "Testing" ("What the repository's rules ask of a change that runs on a device"); "What the design could not settle, and why" (the time of an introspection; the fingerprint that the Portal shows); `builds.md` (the check on a device before the commit; "Device access in tracked files").
     - Check: each of the seven points of "Done when" holds, `TRACKED_CREDENTIALS` passes on the record and over the commits that the merge adds, and the head of the integration branch is the merge commit.
     - _Requirements: 1.9, 2.2, 21.6, 22.8_
+
+### After stage 6: the offer, what the work leaves behind, the merge into `main`
+
+The group brings the feature to `main`. It runs every suite once more, holds the documents and the record against the requirements, brings the spec up to what the six rounds showed, lets the owner say where the Model is offered and what the test environment keeps, and ends with the one pull request into `main` and its merge. It asks for no build and for no round of its own. Its tasks stand in the order of their numbers but for one: task 43.2 is the act of a Portal's owner after the merge of task 45.2, because a Portal other than the validating one gets the feature from `main`.
+
+- [ ] 42. The whole feature, once more
+  - [ ] 42.1 Every suite at the integration branch's head
+    - Take `main` into `feat/rainier-vl-engine` by a merge if it has moved since it was last taken in. A merge that touches a file that a baseline pins writes the baseline anew in the merge commit and says so (Overview, "Branches, and how the feature reaches `main`").
+    - Run at that head, once more and together, every suite that the six gates name, which are tasks 8.1, 16.1, 23.1, 31.1, 36.1 and 41.1: the suites of every stage's tasks and the unchanged suites that the design names for the files that the feature touches, `GUARD_SUITE` and `PRESERVATION` among them.
+    - Show that the feature changed nothing under `src/backend/alembic/`: `git diff --stat <base>..HEAD -- src/backend/alembic/` prints nothing, where `<base>` is the commit of `main` that the branch now holds. So no device that ran a build of the branch holds a revision that a LocalServer of `main` lacks, and the merge into `main` adds none.
+    - The task asks for no build. Where the merge of `main` needs a change in a file of the feature that is more than a baseline written anew, that change runs on a device and falls under `builds.md`: stop and take it to the owner, who decides which builds and device checks follow.
+    - Design: "Testing" (every suite of the six gates, once more); DD23; "Invariants" (no device holds a revision of a database that a later LocalServer of `main` lacks).
+    - Check: every suite passes at the head of the integration branch, the baselines are current, and the diff of that directory prints nothing.
+    - _Requirements: 21.2, 22.6_
+  - [ ] 42.2 The documents against Requirement 23
+    - Read as a whole, at the head of the integration branch, what the six stages wrote: the README's section on the Model, `docs/user-guide/07-models.md`, `docs/user-guide/08-workflows.md`, `docs/multi-runtime-inference.md` with its text on the Standstill and its section 25, and `test/on-hardware/rainier_vl_validation.md`. Hold them against Req 23.1 to 23.5, one criterion after another.
+    - Put the figures that the Feature_Validation measured in the place of those of the two Bundle_Validations where they differ: for each target whether the Model is offered there, with what task 16.11 showed of the fit on JetPack 7; the disk and the memory that the Model needs; the Decode_Tier; what the first request after a start costs; and the time of each Task, in the README's section of task 35.1. A figure that the Feature_Validation did not measure stays, and the document says which test gave it.
+    - Add what only the rounds could give: both sides' times while DDA infers, beside what DDA promises for the vision models while the Model is loaded (DD17), and in section 25 the time that an introspection adds to a request, which task 40.1 left to this task.
+    - The changes go to the integration branch by a pull request from a branch that is cut from its head, with its checks green. They change documents alone, so no build follows.
+    - Design: §12; DD17 (what DDA promises for the vision models).
+    - Check: each thing that Req 23.1 to 23.5 name is in the documents, once, with its figure and the test that gave it, and no document names a state that the code does not have.
+    - _Requirements: 23.1, 23.2, 23.3, 23.4, 23.5_
+  - [ ] 42.3 The record of the Feature_Validation, complete
+    - In `verification-notes.md` on the spec branch, write down for each target what Req 2.2 asks of a Device_Validation that passed, from the records of the six rounds, `last_ready.json` and the Engine_Environment_Record: the Model_Revision; the LocalServer build, by its variant and its commit; what the Engine_Environment holds, with every file of a package that was changed after its install, which is the replaced file of `mamba_ssm`; the Decode_Tier that the Engine reached; and on JetPack 6 the setting of Railgating during the runs.
+    - Go through the table of figures under "What waits for a test or for work in flight" of `requirements.md`, row by row and for each target. For each cell that names W5, which is the Feature_Validation, write the measured value with the task that measured it, or the reason why there is none.
+    - List in one place what was not verified, from the records of the six rounds, each with its reason. Name beside it what the Feature_Validation does not take up: what makes the answers of JetPack 6 differ across starts, which waits for the Model's authors (D28) or a later Device_Validation, and the Model's accuracy, which is out of scope.
+    - Design: "Data contracts" (`last_ready.json`; the Engine_Environment_Record); "Testing" (the Feature_Validation's records).
+    - Check: every figure that the requirements' table marks with W5 has its value or the reason why it has none, for each target, and `TRACKED_CREDENTIALS` passes on the record, which names no route, login, account or device and holds no line of a raw output.
+    - _Requirements: 2.2, 22.2, 22.8_
+  - [ ] 42.4 The spec after the Feature_Validation
+    - Make a pass over `requirements.md` and `design.md` on the spec branch, as the passes after the two Bundle_Validations were made. In `requirements.md`: the row W5 and the table of figures under "What waits for a test or for work in flight", with the values of task 42.3, and the State of each criterion that names W5. In `design.md`: the States of the Traceability that name W5, and each point of "What the design could not settle, and why", with what the rounds settled, by the table of the Notes.
+    - The pass records what was measured, and what the owner decided where a measurement brought a decision back. Beyond that it changes no criterion and no choice of the design: a change that a measurement asks for goes to the owner first.
+    - A review reads the pass, and the pass is done when the review approves it. Then push the spec branch without force, after `main` was taken in if it has moved, with the check that `builds.md` names for a push.
+    - Design: "What the design could not settle, and why"; the design's Traceability (the States that name W5).
+    - Check: the review approves, the push's check holds, and no State of either document names W5 for a figure that the record of task 42.3 holds.
+    - _Requirements: 2.2, 22.2_
+- [ ] 43. The offer
+  - [ ] 43.1 The validating Portal's map **(owner's word)**
+    - Owner's word for: a change of the validating Portal's configuration, with the deploy of that Portal that the change needs, which is a change in that AWS account.
+    - The map of floors of that Portal has held `arm64_jp7` since task 23.2, for the time of the Feature_Validation alone, which was no offer of the Model for the JP7_Target (OD4). That time ends with the round of stage 6. The owner decides: the key leaves the map again, or it stays where task 16.11 has shown the fit beside DDA's vision models and the owner offers the Model on JetPack 7 in that Portal. The key `arm64_jp6` stays unless the owner takes it out as well.
+    - Change the map by the way that set it in task 23.2, which is the context key, the variable `RAINIER_VL_FLOOR` or the SSM parameter of task 20.1. Where that needs a deploy of the Portal, deploy the commit that it runs, while no build runs, of this work or of another session, move `edge-cv-portal/infrastructure/cdk.out` aside after it, and run `GUARD_SUITE` again. The value goes into that Portal's configuration and into no tracked file.
+    - What the two target devices keep of the Model is the owner's in task 44.1.
+    - Design: DD26; OD4; `builds.md` ("Before dispatching any build", step 4).
+    - Check: `GET /api/v1/models/rainier-vl/offered-targets` of that Portal answers what the owner decided, and where the key left the map, the deployment page holds a JetPack 7 device back for the Model. No build ran during a deploy.
+    - _Requirements: 2.1, 16.6, 21.1_
+  - [ ] 43.2 A Portal that offers the Model **(owner's word)**
+    - Owner's word for: the owner's own act in each Portal that is to offer the Model, which is a change of that Portal's configuration in its AWS account. It is carried out after the merge of task 45.2.
+    - A Portal other than the validating one gets the feature from `main`. After its deploy from `main` its map of floors is empty, so it refuses every deployment of the Model until its owner sets the map (DD26).
+    - The owner of such a Portal puts `arm64_jp6` into the map, with the version that the Portal's account published for its first LocalServer of that target that was built from `main` after the merge, and `arm64_jp7` in the same way, only where the Feature_Validation has shown the fit beside DDA's vision models (task 16.11). The map names no other architecture: the Model is offered for the two targets alone, and the component supports no other.
+    - In that Portal an admin stages, registers and publishes the Model anew, and a review of the code is recorded on that Portal's own record before it publishes (D21), as tasks 23.3 and 23.4 did for the validating Portal. The floor's value goes into that Portal's configuration and into no tracked file.
+    - Where the owner offers the Model in no Portal for now, the task is ticked with that note.
+    - Design: DD26.
+    - Check: in that Portal the route of the Offered_Targets answers the keys that the owner set, and a deployment of the Model passes the gate for a device of an Offered_Target at its floor and is refused for one below it, with `RAINIER_VL_LOCAL_SERVER_TOO_OLD`.
+    - _Requirements: 2.1, 16.6, 20.4_
+- [ ] 44. What the work leaves behind
+  - [ ] 44.1 The test environment as the owner wants it **(owner's word)**
+    - Owner's word for: withdrawals of clients at the authorization server; removals of accounts and of files on the two target devices, as root; deployments to devices; and removals in the validating Portal's account. Each is made only where the owner says so.
+    - Go through what the rounds set up for a trial, which tasks 31.6 and 41.5 took back or kept on the owner's word: the temporary clients at the authorization server, the temporary local accounts, the two Station_Client_Files, the keys `RainierVlRemoteClients` and `RainierVlServingStations` in each device's deployment, and each form of Sign_In. What is still there is withdrawn, removed or set back now, unless the owner keeps it.
+    - Go through what the rounds left by open decisions P4 and P5, and ask the owner for each. On the two target devices: the LocalServer of stage 6, the Portal's Model_Component with the Model's files, 12.5 GB, the workflows with the node, and the camera's Calibration_Record. In the validating Portal's account: the Portal at the candidate commit of stage 6, the `rainier_vl` record with its component, the staged files in the model bucket, and the LocalServer components that the rounds published. Each device then runs the LocalServer that the owner names.
+    - Where a target device goes back to a LocalServer without the Engine_Runtime, first take the Model_Component out of its deployment and restart the backend, as in task 23.5: the reload pass removes the Model's files (OD8), which no LocalServer without the runtime removes.
+    - Tell the owner what stays on such a host all the same: `/aws_dda/rainier`, the prep script in `/usr/local/lib/dda/`, and on JetPack 6 the Railgate_Unit, which keeps Railgating off while the LocalServer's artifacts are on the device and disables itself at the first boot after the component is removed (DD18).
+    - Design: DD18; DD25 (the withdrawal of a station's client); DD13 (the removal of a Revision_Key that no staged `model.json` names); OD8.
+    - Check: the record in `verification-notes.md` names each thing as removed or as kept on the owner's word, by its kind and without a route, login, account or name of a device, and `TRACKED_CREDENTIALS` passes on it.
+    - _Requirements: none (it removes what the device checks set up)_
+- [ ] 45. The merge into `main`
+  - [ ] 45.1 The pull request
+    - Merge the spec branch into `feat/rainier-vl-engine`, so that the integration branch holds the code and the spec folder with the three documents and `verification-notes.md`. Take `main` in by a merge if it has moved since task 42.1, and run the suites of task 42.1 again where that merge touches a file of the feature or a baseline.
+    - Open the one pull request from the integration branch into `main`. Its text says for each stage what was verified on which kind of device, from which built component by its variant and its commit, what the round settled, and what was not verified. It holds no route, login, account, name of a device or line of a raw output.
+    - Its checks run: the job "Run the suites that need no image", the tests of the device's web UI, the path check, and CodeQL, which runs only for a pull request into `main` and so runs here for the first time.
+    - A finding that asks for a change of code that runs on a device is a change under `builds.md`: take it to the owner, who decides which builds and device checks follow, before the merge.
+    - Design: DD28; D7; `builds.md` (what a pull request says of the check on a device; "Device access in tracked files").
+    - Check: every check of the pull request is green, and `TRACKED_CREDENTIALS` holds for every commit that the pull request adds.
+    - _Requirements: 1.9, 21.6, 22.8_
+  - [ ] 45.2 The merge **(owner's word)**
+    - Owner's word for: the merge of the pull request of task 45.1 into `main`.
+    - Merge on the owner's word, once every check of the pull request is green at its last commit and `main` has not moved since, or was taken in again with the checks green.
+    - With the merge `main` holds the feature and its spec, which is D7: the spec goes to `main` only when the feature is fully implemented. The feature adds no revision to either Alembic tree, before the merge or with it (DD23), so a device that ran a build of the branch takes the next LocalServer of `main` as every other device does.
+    - After the merge the boxes of tasks 45.1, 45.2 and 43.2, which are still open in the merged list, are ticked on `main` by a pull request that changes this list alone. The spec branch gets no further commit.
+    - Design: D7; DD23.
+    - Check: `main` holds the feature and its spec, the spec branch has nothing that `main` lacks, and the merge adds no file under `src/backend/alembic/`.
+    - _Requirements: 1.9_
+
+## Notes
+
+### What the list was written against
+
+- The list was written against `requirements.md` and `design.md` as the spec branch held them at `867d4d8e`, a commit that holds `main` at `9f9230e5`. The design read `main` at `4e268624`. Task 1.3 reads every cited file again at the commit that the work starts from.
+- No task is optional. The star that other task lists of the repository give an optional task is not used here.
+- Every box is open. Nothing of the list is carried out, and no task starts before the owner's word of task 1.1.
+
+### Readings that the list takes where the design is silent
+
+Each is the reading under which what works today still works and nothing new fails. A task that rests on one says so, and the point names the task.
+
+1. **Which stage a part belongs to, where DD28 does not name the part.** The alert of the Portal's device page belongs to stage 1 (task 6.7), because Req 19.11 counts it among the surfaces that show a Standstill. The first lists of `rainier_invocation.py` belong to stage 2 (task 11.1), because the Adapter reads them (DD21). `remote_decision` and `AuthDecision.client_id` belong to stage 2 (task 13.2), because the Model's branch of `generate` runs the decision first (§5), with no client listed before stage 6. `calibration.write_file` belongs to stage 2 (task 12.2), because every load writes the file that the Engine reads. The device's list of deployed models and the legacy choice of a model belong to stage 2 (task 13.5), because the feature-config list holds the Model's entries from then on. The workflow packager's floor and the Portal's debug record card belong to stage 4, with the node (tasks 24.4 and 29.1). The floor's variable goes to all three Lambdas in stage 3 (task 20.1), as the test of §10 asserts them together.
+2. **An API request carries no `error_verdict`** (task 11.3). The map of `detect` gives `is_anomalous` and `confidence` by `error_verdict` for a state that is not `calibrated`, and that is a parameter of the node. For a request of the API the parameter's default, `fail`, holds.
+3. **A request that leaves a setting of a line out** (task 32.2). The design gives the defaults `generic`, `defect` and 0.5 with the node's descriptor and with the list of the sliders, and makes only `task`, `image` and `camera_id` required for the API. So a request to the Text_Generation_API that leaves `profile`, `target` or a slider out gets the default that the node has.
+4. **The request before stage 5** (tasks 11.1 and 11.2). Until stage 5 the Adapter builds the tag of the profile `generic` and no slider tag, and a request that carries `profile`, `target` or `sliders`, or one of the Tasks `seg`, `od` and `anomaly`, gets a finding, as a value that the lists do not hold (Req 12.3). The node of stage 4 has no such parameter. The commit of a later stage that takes such a value changes the cases that held it to be refused, and names them (task 32.1).
+5. **The anomaly score in the HMI** (task 34.2). Req 15.2 asks for the mask and the `anomaly_score` of `anomaly` in the web UI's results and in the HMI. §7 gives the score to the web UI's results and names the masks and the boxes for the HMI. The list has the HMI show the score beside the drawing of an `anomaly`.
+6. **The place of the integration test** (task 15.1). The design names no path. The test needs a backend image and Docker, and the required check runs `test/backend-test/rainier_runtime/` as a whole without an image, so the test lies outside that directory, at a path that the task chooses.
+7. **The places and the names of other new tests.** Where the design names a new test and no file or directory, the task gives one, and its commit may take another and says so: the tests of the locks and of the copied file in `test/backend-test/build_save_pkgs` (tasks 3.1 to 3.3), the test of the two services (task 14.1), the parity test of the fit check and the search for a Hugging Face client in `test/backend-test/rainier_runtime/` (tasks 19.4 and 19.8), the tests of the Staging_Tool in a directory of their own (task 18.1), and the new test files of the Portal (tasks 19.1 to 19.7, 21.1 and 39.1).
+8. **`x86_64_nvidia` in the harness's list** (task 7.2). The design adds `arm64_nvidia` to `KNOWN_ARCHITECTURES`. The list on `main` lacks `x86_64_nvidia` as well, and the harness refuses a value that it does not know. No stage of the harness reads the value, and the results bundle records it. The task adds both, so that the record of the amd64 with NVIDIA device names its own architecture (Req 22.8).
+9. **A wheel that an index no longer serves with its locked hash** (task 3.1). By "Error handling", "The image build", the build fails at that step and the lock changes in one commit with its records. For `mamba_ssm` the task stops instead and takes the point to the owner: DD6 checks the installed file by its size and its SHA-256, and the patch was shown on that build alone.
+10. **The commit of a stage, and its work branch.** The Steering asks for the check on a device before the commit, and the Build Fleet builds only what is pushed. The list takes the merge of a stage into the integration branch as that commit, as the task list of `triton-python-stub-clock-step-crash` pushed its commits before the device check and merged nothing before it had passed. No task of its own cuts the work branch of stages 2 to 6: the first task of a stage that writes code cuts it from the head of the integration branch, after `main` was taken into that branch (Overview, "Branches, and how the feature reaches `main`").
+11. **How a record names a build, and where a floor's value lies.** A record names a build by its variant and the commit that was built. The version number that an account gave a build stays out of tracked files. So the floors of the validating Portal's map (tasks 23.2 and 43.1) and of a Portal that offers the Model (task 43.2) lie in that Portal's configuration alone.
+12. **How long a sustained time is.** Neither the Steering nor the design gives a length. The list takes those of open decision P8.
+13. **A Model for the round of stage 2, and its removal** (tasks 16.2 and 23.3 to 23.5). The design has the Model reach a device through the Portal, which stage 3 delivers. Stage 2 takes the way of task 16.2, by hand (open decision P2). Stage 3 then registers the Model under another name, takes the component that was made by hand out of each device's deployment and lets the reload pass empty the store before the Portal's component is deployed, so that each load fetches what the Staging_Tool staged.
+14. **The floor of a workflow with the node** (task 24.4). The design gives such a workflow the floor as a workflow with a `nibbler_inference` node gets the Nibbler floor. The list spells that out from `main`: the floor takes the Nibbler floor's path from the packager's record to the check of a deployment, and an architecture without an entry in the map is refused, so with an empty map no workflow with the node is packaged.
+15. **The order inside a round, where the design gives the steps and no order.** In stage 2 the trial of step 8 of the Feature_Validation (task 16.12) is made right after the first start of task 16.11 and before its load, because its outcome can change the candidate. In stage 5 the round runs two workflows (task 36.2): one on a camera id without a calibration, for the sample pictures, and one on the calibrated camera's own frames, so that no sample picture is judged by a threshold that is not its own. In stage 6 the plaintext case of step 6 comes first on each device, while its backend still serves the plaintext listener; the node's remote mode runs in task 41.5, once both devices run the stage's LocalServer; and the withdrawal of a client comes last, because a withdrawn client cannot be used again. Task 41.5 then takes back what the round set up.
+16. **The documents by stage.** §12 names the documents and not the stage of each. Each stage writes what it delivers: stage 1 the Standstill, stage 2 section 25 of `docs/multi-runtime-inference.md`, stage 3 the user guide's chapter on models and the README's section, stage 4 the chapter on workflows, stage 5 the three Tasks, and stage 6 access, the serving side in section 25, because the design names no document for it, and the calling side with the node. Task 42.2 reads the whole against Requirement 23.
+17. **The end of the work.** `main` is taken in once more after stage 6 (tasks 42.1 and 45.1), and no round follows it: the rounds checked the feature, and what `main` gained was checked by the work that brought it. A change that this merge or a check of the pull request forces in code that runs on a device goes to the owner, who decides which builds and device checks follow. Task 43.2 stands with the offer and is carried out after the merge of task 45.2, because a Portal other than the validating one gets the feature from `main`.
+18. **W5.** The requirements number what waits for a test or for work in flight, and W5 is the Feature_Validation. Where the list says that a table or a State names W5, it means a figure or a criterion that waits for the Feature_Validation.
+
+### Where what the design could not settle gets settled
+
+Each row is a point of "What the design could not settle, and why" of `design.md`, or a point that a decision of the owner left open, with the task that reads it and what follows from each outcome that the design names. Where the design names no outcome, the row says so, and the task takes the point to the owner.
+
+| Point | Read in | What follows |
+| --- | --- | --- |
+| Whether the build's security gates pass with the pinned packages (Req 21.5) | 8.3, 8.5, and 8.11 for the third image that carries them | They pass: the round goes on. One fails on a pinned package: the design names no way out, because the Bundle's pins leave no version to choose and no gate may be overridden. The task stops and takes the finding to the owner |
+| The growth of each image and of its build time | 8.3, 8.5 | On record, and stated in the documents (15.3, 42.2). No outcome changes the design |
+| The exact names in the pinned wheels that the build's check reads | 3.4 | Read from the wheels when the check is written. The rule of DD7 does not depend on them |
+| The directories inside NVIDIA's packages, and the lines that the JetPack 7 apt step adds to the list of system packages | 3.3 for the directories; 4.2 for the lines; 8.5 shows both in a build | The build records the directories in the Engine_Environment_Record. The snapshot decides the lines |
+| The path of the JetPack 7 GPU's `power/runtime_status` | 6.1, by a read on a device | Found: the watch reads it. Not found: the watch reports `unknown` on JetPack 7 and no Standstill, as "Error handling" has it |
+| Whether the Engine reaches its full tier, at image build (Req 6.7 and 7.8, met in part) | Not at a build. 12.5 checks it at each load; 16.7 and 16.11 record it | A load without the full tier fails with `engine-check-failed:` |
+| The settings of the Engine_Container that no test tried | 16.5 on JetPack 6, 16.11 on JetPack 7 | Each holds, or takes the fallback of its row in §2, in a commit of its own (16.6), and the step runs again |
+| The fit of the loaded Model beside DDA's vision models on JetPack 7 | 16.11 | Shown: `arm64_jp7` may become an Offered_Target (43.1, 43.2). Not shown: the Model is not offered there, and the figures go to the owner |
+| Both sides' times while DDA infers | 16.8 and 16.11 with requests of the API; 31.3 and 31.4 with the node | On record, and the documents state what DDA promises (42.2). Until then DDA promises no time for either side (DD17) |
+| User 71000 with two groups on JetPack 7 | 16.12 | It reaches the GPU: the JP7 service switches to it, with the change that the result brings, verified on the device (OD3). It does not: the service stays root inside the container |
+| The reduced capabilities of DD11 | 16.5, 16.11 | As the row of the settings of the Engine_Container has it |
+| The cost of transparent huge pages off on JetPack 6 | 16.8 | No Task is slower: the setting stays. A Task is slower: the figures go to the owner, as the last row of this table has it |
+| A start from a cold file cache | 16.7, 16.11 | On record against the start's limit of 300 s. The design names no outcome for a start that needs more, so that figure goes to the owner |
+| The size of a request | 16.8 | On record (Req 18.8) |
+| Railgating through a reboot and a deployment | 8.4 | It reads `0` before Docker starts: done point 4 of stage 1. It does not: the unit's exit code says why, and the stage is not done |
+| The boot after an unclean stop | 16.9, 16.11 | The record shows the held reload and no load killed by the Startup |
+| The time of an introspection | 41.4, 41.5 | On record, and in the documents (40.1, 42.2) |
+| The devices and inodes of the Engine_Container's five mounts beside those of their sources | 16.5, 16.11 | Equal: the comparison of DD14 holds. One differs for a mount that is right: no load passes, and the design comes back to way (b) of §2, which needs the owner's word on the disk |
+| What a bind mount and a Unix socket report in the Engine_Container | 15.1, with 16.4 and 16.10 against the built images | The integration test shows on a build server that `stat` of a bind mount's root gives the device and inode of its source, and that `SO_PEERCRED` gives the credentials of the process that listens. On a device the row above holds |
+| The repair after a LocalServer that lacks the changes of task 9.7, with the time of the download that follows | 16.9, 16.11 | On record, with the load at `READY` after it |
+| Whether the fingerprint that the Portal shows equals the SHA-256 of the certificate that the listener presents | 41.4, 41.5 | Equal: the pin can be taken from the Portal's page. Not equal: the design names no outcome, and the point goes to the owner |
+| What else writes the Railgating switch | No task | Whether `nvpmodel` writes it was not read. The read back of the unit (5.1), of the watch (6.1) and of each load (12.3) covers any writer |
+| Whether DDA's CSI capture unit or NVIDIA's camera daemon opens the GPU | No task | The unit runs before both (5.1), so the answer changes nothing |
+| Why the answers differ across starts on JetPack 6 | No task | It waits for the Model's authors (D28) or a later Device_Validation. Until then task 16.8 compares answers within one Engine_Process there (Req 14.6 and 22.9) |
+| Req 19.4 | No task | The design cannot meet it without a change of the Bundle's code |
+| What NVIDIA and the Model's authors answer (D27, D28, O14) | No task | The list waits for no answer. One that comes while the work lasts goes to the owner before the task that it bears on goes on: it could change DD6, DD7 and DD23 |
+| After OD5: what the image of `arm64_nvidia` carries once it has lists of its own | No task | This feature gives it none |
+| After OD6 and OD14: a calling node for the other targets, and a scope that marks a station's token | No task | The owner took neither, and each would need the owner to name an exception to Req 20.1 |
+| After OD12: by how much a Task may be slower without transparent huge pages, and what becomes of Req 19.3 then | 16.8 | It comes up only if step 9 of the Feature_Validation measures a slower Task. Then the figures go to the owner, and the stage is not done before the owner has them |
+
+## Coverage
+
+The five tables show that the list carries out the whole of `design.md` for the criteria of `requirements.md`. The first two are made from the tasks' own lines: the tasks of a criterion are the sub-tasks whose `_Requirements:` line names it, and the tasks of a choice are those whose `Design:` bullet names it. A run of three or more sub-tasks of one task is written as its first and its last. W5 in a note is the Feature_Validation: the note names the task of a round that shows the criterion on a device.
+
+### The criteria of the requirements
+
+Each of the 180 criteria, in the order of `requirements.md`. Three have no task, and their notes say why: Req 5.9, 7.5 and 19.4.
+
+| Criterion | Tasks | Note |
+| --- | --- | --- |
+| 1.1 | 9.1, 19.5, 19.6, 24.1 | |
+| 1.2 | 11.3, 27.1, 28.1, 32.3, 34.1, 34.2 | W5: an answer that is empty on purpose is shown on a device in tasks 36.3 and 36.4 |
+| 1.3 | 19.2, 19.5, 19.6, 23.4 | |
+| 1.4 | 1.2, 1.3 | |
+| 1.5 | 18.1, 19.2 | |
+| 1.6 | 9.6, 15.3 | |
+| 1.7 | 10.2, 14.1 | |
+| 1.8 | 3.2, 9.5, 10.2 | |
+| 1.9 | 8.12, 17.7, 23.6, 31.13, 36.10, 41.11, 45.1, 45.2 | The order of delivery is the list's own: the six groups of stages, in the order of DD28 |
+| 2.1 | 16.7, 16.11, 19.6, 23.2, 23.5, 43.1, 43.2 | W5: the fit beside DDA's vision models on JetPack 7 is shown in task 16.11, before `arm64_jp7` is offered |
+| 2.2 | 1.4, 3.4, 8.12, 12.5, 16.7, 16.11, 17.6, 23.6, 31.13, 36.10, 41.11, 42.3, 42.4 | |
+| 2.3 | 12.5, 15.3 | |
+| 2.4 | 12.5 | |
+| 3.1 | 9.2, 9.5, 18.1, 19.2 | |
+| 3.2 | 19.5 | |
+| 3.3 | 9.5, 16.2, 18.1, 23.3 | |
+| 3.4 | 18.1, 23.3 | |
+| 3.5 | 18.1, 19.8 | |
+| 3.6 | 9.5, 18.1 | |
+| 3.7 | 9.5 | |
+| 3.8 | 9.5, 10.2 | |
+| 3.9 | 9.5, 12.5, 15.3 | |
+| 4.1 | 9.4, 9.5, 9.7, 12.3, 12.4, 16.5, 16.9 | W5: the repair after a LocalServer that lacks the changes of task 9.7 is shown in tasks 16.9 and 16.11, and the devices and inodes of the mounts in tasks 16.5 and 16.11 |
+| 4.2 | 9.2, 14.3, 19.1, 19.5 | |
+| 4.3 | 9.4, 12.3, 12.4 | W5: the devices and inodes of the mounts are shown in tasks 16.5 and 16.11 |
+| 4.4 | 9.5, 12.3 | |
+| 4.5 | 9.3, 9.7, 14.1 | |
+| 4.6 | 9.5, 9.6 | |
+| 5.1 | 3.3, 4.1, 4.2 | |
+| 5.2 | 4.1, 4.2, 8.3, 8.5 | |
+| 5.3 | 3.1, 4.1, 4.2 | |
+| 5.4 | 3.1 | |
+| 5.5 | 3.1 | |
+| 5.6 | 3.4 | |
+| 5.7 | 4.1, 4.2, 10.2, 12.4 | |
+| 5.8 | 10.2 | |
+| 5.9 | None | No subject while D20 stands: the Engine does not run in the backend container. The test of task 14.1 holds that no Engine service mounts `/usr/local/cuda` |
+| 5.10 | 3.1, 11.2 | |
+| 5.11 | 4.1, 4.2 | |
+| 6.1 | 3.1, 4.1 | |
+| 6.2 | 3.3, 4.1 | |
+| 6.3 | 3.1 | |
+| 6.4 | 4.1 | |
+| 6.5 | 3.4, 10.2, 12.5 | |
+| 6.6 | 4.1, 10.2 | |
+| 6.7 | 3.2, 3.4, 4.1, 12.5 | Met in part by the image build (DD7): the build checks the import and the two prefill kernels. The tier is checked at each load (task 12.5) |
+| 6.8 | 3.2, 4.1 | |
+| 7.1 | 4.2 | |
+| 7.2 | 3.3, 3.4, 4.2 | |
+| 7.3 | 4.2, 10.2 | |
+| 7.4 | 3.1 | |
+| 7.5 | None | As Req 5.9 |
+| 7.6 | 3.4, 16.11 | |
+| 7.7 | 4.2 | |
+| 7.8 | 3.2, 3.4, 4.2, 12.5 | Met in part by the image build (DD7), as Req 6.7. The tier is checked at each load (task 12.5) |
+| 7.9 | 3.2, 4.2 | |
+| 8.1 | 10.1, 10.2, 13.1 | |
+| 8.2 | 9.1, 10.2 | |
+| 8.3 | 10.2 | |
+| 8.4 | 14.1, 16.5 | W5: the settings that no test tried are shown in tasks 16.5 and 16.11. The criterion's second sentence has no subject while D20 stands |
+| 8.5 | 10.3, 14.1, 16.5, 16.12 | W5: user 71000 with two groups on JetPack 7 is tried in task 16.12 |
+| 8.6 | 10.1, 12.4, 14.1, 16.5 | W5: the interfaces that the container lists are on record in tasks 16.5 and 16.11 |
+| 8.7 | 10.4, 12.7 | |
+| 8.8 | 9.3, 14.1 | |
+| 8.9 | 13.1, 13.3, 13.5 | |
+| 8.10 | 10.2 | |
+| 9.1 | 12.1, 12.9, 13.3 to 13.5 | |
+| 9.2 | 12.1, 12.3 to 12.5 | |
+| 9.3 | 11.4, 12.5 | |
+| 9.4 | 9.1, 12.4, 14.3, 16.7, 16.11, 19.5 | W5: a start from a cold file cache is measured in tasks 16.7 and 16.11 |
+| 9.5 | 10.2, 10.3, 12.6 | |
+| 9.6 | 12.6, 12.8, 16.9, 16.11 | W5: a load right after an unload is repeated in tasks 16.9 and 16.11 |
+| 9.7 | 12.8, 14.2, 16.9, 16.11 | W5: the reboot after an unclean stop is shown in tasks 16.9 and 16.11 |
+| 9.8 | 10.2, 12.4 | |
+| 10.1 | 9.6, 12.3, 16.7, 16.11 | |
+| 10.2 | 19.4 | |
+| 10.3 | 9.6 | |
+| 10.4 | 9.6, 14.1, 15.3, 16.8, 16.11, 31.3, 31.4 | W5: both sides' times are measured in tasks 16.8 and 16.11 with requests of the API, and in tasks 31.3 and 31.4 with the node |
+| 11.1 | 12.7 | |
+| 11.2 | 12.7 | |
+| 11.3 | 6.1, 6.3, 6.4 | |
+| 12.1 | 11.1, 11.2, 32.1 | |
+| 12.2 | 11.2 | |
+| 12.3 | 11.1, 11.2, 32.1, 32.2 | |
+| 12.4 | 11.2 | |
+| 12.5 | 11.3 | |
+| 12.6 | 11.3 | |
+| 12.7 | 32.3, 36.3, 36.4 | W5: how the two texts look is on record in tasks 36.3 and 36.4 |
+| 12.8 | 11.3 | |
+| 12.9 | 32.3 | |
+| 12.10 | 11.2, 13.3, 15.3 | |
+| 12.11 | 11.1 | |
+| 12.12 | 25.1, 33.2, 35.1 | |
+| 12.13 | 13.3 | |
+| 12.14 | 11.2, 13.3, 32.2 | |
+| 12.15 | 11.3, 12.5 | |
+| 13.1 | 24.1, 24.3, 25.1, 25.2 | |
+| 13.2 | 24.1, 24.5, 33.1 | |
+| 13.3 | 13.5, 24.1 to 24.4 | |
+| 13.4 | 25.1 | |
+| 13.5 | 25.1 | |
+| 13.6 | 24.1 | |
+| 13.7 | 25.1, 31.6 | W5: the node with each form of Sign_In on is shown in task 31.6 |
+| 13.8 | 9.1, 10.4, 25.1 | |
+| 13.9 | 1.3, 11.1, 24.1, 32.1, 33.1, 38.1 | |
+| 14.1 | 32.1, 32.2, 33.1 | |
+| 14.2 | 11.1, 24.1 | |
+| 14.3 | 11.3, 25.1, 25.3, 26.3, 27.1 to 27.3, 28.1, 29.1, 30.1, 31.5 | |
+| 14.4 | 12.2, 26.1 to 26.4, 27.3, 31.5 | W5: a calibration on a device, and its record through restarts and deployments, are shown in task 31.5 |
+| 14.5 | 11.2 | |
+| 14.6 | 12.5, 26.3, 30.1 | |
+| 15.1 | 25.1, 27.1, 27.2, 28.1 | |
+| 15.2 | 33.3, 34.1, 34.2 | |
+| 15.3 | 25.1, 33.2 | |
+| 15.4 | 34.1, 36.3, 36.4 | W5: what the views show for such an answer is on record in tasks 36.3 and 36.4 |
+| 15.5 | 27.1 | |
+| 15.6 | 32.3, 33.3 | |
+| 16.1 | 19.2, 19.6 | |
+| 16.2 | 19.1, 19.2, 23.4 | |
+| 16.3 | 14.3, 14.4, 16.2, 19.5, 23.5 | |
+| 16.4 | 12.9, 14.3, 23.5, 31.6 | |
+| 16.5 | 19.4, 21.2 | |
+| 16.6 | 12.3, 19.3, 19.6, 20.1, 21.3, 23.2, 23.5, 24.4, 43.1, 43.2 | W5: `arm64_jp7` is offered only after task 16.11 has shown the fit |
+| 16.7 | 19.7, 21.1, 21.2, 24.5 | |
+| 16.8 | 1.3, 19.2 | |
+| 17.1 | 9.5, 12.4, 14.1, 19.3, 19.5, 23.4 | |
+| 17.2 | 3.1, 15.3, 19.3, 22.1, 23.4 | |
+| 17.3 | 12.4, 14.1, 15.3 | |
+| 17.4 | 10.2, 14.1, 18.1, 38.2 | |
+| 17.5 | 19.2, 21.1, 21.2, 22.1, 23.3, 23.4 | |
+| 17.6 | 3.2, 18.1, 22.1 | |
+| 17.7 | 3.3 | |
+| 18.1 | 10.1, 13.2, 14.1 | |
+| 18.2 | 13.2, 13.3, 37.2, 37.4, 41.4, 41.5 | |
+| 18.3 | 13.2, 37.1, 37.2, 37.4, 37.5, 40.1, 41.3 to 41.5 | |
+| 18.4 | 13.2 | |
+| 18.5 | 12.9, 25.1, 31.6, 38.2 | |
+| 18.6 | 38.2, 39.1, 41.4, 41.5 | W5: the fingerprint's equality is read in tasks 41.4 and 41.5 |
+| 18.7 | 11.2, 13.3 | |
+| 18.8 | 10.1, 10.4, 13.3, 16.8 | W5: the size of a request is on record in task 16.8 |
+| 18.9 | 40.1, 41.4, 41.5 | W5: the time of an introspection is measured in tasks 41.4 and 41.5 |
+| 18.10 | 37.3, 38.1, 38.2, 41.5 | |
+| 19.1 | 5.1, 6.1 | |
+| 19.2 | 5.1, 5.2, 8.4 | W5: Railgating off at every start of a station is shown in task 8.4 |
+| 19.3 | 10.3, 16.8 | W5: the cost is measured in task 16.8 |
+| 19.4 | None | Not met by the design: it would need a change of the Bundle's code (Req 1.8) |
+| 19.5 | 9.5, 9.6 | |
+| 19.6 | 6.1, 6.3 | |
+| 19.7 | 10.3, 12.6 | |
+| 19.8 | 6.1, 6.6, 7.3 | |
+| 19.9 | 6.1 | |
+| 19.10 | 5.2 | |
+| 19.11 | 6.2 to 6.7, 8.2, 8.4, 8.6, 13.4 | |
+| 19.12 | 5.1, 6.1 | |
+| 19.13 | 6.1, 8.6, 12.3, 16.11 | |
+| 19.14 | 12.3, 13.1, 16.9 | |
+| 20.1 | 2.1, 2.2, 6.2 to 6.6, 8.7 to 8.11, 9.7, 13.1, 13.3, 14.1, 14.2, 17.1 to 17.5, 25.2, 31.8 to 31.12, 36.5 to 36.9, 37.1, 41.6 to 41.10 | |
+| 20.2 | 6.3, 6.5, 13.1, 13.3, 14.1 | |
+| 20.3 | 2.2, 6.2, 13.1, 14.2, 37.4 | |
+| 20.4 | 4.2, 8.11, 19.6, 43.2 | |
+| 21.1 | 8.1 to 8.3, 8.5, 8.7 to 8.11, 16.1, 16.3, 16.10, 17.1 to 17.5, 23.1, 23.2, 31.1 to 31.4, 31.8 to 31.12, 36.1 to 36.9, 41.1, 41.2, 41.4 to 41.10, 43.1 | Every build and every Portal deploy: one build at a time, and no Portal deploy beside a build |
+| 21.2 | 2.1, 3.1, 4.1, 4.2, 5.2, 6.2, 8.1, 14.1, 14.2, 14.4, 16.1, 16.6, 16.12, 23.1, 31.1, 36.1, 37.5, 41.1, 42.1 | |
+| 21.3 | 3.1, 4.1 | |
+| 21.4 | 4.1 | |
+| 21.5 | 8.3, 8.5 | |
+| 21.6 | 7.2, 8.4, 8.6 to 8.12, 16.13, 17.1 to 17.5, 17.7, 23.6, 31.3, 31.4, 31.7 to 31.13, 36.3 to 36.10, 41.4 to 41.11, 45.1 | |
+| 22.1 | 8.4, 8.6, 15.2, 16.5, 16.7 to 16.9, 16.11, 16.12, 23.5, 31.3 to 31.5, 36.3, 36.4, 41.4, 41.5 | W5: the tasks on a device of each target, in every round |
+| 22.2 | 15.2, 16.7, 16.8, 16.11, 31.3, 31.4, 36.3, 36.4, 42.3, 42.4 | W5: the rounds measure the figures that were missing, and task 42.3 holds each against the requirements' table |
+| 22.3 | 7.2, 8.4, 8.6, 15.2, 16.7, 16.11, 23.5, 31.3, 31.4, 36.3, 36.4, 41.4, 41.5 | W5: each task on a device of a target records them |
+| 22.4 | 8.4, 8.6, 15.2, 16.13, 23.5, 31.7, 36.3, 36.4, 41.4, 41.5 | W5: the read is made at the end of each round on the two targets |
+| 22.5 | 31.6, 41.3 to 41.5 | W5: the node and the load with Sign_In on in task 31.6, and the second host in tasks 41.3 to 41.5 |
+| 22.6 | 7.1, 7.2, 14.5, 15.1, 15.2, 16.4, 16.10, 32.3, 42.1 | |
+| 22.7 | 31.5, 31.7 | |
+| 22.8 | 1.4, 7.2, 8.12, 15.2, 17.6, 23.6, 31.13, 36.10, 41.11, 42.3, 45.1 | |
+| 22.9 | 15.2, 16.8, 16.11 | W5: answers are compared in tasks 16.8 and 16.11 |
+| 23.1 | 7.2, 7.3, 15.2, 15.3, 22.1, 30.1, 35.1, 40.1, 42.2 | |
+| 23.2 | 15.3, 22.1, 35.1, 42.2 | |
+| 23.3 | 15.3, 22.1, 30.1, 42.2 | |
+| 23.4 | 7.3, 42.2 | |
+| 23.5 | 40.1, 42.2 | |
+
+### The choices of the design
+
+| Choice | Tasks |
+| --- | --- |
+| DD1 | 14.1, 14.2, 16.5 |
+| DD2 | 10.1 |
+| DD3 | 10.2, 10.3, 12.6 |
+| DD4 | 4.1, 4.2, 8.3, 8.5 |
+| DD5 | 3.1, 4.1, 4.2, 8.3, 8.5 |
+| DD6 | 3.2, 4.1, 4.2, 8.3, 8.5 |
+| DD7 | 3.4, 8.3, 8.5 |
+| DD8 | 3.3, 4.1, 4.2, 8.3, 8.5, 10.2 |
+| DD9 | 4.1, 4.2, 8.3, 8.5 |
+| DD10 | 4.1, 4.2, 8.3, 8.5, 10.2, 12.4 |
+| DD11 | 10.2, 10.3, 14.1, 16.5, 16.6, 16.11, 16.12 |
+| DD12 | 9.5, 16.2, 16.7, 18.1, 19.5, 19.8, 23.3, 23.5 |
+| DD13 | 9.2, 9.3, 9.5, 9.7, 12.5, 12.8, 16.7, 16.9, 18.1, 23.5, 44.1 |
+| DD14 | 9.3, 9.4, 11.4, 12.3 to 12.5, 16.7, 16.9 |
+| DD15 | 12.6, 12.8, 14.2, 16.9 |
+| DD16 | 10.4, 12.7, 16.8 |
+| DD17 | 9.6, 12.3, 16.7, 19.4, 31.3, 31.4, 42.2 |
+| DD18 | 5.1, 5.2, 7.3, 8.4, 16.9, 44.1 |
+| DD19 | 6.1 to 6.7, 7.3, 8.4, 8.6 |
+| DD20 | 6.5, 13.3, 16.8, 32.2 |
+| DD21 | 11.1 to 11.3, 16.8, 32.1 to 32.3, 36.3, 36.4 |
+| DD22 | 1.3, 12.9, 24.1, 25.1, 31.3, 31.4, 31.6, 38.2, 41.5 |
+| DD23 | 1.2, 8.1, 12.2, 16.1, 23.1, 26.1 to 26.4, 27.3, 30.1, 31.1, 31.5, 36.1, 41.1, 42.1, 45.2 |
+| DD24 | 32.3, 33.2, 33.3, 34.1, 34.2, 36.3, 36.4 |
+| DD25 | 13.2, 37.1 to 37.5, 38.1, 38.2, 39.1, 40.1, 41.2 to 41.5, 44.1 |
+| DD26 | 1.3, 16.11, 19.2, 19.3, 19.5, 19.6, 21.3, 22.1, 23.2, 23.4, 23.5, 24.4, 43.1, 43.2 |
+| DD27 | 11.1, 11.2 |
+| DD28 | 1.1, 1.2, 8.1, 8.7 to 8.12, 16.1, 16.3, 16.10, 17.1 to 17.5, 17.7, 23.1, 23.6, 31.1, 31.8 to 31.13, 36.1, 36.5 to 36.10, 41.1, 41.6 to 41.11, 45.1, and with them the six groups of stages, in their order |
+
+### The other parts of the design
+
+The parts of `design.md` beside its choices, each with the tasks whose `Design:` bullet names it. §n is section n of "Components and interfaces".
+
+| Part | Tasks |
+| --- | --- |
+| The Overview: the commit of `main` that the design reads | 1.3 |
+| "Architecture": "In the Portal", steps 2 to 4 | 23.4 |
+| §1 `constants.py`, `engine_env.py` | 9.1 |
+| §1 `repository.py` | 9.2 |
+| §1 `store.py` | 9.5 |
+| §1 `ownership.py` | 9.4 |
+| §1 `layout.py` | 9.3 |
+| §1 `link.py` | 10.1 |
+| §1 `gate.py` | 10.4 |
+| §1 `adapter.py` | 11.2, 11.3, 32.2, 32.3 |
+| §1 `memory_check.py` | 9.6 |
+| §1 `calibration.py` | 12.2, 26.1, 26.2, 26.4 |
+| §1 `remote_access.py` | 13.2, 37.2, 37.3 |
+| §1 `manager.py`, and "The stop" | 12.1 to 12.8, 26.3 |
+| §1 `control_server.py` | 12.9 |
+| §1 `supervisor.py` | 10.2, 10.3 |
+| §1 `engine_env_check.py` | 3.4 |
+| §1 `ready_check.jpg` | 11.4 |
+| §1 Wiring in `app.py` | 6.2, 13.1, 25.2, 26.3, 37.4 |
+| §1 `utils/text_generation_engines.py` | 2.2 |
+| §1 `utils/auth.py` | 13.2, 37.1 |
+| §1 `utils/feature_configs_utils.py` | 6.4, 13.5 |
+| §1 `utils/dda_user_management_utils.py` and `utils/constants.py` | 9.1, 9.7 |
+| §1 `dda_triton/gpu_power_watch.py` | 6.1 |
+| §1 `dda_triton/load_watchdog.py` | 6.3 |
+| §2 The two services, and the repair before each start of the Engine | 9.4, 14.1 |
+| §2 The mounts and the link at each start of the container | 10.2, 12.4 |
+| §2 What no test tried | 16.5, 16.6, 16.11, 16.12 |
+| §2 The Engine_Supervisor, and the Engine_Process's environment | 10.2, 10.3 |
+| §3 `Dockerfile.jp6` | 4.1 |
+| §3 `Dockerfile.jp7` | 4.2, 8.5 |
+| §3 Every backend Dockerfile | 2.1 |
+| §3 What changes with the images | 2.1, 3.1, 4.1, 4.2 |
+| §4 The recipes of the two targets | 5.2, 6.2, 14.2, 14.4, 37.5 |
+| §4 `setup_dda_users.sh` | 9.7 |
+| §4 The Railgate_Unit | 5.1 |
+| §4 `rainier_model_prep.py`, and how it writes | 14.3 |
+| §4 `install_rainier_model_prep.sh` | 14.4 |
+| §4 The Model_Component's recipe | 16.2, 19.5 |
+| §5 `endpoints/text_generation.py` | 6.5, 13.3, 37.4 |
+| §5 `endpoints/rainier_vl.py` | 13.4, 26.4 |
+| §5 `endpoints/gpu_power.py` | 6.2 |
+| §6 `workflow_core/rainier_invocation.py` | 11.1, 32.1, 36.2 |
+| §6 `catalog/nodes.py` | 24.1, 33.1, 36.2, 38.1, 41.2 |
+| §6 `validator/checks.py` | 24.2 |
+| §6 `compiler/compiler.py` | 24.3 |
+| §6 The device's executor and its neighbours | 25.2, 25.3 |
+| §6 `workflow_engine/rainier_inference.py` | 25.1, 33.2, 35.1, 38.2 |
+| §6 `workflow_engine/run_artifacts.py` | 33.3 |
+| §6 as a whole, where the validating Portal first runs the layer with the node | 31.2 |
+| §7 The deployed models and the legacy choice of a model | 13.5 |
+| §7 `RunResults.tsx`, `previewModel.ts`, and the search for the flat verdict | 27.1, 27.2, 34.1 |
+| §7 `CalibrationPage.tsx` | 27.3 |
+| §7 `Layout.tsx` | 6.6 |
+| §7 The HMI | 28.1, 34.2 |
+| §8 `functions/model_import.py` | 19.2, 19.3 |
+| §8 `functions/rainier_vl_staging.py` | 19.1 |
+| §8 `functions/rainier_vl_fit_check.py` | 19.4 |
+| §8 `functions/packaging.py`, `functions/greengrass_publish.py` | 19.5 |
+| §8 `functions/deployments.py` | 19.6 |
+| §8 The fingerprints of `functions/devices.py` | 39.1, 41.2 |
+| §8 `functions/workflow_packaging.py` | 24.4, 31.2 |
+| §8 `functions/models.py` | 19.7 |
+| §9 The registration page, the models' list, the model's page, publishing | 21.1, 21.2 |
+| §9 The gate's mirror | 21.3 |
+| §9 The node's panel | 24.5, 31.2, 33.1, 36.2, 38.1, 41.2 |
+| §9 The debug record card | 29.1 |
+| §9 The device's page: the alert, the fingerprints | 6.7, 8.2, 39.1, 41.2 |
+| §10 The Portal's infrastructure | 20.1, 39.1 |
+| §11 The Staging_Tool | 18.1, 23.3 |
+| §12 Documentation | 7.2, 7.3, 15.2, 15.3, 22.1, 30.1, 35.1, 40.1, 42.2 |
+| "Data contracts": `model.json` | 9.2, 14.3, 16.2, 19.5 |
+| "Data contracts": the Staging_Manifest | 18.1, 19.1 |
+| "Data contracts": the Portal's record | 19.2, 19.3 |
+| "Data contracts": the Engine_Link | 10.1, 10.2 |
+| "Data contracts": the Model's request | 11.2, 13.3, 32.2 |
+| "Data contracts": the answer, and the map of `detect` | 11.3, 32.3 |
+| "Data contracts": the run metadata of a node | 25.1, 33.2, 38.2 |
+| "Data contracts": the Calibration_Record and the calibration file | 12.2, 26.2, 26.3 |
+| "Data contracts": the configuration of a calling station | 37.3, 38.2, 41.3 |
+| "Data contracts": the Engine_Environment_Record | 3.4, 42.3 |
+| "Data contracts": `last_ready.json` | 12.5, 42.3 |
+| "Error handling": Loads | 5.1, 9.2, 9.5, 10.2, 12.1, 12.3 to 12.8, 14.2 to 14.4 |
+| "Error handling": Requests | 10.4, 11.2, 11.3, 13.1 to 13.3, 25.1, 32.3, 37.2, 37.4, 38.2 |
+| "Error handling": Calibration | 26.2, 26.4 |
+| "Error handling": the GPU_Power_Watch and the host | 5.1, 6.1, 12.3 |
+| "Error handling": the image build | 3.1 to 3.4, 4.1, 4.2 |
+| "Error handling": the Portal | 19.2 to 19.6 |
+| "Error handling": the Staging_Tool | 18.1 |
+| "Validation of external inputs": `model.json` | 9.2, 14.3 |
+| "Validation of external inputs": the model name in a route | 12.9, 13.3 |
+| "Validation of external inputs": the Staging_Manifest | 19.1 |
+| "Validation of external inputs": the registration's body | 19.2 |
+| "Validation of external inputs": the review's body | 19.3 |
+| "Validation of external inputs": the Model's request | 11.2, 13.3, 32.2 |
+| "Validation of external inputs": the node's parameters | 11.2, 24.1, 33.1 |
+| "Validation of external inputs": Engine_Link frames | 10.1 |
+| "Validation of external inputs": the Engine's answers | 11.3, 32.3 |
+| "Validation of external inputs": S3's answers | 9.5 |
+| "Validation of external inputs": `RainierVlRemoteClients` | 37.2 |
+| "Validation of external inputs": the introspection answer's `client_id` or `sub` | 13.2 |
+| "Validation of external inputs": a calibration request | 26.4 |
+| "Validation of external inputs": `calibration_records.json` | 26.2 |
+| "Validation of external inputs": `serving_station` of a node | 38.1, 38.2 |
+| "Validation of external inputs": `RainierVlServingStations` | 37.3 |
+| "Validation of external inputs": the Station_Client_File | 38.2 |
+| "Validation of external inputs": the token endpoint's answer | 38.2 |
+| "Validation of external inputs": the map of floors | 19.6, 20.1 |
+| "Validation of external inputs": `railgate_enable`, `power/runtime_status` | 5.1, 6.1 |
+| "Validation of external inputs": `/proc/meminfo` | 9.6 |
+| "Validation of external inputs": the location of a folder image source | 9.7 |
+| "Invariants": no file used before its check, and none changed after it | 9.4, 9.5, 9.7, 12.3, 12.4 |
+| "Invariants": the Engine_Process reaches only the five directories that a load checked | 10.2, 12.3, 12.4 |
+| "Invariants": below `/aws_dda/rainier` root alone writes | 9.3, 9.4, 9.7, 14.3 |
+| "Invariants": what root runs on the host, root alone can write | 5.1, 14.4 |
+| "Invariants": the Model_File_Set travels in no Greengrass artifact | 19.5 |
+| "Invariants": no Hugging Face credential in the Portal, on the build fleet or on a device | 18.1, 19.8 |
+| "Invariants": the Engine has no network | 10.1, 14.1 |
+| "Invariants": only allow-listed prompts reach the Engine | 11.2, 32.2 |
+| "Invariants": one request at a time | 10.4 |
+| "Invariants": no Verdict for a camera without a calibration | 11.3, 25.1, 27.1, 27.2, 28.1, 29.1 |
+| "Invariants": a listed client's token reaches the Model's two routes alone | 37.1, 37.2, 37.4 |
+| "Invariants": no workflow chooses the host or the file of a station's token | 37.3, 38.1, 38.2 |
+| "Invariants": a calibration applies only to its revision, target, tier and environment | 26.3 |
+| "Invariants": no device holds a revision of a database that a later LocalServer of `main` lacks | 8.1, 16.1, 23.1, 31.1, 36.1, 41.1, 42.1 |
+| "Invariants": no load on JetPack 6 with Railgating on | 12.3 |
+| "Invariants": during a Standstill no model that needs the GPU is reported usable or served | 6.3 to 6.5, 13.4 |
+| "Invariants": the Model is deployed only to an Offered_Target at its floor | 19.6, 21.3 |
+| "Invariants": a remote caller needs TLS, a station token and a listed client | 13.2, 37.2 |
+| "Invariants": an Engine_Process never outlives its link | 10.3 |
+| "Security": what the Engine_Process can reach | 10.2, 14.1, 15.3 |
+| "Security": what is pinned, and what the review covers | 3.1 to 3.3, 9.5, 19.3, 23.4 |
+| "Security": what a station's token reaches | 37.1, 37.2, 37.4, 38.2, 40.1 |
+| "Security": what root runs on the host | 5.1, 14.3, 14.4 |
+| "Security": who can write the runtime's files | 9.3, 9.4, 9.7, 12.2, 15.3 |
+| "Testing": unit tests | The `Check:` of each task that makes code; 2.2 for the two probes; 42.1, which runs every suite once more |
+| "Testing": tests of the build rules | 3.1, 4.1, 4.2, 5.1, 5.2, 14.2, 14.4, 37.5 |
+| "Testing": where the suites run | 7.1, 14.5, 32.3 |
+| "Testing": integration tests | 15.1, 16.4, 16.10 |
+| "Testing": the Feature_Validation | The table of the steps below; 1.4, 17.6 and 42.3 for its records; 7.2 and 15.2 for its guide and its harness stage; 23.5 for the Model through the Portal |
+| "Testing": what the repository's rules ask of a change that runs on a device | Tasks 8, 16, 17, 23, 31, 36 and 41, which are the rounds; 1.4 for the record's file; 7.2 for the guide |
+| "Testing": what runs on the devices of the other targets | 8.7 to 8.11, 17.1 to 17.5, 31.8 to 31.12, 36.5 to 36.9, 41.6 to 41.10 |
+| "What the design could not settle, and why" | The table of the Notes names the task that reads each point; 17.6 and 42.4 write down what the rounds settled |
+| The Traceability: the States that name W5 | 42.4 |
+| "The owner's decisions on OD1 to OD14" | The next table; 1.1 records the answers to the open decisions of the plan in the same form |
+
+### The owner's decisions on OD1 to OD14
+
+Each decision with the tasks that carry it out, and with its number in the requirements.
+
+| Decision | Tasks |
+| --- | --- |
+| OD1 (D29) | 11.3, 24.1, 25.1, 27.1, 27.2, 28.1, 29.1 |
+| OD2 (D36) | 19.3, 21.2, 23.4 |
+| OD3 (D31) | 16.12 |
+| OD4 (D37) | 23.2, 43.1 |
+| OD5 (D38) | 4.2, 8.11 |
+| OD6 (D39) | 37.3, 38.1, 38.2, 41.3, 41.5 |
+| OD7 (D40) | 37.2, 37.5, 41.3 to 41.5 |
+| OD8 (D34) | 12.5, 12.8, 44.1 |
+| OD9 (D35) | 6.1, 6.6, 7.3 |
+| OD10 (D32) | 14.1, 14.2 |
+| OD11 (D42) | 7.2, 8.7 to 8.11, 17.1 to 17.5, 31.8 to 31.12, 36.5 to 36.9, 41.6 to 41.10 |
+| OD12 (D33) | 10.3, 16.8 |
+| OD13 (D30) | 26.1, 26.4, 27.3, 31.5 |
+| OD14 (D41) | 37.1, 37.2, 37.4, 40.1, 41.4, 41.5 |
+
+### The steps of the Feature_Validation
+
+Each step of the design's testing strategy with the tasks of the rounds that run it.
+
+| Step | Tasks |
+| --- | --- |
+| 1 The first start of each Engine service; a load from a fresh store; a cold file cache | 16.5 to 16.7, 16.11 |
+| 2 The fit beside DDA's vision models | 16.7, 16.11 |
+| 3 Every Task on the sample pictures | 16.8 and 16.11 for `detect` and `caption` through the API; 31.3 and 31.4 through the node; 36.3 and 36.4 for the other three Tasks |
+| 4 DDA infers beside the Engine | 16.8, 16.11, 31.3, 31.4 |
+| 5 Restarts, a deployment, a reboot, an unclean stop, the round trip | 8.4 for Railgating; 16.9, 16.11; 41.4 and 41.5 for the file of the listed clients |
+| 6 Each form of Sign_In on, and a second host | 31.6 for the node and the load; 41.3 to 41.5 |
+| 7 A calibration, a Verdict "no", a gate that closes, an answer that is empty on purpose | 31.5, 36.3, 36.4 |
+| 8 User 71000 with two groups on JetPack 7 | 16.12 |
+| 9 The time of each Task with transparent huge pages off, on JetPack 6 | 16.8 |
+| 10 A `detect` without speculative decoding, on JetPack 7 | 16.11 |
+| 11 Answers compared | 16.8, 16.11 |
+| 12 A load with Railgating on, on JetPack 6 | 16.9 |
+| 13 A read that shows that DDA still infers; the owner's pictures | 8.4, 8.6, 16.13, 31.5, 31.7, 36.3, 36.4, 41.4, 41.5 |
+| 14 Hours of the line's workflow | 8.4, 8.6, 16.13, 31.7, 36.3, 36.4, 41.4, 41.5 |
+
+## Open decisions of the plan
+
+What needs the owner's word for the list as a whole. The list is written with the recommendation of each and does not stop for them. Where the owner takes another way, the last column says what changes in the list, and task 1.1 writes those tasks anew before the work starts.
+
+| # | Decision | Ways | Recommendation | What another way changes in the list |
+| --- | --- | --- | --- | --- |
+| P1 | How the stages reach `main`, given that the spec stays on its branch until the feature is fully implemented (D7) | (a) One merge, when stage 6 is done. (b) Each stage when it is done, by a pull request of the integration branch into `main`. (c) Stage 1 alone when it is done, and the rest at the end | (a): it is D7 as DD23 reads it, it needs no word before the end, and `main` never holds a runtime that no Portal can deploy a Model for. (c) is the way if the owner wants Railgating off and the report of a Standstill on `main` before the Model: stage 1 is of use without it | With (b) or (c), tasks 45.1 and 45.2 come after the stage's merge as well, each on the owner's word, and the spec reaches `main` with the last. With (c) the owner also decides whether the images of stage 1 keep the unused layer |
+| P2 | How a Model reaches the devices of the two targets for the round of stage 2, before stage 3 gives the Portal its part | (a) By hand: an admin stages the files and a component is made with the Greengrass API (task 16.2). (b) The Staging_Tool is written in stage 2 and stages the files; the component is still made by hand. That moves the tool out of stage 3 of DD28. (c) Stages 2 and 3 share one round, after both are written | (a): it keeps DD28 as it is and gives stage 2 a check on devices of its own, before any code of the Portal exists. Its price is that an admin stages 12.5 GB twice, once by hand and once with the tool | With (b), task 18.1 comes before task 16.1 and DD28 changes. With (c), tasks 16 and 17 come after task 22, and the work cannot stop after stage 2 with a checked stage |
+| P3 | How the owner's word is given for the 64 marked tasks | (a) For each task. (b) Once for each stage, for the marked tasks of that stage as the list words them, and once for the group after stage 6; and each time anew for the merge into `main`, for a Portal that is not the validating one, and for what a task has to do beyond its words. (c) Once for the whole list | (b): the owner sees each stage's result before the next round starts, and is not asked 64 times | Nothing in the tasks. Task 1.1 records the way |
+| P4 | Which Portal carries the feature's Portal code while the work lasts | (a) The validating Portal that the owner has, deployed from the stage's work branch before each round, after `main` was taken in. What another branch had deployed there and `main` does not hold is gone until that branch deploys again. (b) A Portal of its own for this feature, with its own Build Fleet and use case, to which the seven devices are set up anew | (a), with the owner naming the time of each deploy. (b) keeps other work apart at the price of a second Portal and a new setup of every device | With (b), a group of tasks before stage 1 sets the Portal and the devices up |
+| P5 | What a device runs after its check | (a) A device of the five other architectures goes back to the LocalServer that it ran before, after each check. The devices of the two targets keep the stage's LocalServer until the merge into `main`. (b) Every device keeps the stage's build until the next round. (c) Every device goes back after every check | (a): the other devices serve other work, and a build of the branch lacks what `main` gained since the branch took it in. A device that ran a build of the branch holds no revision of a database that a later LocalServer of `main` lacks (DD23). The targets keep the staged Model and the calibration for the next stage | With (b), the tasks on the other architectures lose their last step. With (c), each round on the targets stages the Model again |
+| P6 | Whether two stages may share a round of builds and device checks | (a) No: a round for each of stages 1, 2, 4, 5 and 6, which is 35 builds. (b) Stages 4 and 5 share one, which is 28 builds | (a): it is what D42 decided, and stage 4 changes the rule by which the web UI and the HMI show a verdict, which every device runs. (b) saves 7 builds and 7 device checks and delivers stages 4 and 5 together | With (b), task 31 is cut down to its gate and tasks 31.3 to 31.12 join task 36 |
+| P7 | Who reviews the Bundle's code at the revision that the Feature_Validation uses (D21, D36) | (a) A session reads the code at the pinned revision by the scope that "Security" names and writes its findings; an admin reads them and records the review under their own account. (b) The owner, or a person whom the owner names, reviews and records. (c) The record of the validating Portal says that it is for the Feature_Validation on test devices alone, and a review as (a) or (b) comes before a Portal offers the Model | (a), before task 23.4: the account that records is the reviewer (D36), and (a) gives that account written findings to stand on. The Bundle's files are behind the gate and outside the repository, so the session works on a copy that the admin provides | With (b) or (c), task 23.4 names it |
+| P8 | How long a health watch lasts, where the Steering asks for a sustained time and the design for hours | (a) Four hours on each target in the rounds of stages 2 and 4, one hour on each target in the rounds of stages 1, 5 and 6, and thirty minutes on a device of another architecture. (b) Other lengths that the owner names | (a): stage 2 first runs the Engine and stage 4 first runs it in the line's workflow, so they get the long watch | The lengths in the round's tasks |
+
+The owner's answers: none yet. Task 1.1 records them below this line, in the form in which `design.md` records the decisions on OD1 to OD14: the owner's words and how they are read.
+
+## Task Dependency Graph
+
+The waves say which tasks may run side by side. A task stands in a wave after everything that it needs, and two tasks stand in one wave only where they change no file of the code or of the tests in common; where two of them write a hash into the same baseline file, each writes its own entry. Every task of a round stands in a wave of its own, in the round's order, because no build runs beside another and each task on a device follows its build.
+
+```json
+{
+  "waves": [
+    { "wave": 1, "description": "The owner's word to start", "tasks": ["1.1"] },
+    { "wave": 2, "description": "The branches and the base", "tasks": ["1.2"] },
+    { "wave": 3, "description": "The base read again", "tasks": ["1.3"] },
+    { "wave": 4, "description": "The record's file, with the base and the list of what moved", "tasks": ["1.4"] },
+    { "wave": 5, "description": "Stage 1: the package, the probes, the inputs of the Engine_Environment, the Railgate_Unit, the watch, the alert of the Portal's device page", "tasks": ["2.1", "2.2", "3.1", "3.2", "3.3", "5.1", "6.1", "6.7"] },
+    { "wave": 6, "description": "Stage 1: the build's check, the Install step of the JetPack 6 recipe, the harness and the guide", "tasks": ["3.4", "5.2", "7.2"] },
+    { "wave": 7, "description": "Stage 1: the layer of the JP6 image, the start of the watch and its route", "tasks": ["4.1", "6.2"] },
+    { "wave": 8, "description": "Stage 1: the layer of the JP7 image, the Load_Watchdog's report path, the banner, the required check, the documents", "tasks": ["4.2", "6.3", "6.6", "7.1", "7.3"] },
+    { "wave": 9, "description": "Stage 1: the feature-config list in a Standstill", "tasks": ["6.4"] },
+    { "wave": 10, "description": "Stage 1: the Text_Generation_API in a Standstill", "tasks": ["6.5"] },
+    { "wave": 11, "description": "The round of stage 1: the gate", "tasks": ["8.1"] },
+    { "wave": 12, "description": "The round of stage 1: the Portal's frontend on the validating Portal", "tasks": ["8.2"] },
+    { "wave": 13, "description": "The round of stage 1: the JP6 build", "tasks": ["8.3"] },
+    { "wave": 14, "description": "The round of stage 1: stage 1 on a JetPack 6 device", "tasks": ["8.4"] },
+    { "wave": 15, "description": "The round of stage 1: the JP7 build", "tasks": ["8.5"] },
+    { "wave": 16, "description": "The round of stage 1: stage 1 on a JetPack 7 device", "tasks": ["8.6"] },
+    { "wave": 17, "description": "The round of stage 1: AMD64: the build, and stage 1 on a device of the amd64 target", "tasks": ["8.7"] },
+    { "wave": 18, "description": "The round of stage 1: AMD64_NVIDIA: the build, and stage 1 on a device of the amd64 with NVIDIA target", "tasks": ["8.8"] },
+    { "wave": 19, "description": "The round of stage 1: JP5: the build, and stage 1 on a JetPack 5 device", "tasks": ["8.9"] },
+    { "wave": 20, "description": "The round of stage 1: generic ARM64: the build by hand, and stage 1 on a device of the generic ARM64 target", "tasks": ["8.10"] },
+    { "wave": 21, "description": "The round of stage 1: ARM64_NVIDIA: the build, and stage 1 on a device of the arm64 with NVIDIA target", "tasks": ["8.11"] },
+    { "wave": 22, "description": "The round of stage 1: the record and the merge", "tasks": ["8.12"] },
+    { "wave": 23, "description": "Stage 2: the constants, the Request_Gate, the allow-lists, the decision for a caller of another host", "tasks": ["9.1", "10.4", "11.1", "13.2"] },
+    { "wave": 24, "description": "Stage 2: the rules of model.json, the directories, the memory check, the directory left to the runtime, the Adapter's request", "tasks": ["9.2", "9.3", "9.6", "9.7", "11.2"] },
+    { "wave": 25, "description": "Stage 2: the two repairs, the Model_Store, the link's server, the Adapter's answer, the Ready_Check's picture, the manager's states, the prep script", "tasks": ["9.4", "9.5", "10.1", "11.3", "11.4", "12.1", "14.3"] },
+    { "wave": 26, "description": "Stage 2: the Engine_Supervisor's operations, the calibration file's writer, the Control_Server", "tasks": ["10.2", "12.2", "12.9"] },
+    { "wave": 27, "description": "Stage 2: the Engine_Supervisor's ends, steps 1 to 4 of the load, the two services", "tasks": ["10.3", "12.3", "14.1"] },
+    { "wave": 28, "description": "Stage 2: steps 5 to 7 of the load, the recipes of the two targets", "tasks": ["12.4", "14.2"] },
+    { "wave": 29, "description": "Stage 2: the Ready_Check and READY, the prep script's installer", "tasks": ["12.5", "14.4"] },
+    { "wave": 30, "description": "Stage 2: the stop, the required check", "tasks": ["12.6", "14.5"] },
+    { "wave": 31, "description": "Stage 2: liveness and requests", "tasks": ["12.7"] },
+    { "wave": 32, "description": "Stage 2: the reload", "tasks": ["12.8"] },
+    { "wave": 33, "description": "Stage 2: the start of the runtime", "tasks": ["13.1"] },
+    { "wave": 34, "description": "Stage 2: the Model on the Text_Generation_API", "tasks": ["13.3"] },
+    { "wave": 35, "description": "Stage 2: the Model's status route", "tasks": ["13.4"] },
+    { "wave": 36, "description": "Stage 2: the Model among the deployed models", "tasks": ["13.5"] },
+    { "wave": 37, "description": "Stage 2: the integration test, the harness stage and the guide, the documents", "tasks": ["15.1", "15.2", "15.3"] },
+    { "wave": 38, "description": "The round of stage 2: the gate", "tasks": ["16.1"] },
+    { "wave": 39, "description": "The round of stage 2: the Model for this round", "tasks": ["16.2"] },
+    { "wave": 40, "description": "The round of stage 2: the JP6 build", "tasks": ["16.3"] },
+    { "wave": 41, "description": "The round of stage 2: the integration test against the JP6 image", "tasks": ["16.4"] },
+    { "wave": 42, "description": "The round of stage 2: the first start of the Engine's service on a JetPack 6 device", "tasks": ["16.5"] },
+    { "wave": 43, "description": "The round of stage 2: a fallback, where step 1 asks for one", "tasks": ["16.6"] },
+    { "wave": 44, "description": "The round of stage 2: the load on JetPack 6", "tasks": ["16.7"] },
+    { "wave": 45, "description": "The round of stage 2: requests on JetPack 6", "tasks": ["16.8"] },
+    { "wave": 46, "description": "The round of stage 2: restarts, a reboot and an unclean stop on JetPack 6", "tasks": ["16.9"] },
+    { "wave": 47, "description": "The round of stage 2: the JP7 build and its integration test", "tasks": ["16.10"] },
+    { "wave": 48, "description": "The round of stage 2: stage 2 on a JetPack 7 device; the trial of 16.12 is made after its first start and before its load", "tasks": ["16.11"] },
+    { "wave": 49, "description": "The round of stage 2: the Engine's own user on JetPack 7, a trial inside the run of 16.11, which is ticked after it", "tasks": ["16.12"] },
+    { "wave": 50, "description": "The round of stage 2: health on both targets", "tasks": ["16.13"] },
+    { "wave": 51, "description": "The round of stage 2: AMD64: the build, and stage 2 on a device of the amd64 target", "tasks": ["17.1"] },
+    { "wave": 52, "description": "The round of stage 2: AMD64_NVIDIA: the build, and stage 2 on a device of the amd64 with NVIDIA target", "tasks": ["17.2"] },
+    { "wave": 53, "description": "The round of stage 2: JP5: the build, and stage 2 on a JetPack 5 device", "tasks": ["17.3"] },
+    { "wave": 54, "description": "The round of stage 2: generic ARM64: the build by hand, and stage 2 on a device of the generic ARM64 target", "tasks": ["17.4"] },
+    { "wave": 55, "description": "The round of stage 2: ARM64_NVIDIA: the build, and stage 2 on a device of the arm64 with NVIDIA target", "tasks": ["17.5"] },
+    { "wave": 56, "description": "The round of stage 2: the record of stage 2", "tasks": ["17.6"] },
+    { "wave": 57, "description": "The round of stage 2: the merge of stage 2", "tasks": ["17.7"] },
+    { "wave": 58, "description": "Stage 3: the Staging_Tool, the manifest's rules, the deployment gate, the search for a Hugging Face client", "tasks": ["18.1", "19.1", "19.6", "19.8"] },
+    { "wave": 59, "description": "Stage 3: the registration", "tasks": ["19.2"] },
+    { "wave": 60, "description": "Stage 3: the review and the route of the Offered_Targets, the registration page", "tasks": ["19.3", "21.1"] },
+    { "wave": 61, "description": "Stage 3: the fit check, packaging and publishing, the infrastructure, the gate's mirror", "tasks": ["19.4", "19.5", "20.1", "21.3"] },
+    { "wave": 62, "description": "Stage 3: the list and the detail of models", "tasks": ["19.7"] },
+    { "wave": 63, "description": "Stage 3: the models' list, the model's page and publishing in the frontend", "tasks": ["21.2"] },
+    { "wave": 64, "description": "Stage 3: the documents", "tasks": ["22.1"] },
+    { "wave": 65, "description": "The round of stage 3: the gate", "tasks": ["23.1"] },
+    { "wave": 66, "description": "The round of stage 3: the validating Portal", "tasks": ["23.2"] },
+    { "wave": 67, "description": "The round of stage 3: the staging", "tasks": ["23.3"] },
+    { "wave": 68, "description": "The round of stage 3: registration, review, packaging, publishing", "tasks": ["23.4"] },
+    { "wave": 69, "description": "The round of stage 3: the Model through the gate", "tasks": ["23.5"] },
+    { "wave": 70, "description": "The round of stage 3: the record and the merge", "tasks": ["23.6"] },
+    { "wave": 71, "description": "Stage 4: the node's descriptor, the workflow packager, the processor, the threshold's rule", "tasks": ["24.1", "24.4", "25.1", "26.1"] },
+    { "wave": 72, "description": "Stage 4: the validator's rule, the node's panel, the executor, the debug recorder, the store of the records, the run's results, the graph's preview, the HMI", "tasks": ["24.2", "24.5", "25.2", "25.3", "26.2", "27.1", "27.2", "28.1"] },
+    { "wave": 73, "description": "Stage 4: the compiler's binding, the records in the runtime, the debug record card", "tasks": ["24.3", "26.3", "29.1"] },
+    { "wave": 74, "description": "Stage 4: the Calibration_Jobs and their routes", "tasks": ["26.4"] },
+    { "wave": 75, "description": "Stage 4: the calibration page", "tasks": ["27.3"] },
+    { "wave": 76, "description": "Stage 4: the documents and the validation's tools", "tasks": ["30.1"] },
+    { "wave": 77, "description": "The round of stage 4: the gate", "tasks": ["31.1"] },
+    { "wave": 78, "description": "The round of stage 4: the validating Portal", "tasks": ["31.2"] },
+    { "wave": 79, "description": "The round of stage 4: the JP6 build, and the node on a JetPack 6 device", "tasks": ["31.3"] },
+    { "wave": 80, "description": "The round of stage 4: the JP7 build, and the node on a JetPack 7 device", "tasks": ["31.4"] },
+    { "wave": 81, "description": "The round of stage 4: a calibration on both targets", "tasks": ["31.5"] },
+    { "wave": 82, "description": "The round of stage 4: the node with each form of Sign_In on", "tasks": ["31.6"] },
+    { "wave": 83, "description": "The round of stage 4: the line's workflow, and the owner's pictures", "tasks": ["31.7"] },
+    { "wave": 84, "description": "The round of stage 4: AMD64: the build, and stage 4 on a device of the amd64 target", "tasks": ["31.8"] },
+    { "wave": 85, "description": "The round of stage 4: AMD64_NVIDIA: the build, and stage 4 on a device of the amd64 with NVIDIA target", "tasks": ["31.9"] },
+    { "wave": 86, "description": "The round of stage 4: JP5: the build, and stage 4 on a JetPack 5 device", "tasks": ["31.10"] },
+    { "wave": 87, "description": "The round of stage 4: generic ARM64: the build by hand, and stage 4 on a device of the generic ARM64 target", "tasks": ["31.11"] },
+    { "wave": 88, "description": "The round of stage 4: ARM64_NVIDIA: the build, and stage 4 on a device of the arm64 with NVIDIA target", "tasks": ["31.12"] },
+    { "wave": 89, "description": "The round of stage 4: the record and the merge", "tasks": ["31.13"] },
+    { "wave": 90, "description": "Stage 5: the lists of the three Tasks and of a line's settings", "tasks": ["32.1"] },
+    { "wave": 91, "description": "Stage 5: the request with a line's settings, the node's parameters of a line", "tasks": ["32.2", "33.1"] },
+    { "wave": 92, "description": "Stage 5: the answers of the three Tasks", "tasks": ["32.3"] },
+    { "wave": 93, "description": "Stage 5: the processor with the three Tasks, the overlay, the HMI's masks and boxes", "tasks": ["33.2", "33.3", "34.2"] },
+    { "wave": 94, "description": "Stage 5: the web UI's results for the three Tasks", "tasks": ["34.1"] },
+    { "wave": 95, "description": "Stage 5: the documents and the validation's tools", "tasks": ["35.1"] },
+    { "wave": 96, "description": "The round of stage 5: the gate", "tasks": ["36.1"] },
+    { "wave": 97, "description": "The round of stage 5: the validating Portal", "tasks": ["36.2"] },
+    { "wave": 98, "description": "The round of stage 5: the JP6 build, and the three Tasks on a JetPack 6 device", "tasks": ["36.3"] },
+    { "wave": 99, "description": "The round of stage 5: the JP7 build, and the three Tasks on a JetPack 7 device", "tasks": ["36.4"] },
+    { "wave": 100, "description": "The round of stage 5: AMD64: the build, and stage 5 on a device of the amd64 target", "tasks": ["36.5"] },
+    { "wave": 101, "description": "The round of stage 5: AMD64_NVIDIA: the build, and stage 5 on a device of the amd64 with NVIDIA target", "tasks": ["36.6"] },
+    { "wave": 102, "description": "The round of stage 5: JP5: the build, and stage 5 on a JetPack 5 device", "tasks": ["36.7"] },
+    { "wave": 103, "description": "The round of stage 5: generic ARM64: the build by hand, and stage 5 on a device of the generic ARM64 target", "tasks": ["36.8"] },
+    { "wave": 104, "description": "The round of stage 5: ARM64_NVIDIA: the build, and stage 5 on a device of the arm64 with NVIDIA target", "tasks": ["36.9"] },
+    { "wave": 105, "description": "The round of stage 5: the record and the merge", "tasks": ["36.10"] },
+    { "wave": 106, "description": "Stage 6: the guard's place in the device's decision, the guard and the list of clients, the two keys of the recipes, the node's serving_station, the fingerprints", "tasks": ["37.1", "37.2", "37.5", "38.1", "39.1"] },
+    { "wave": 107, "description": "Stage 6: the serving stations of a calling device", "tasks": ["37.3"] },
+    { "wave": 108, "description": "Stage 6: the station guard's step", "tasks": ["37.4"] },
+    { "wave": 109, "description": "Stage 6: the processor's remote mode", "tasks": ["38.2"] },
+    { "wave": 110, "description": "Stage 6: access in the documents", "tasks": ["40.1"] },
+    { "wave": 111, "description": "The round of stage 6: the gate", "tasks": ["41.1"] },
+    { "wave": 112, "description": "The round of stage 6: the validating Portal", "tasks": ["41.2"] },
+    { "wave": 113, "description": "The round of stage 6: what the round needs set up", "tasks": ["41.3"] },
+    { "wave": 114, "description": "The round of stage 6: the JP6 build, and step 6 with the JetPack 6 device serving", "tasks": ["41.4"] },
+    { "wave": 115, "description": "The round of stage 6: the JP7 build, and step 6 with the JetPack 7 device serving", "tasks": ["41.5"] },
+    { "wave": 116, "description": "The round of stage 6: AMD64: the build, and stage 6 on a device of the amd64 target", "tasks": ["41.6"] },
+    { "wave": 117, "description": "The round of stage 6: AMD64_NVIDIA: the build, and stage 6 on a device of the amd64 with NVIDIA target", "tasks": ["41.7"] },
+    { "wave": 118, "description": "The round of stage 6: JP5: the build, and stage 6 on a JetPack 5 device", "tasks": ["41.8"] },
+    { "wave": 119, "description": "The round of stage 6: generic ARM64: the build by hand, and stage 6 on a device of the generic ARM64 target", "tasks": ["41.9"] },
+    { "wave": 120, "description": "The round of stage 6: ARM64_NVIDIA: the build, and stage 6 on a device of the arm64 with NVIDIA target", "tasks": ["41.10"] },
+    { "wave": 121, "description": "The round of stage 6: the record and the merge", "tasks": ["41.11"] },
+    { "wave": 122, "description": "After stage 6: every suite at the integration branch's head", "tasks": ["42.1"] },
+    { "wave": 123, "description": "After stage 6: the documents against Requirement 23, the record of the Feature_Validation", "tasks": ["42.2", "42.3"] },
+    { "wave": 124, "description": "After stage 6: the spec after the Feature_Validation", "tasks": ["42.4"] },
+    { "wave": 125, "description": "After stage 6: the validating Portal's map", "tasks": ["43.1"] },
+    { "wave": 126, "description": "After stage 6: the test environment as the owner wants it", "tasks": ["44.1"] },
+    { "wave": 127, "description": "After stage 6: the pull request", "tasks": ["45.1"] },
+    { "wave": 128, "description": "After stage 6: the merge into main", "tasks": ["45.2"] },
+    { "wave": 129, "description": "After the merge: a Portal that offers the Model", "tasks": ["43.2"] }
+  ]
+}
+```
