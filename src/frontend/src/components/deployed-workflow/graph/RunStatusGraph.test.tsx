@@ -25,6 +25,7 @@ import type {
   WorkflowGraph,
   NodeStatusMap,
 } from "api/WorkflowRegistrationAPI";
+import { LOCAL_SESSION_STORAGE_KEY } from "components/auth/localSession";
 import RunStatusGraph from "./RunStatusGraph";
 import { STATUS_COLOR } from "./graphGeometry";
 
@@ -124,6 +125,8 @@ describe("RunStatusGraph", () => {
   afterEach(() => {
     jest.clearAllMocks();
     jest.useRealTimers();
+    // Only the local-login case stores a session; no other case sees it.
+    window.sessionStorage.clear();
   });
 
   it("renders a node card per graph node with its status color (R7.3, R7.6)", async () => {
@@ -350,5 +353,42 @@ describe("RunStatusGraph", () => {
     expect(
       await screen.findByText("Failed to load workflow graph"),
     ).toBeInTheDocument();
+  });
+
+  it("carries the session token of the local login", async () => {
+    window.sessionStorage.setItem(
+      LOCAL_SESSION_STORAGE_KEY,
+      JSON.stringify({
+        token: "payload.signature",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        role: "Operator",
+        username: "made-up-login",
+      }),
+    );
+    // The real address builder, so the test reads the address the page uses.
+    (
+      RegistrationAPI.workflowExecutionOutputImageUrl as jest.Mock
+    ).mockImplementation(
+      jest.requireActual<typeof RegistrationAPI>("api/WorkflowRegistrationAPI")
+        .workflowExecutionOutputImageUrl,
+    );
+    mockAPIs({
+      exec: execution({ status: "completed", hasImageResults: true }),
+      statusMap: { saved: { status: "success" } },
+      graph: {
+        schemaVersion: "1",
+        nodes: [{ id: "saved", type: "capture", position: { x: 0, y: 0 } }],
+        connections: [],
+      },
+    });
+
+    renderGraph();
+
+    // A finished capture node's preview shows the run's output image.
+    userEvent.click(await screen.findByTestId("node-saved"));
+    const thumbnail = await screen.findByTestId("preview-thumbnail");
+    expect(thumbnail.getAttribute("src")).toMatch(
+      /\/exec-1\/output-image\?token=payload\.signature$/,
+    );
   });
 });

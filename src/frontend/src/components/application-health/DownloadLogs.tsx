@@ -26,12 +26,12 @@ import { snapshot } from "api/Snapshot";
 import { Connection } from "../../config/Interface";
 import { ValueWithLabel } from "Common";
 import { useEffect, useState } from "react";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 
 export default function DownloadLogs(): JSX.Element {
   const [download, setDownload] = useState(false);
   const [errorMessage, setErrorMessage] = useState(false);
-  const { token, authEnabled } = useAuth();
+  const mediaToken = useMediaToken();
   const snapshotMutation = useMutation({
     mutationFn: () => snapshot(),
     onSuccess: () => {
@@ -45,11 +45,11 @@ export default function DownloadLogs(): JSX.Element {
   useEffect(() => {
     if (snapshotMutation.data && download) {
       const link = document.createElement("a");
-      link.href = Connection.ENDPOINT + "/" + snapshotMutation.data + `${authEnabled ? `?token=${encodeURIComponent(token)}` : ""}`;
+      link.href = Connection.ENDPOINT + "/" + snapshotMutation.data + `${mediaToken !== undefined ? `?token=${encodeURIComponent(mediaToken)}` : ""}`;
       link.click();
       setDownload(false);
     }
-  }, [snapshotMutation.data, download, authEnabled, token]);
+  }, [snapshotMutation.data, download, mediaToken]);
 
   return (
     <ValueWithLabel label="Download application logs" labelBoxVariant="h3">

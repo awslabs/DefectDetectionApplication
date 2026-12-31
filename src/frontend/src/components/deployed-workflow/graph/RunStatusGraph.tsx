@@ -39,7 +39,7 @@ import {
   workflowExecutionOutputImageUrl,
   workflowExecutionOverlayImageUrl,
 } from "api/WorkflowRegistrationAPI";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 import { isExecutionActive } from "../presentation";
 import {
   NODE_HEIGHT,
@@ -107,10 +107,10 @@ export default function RunStatusGraph(): JSX.Element {
 
   // Output-image URL for the capture-node thumbnail, token-aware when auth is
   // enabled (same pattern as RunResults.tsx; output-node-preview-popover R2.1).
-  const { token, authEnabled } = useAuth();
+  const mediaToken = useMediaToken();
   const imageSrc = workflowExecutionOutputImageUrl(
     executionId,
-    authEnabled ? token : undefined,
+    mediaToken,
   );
 
   // Run-metadata query for the preview card (output-node-preview-popover
@@ -158,7 +158,7 @@ export default function RunStatusGraph(): JSX.Element {
   const overlayImageSrc = hasOverlayImage
     ? workflowExecutionOverlayImageUrl(
         executionId,
-        authEnabled ? token : undefined,
+        mediaToken,
       )
     : undefined;
 

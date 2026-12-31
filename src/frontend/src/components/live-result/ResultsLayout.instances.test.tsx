@@ -33,6 +33,7 @@ import {
   MASKS_AND_BOXES_LABEL,
 } from "components/deployed-workflow/results/InstanceMaskLayer";
 import type { RunWorkflowResponse } from "api/WorkflowAPI";
+import { LOCAL_SESSION_STORAGE_KEY } from "components/auth/localSession";
 import { PredictionType } from "components/image-source/types";
 import type { Workflow } from "components/workflow/types";
 
@@ -120,6 +121,11 @@ const ANOMALY_RESULT = {
 
 const CAPTURE_PATH = "/workflows/wf-1/capture-details/cap";
 
+afterEach(() => {
+  // Only the local-login case stores a session; no other case sees it.
+  window.sessionStorage.clear();
+});
+
 describe("ResultsLayout with an instance segmentation result", () => {
   it("renders the instance layer over the input image beside today's card and overlay", () => {
     render(<ResultsLayout workflow={WORKFLOW} workflowRun={run(INSTANCE_RESULT)} showMask />);
@@ -161,6 +167,29 @@ describe("ResultsLayout with an instance segmentation result", () => {
     expect(screen.getByTestId("interactable-image")).toHaveAttribute(
       "src",
       expect.stringContaining(`${CAPTURE_PATH}/input-image`),
+    );
+  });
+
+  it("carries the session token of the local login", () => {
+    window.sessionStorage.setItem(
+      LOCAL_SESSION_STORAGE_KEY,
+      JSON.stringify({
+        token: "payload.signature",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        role: "Operator",
+        username: "made-up-login",
+      }),
+    );
+
+    render(<ResultsLayout workflow={WORKFLOW} workflowRun={run(INSTANCE_RESULT)} showMask />);
+
+    expect(screen.getByTestId("instance-layer-image")).toHaveAttribute(
+      "src",
+      expect.stringMatching(/\/capture-details\/cap\/input-image\?token=payload\.signature$/),
+    );
+    expect(screen.getByTestId("interactable-image")).toHaveAttribute(
+      "src",
+      expect.stringMatching(/\/capture-details\/cap\/output-image\?token=payload\.signature$/),
     );
   });
 });

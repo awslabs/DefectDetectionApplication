@@ -28,6 +28,7 @@ import * as WorkflowAPI from "api/WorkflowAPI";
 import ResultDetailsCardDisplay from "./ResultDetailsCardDisplay";
 import { HistoryResultPageType } from "./types";
 import type { InferenceResultHistory } from "./types";
+import { LOCAL_SESSION_STORAGE_KEY } from "components/auth/localSession";
 import { INSTANCE_MASKS_HEADER } from "components/deployed-workflow/results/InstanceMaskLayer";
 import { PredictionType } from "components/image-source/types";
 import type { Workflow } from "components/workflow/types";
@@ -132,6 +133,11 @@ beforeEach(() => {
   (WorkflowAPI.getWorkflow as jest.Mock).mockResolvedValue(WORKFLOW);
 });
 
+afterEach(() => {
+  // Only the local-login case stores a session; no other case sees it.
+  window.sessionStorage.clear();
+});
+
 describe("ResultDetailsCardDisplay with an instance segmentation row", () => {
   it("renders the instance layer from the stored list beside today's detail", async () => {
     renderCard(INSTANCE_ROW);
@@ -156,6 +162,26 @@ describe("ResultDetailsCardDisplay with an instance segmentation row", () => {
     await screen.findByTestId("interactable-image");
     expect(screen.queryByTestId("instance-masks-container")).toBeNull();
     expect(screen.queryByText("Objects detected")).toBeNull();
+  });
+
+  it("carries the session token of the local login", async () => {
+    window.sessionStorage.setItem(
+      LOCAL_SESSION_STORAGE_KEY,
+      JSON.stringify({
+        token: "payload.signature",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        role: "Operator",
+        username: "made-up-login",
+      }),
+    );
+
+    renderCard(INSTANCE_ROW);
+
+    await screen.findByTestId("interactable-image");
+    expect(screen.getByTestId("instance-layer-image")).toHaveAttribute(
+      "src",
+      expect.stringMatching(/\/capture-details\/cap-1\/input-image\?token=payload\.signature$/),
+    );
   });
 });
 

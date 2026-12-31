@@ -44,7 +44,7 @@ import type {
   WorkflowExecutionMetadata,
   WorkflowExecutionResultImage,
 } from "api/WorkflowRegistrationAPI";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 import InteractableImage from "components/live-result/InteractableImage";
 import RefreshDisplayActions from "components/live-result/RefreshDisplayActions";
 import {
@@ -330,7 +330,7 @@ function NodeSection({
 export default function RunResults(): JSX.Element {
   const { executionId = "" } = useParams();
   const [showMask, setShowMask] = useState(true);
-  const { token, authEnabled } = useAuth();
+  const mediaToken = useMediaToken();
 
   const resultsQuery = useQuery({
     queryKey: ["getWorkflowExecutionResults", executionId],
@@ -470,7 +470,7 @@ export default function RunResults(): JSX.Element {
 
   const imageSrc = workflowExecutionOutputImageUrl(
     executionId,
-    authEnabled ? token : undefined,
+    mediaToken,
   );
 
   // Reuse the exact overlay pipeline: base64 mask + background -> mask prop.
@@ -496,7 +496,7 @@ export default function RunResults(): JSX.Element {
     imageOverlayMode && showMask
       ? workflowExecutionOverlayImageUrl(
           executionId,
-          authEnabled ? token : undefined,
+          mediaToken,
         )
       : imageSrc;
   const overlayImageProps = imageOverlayMode
@@ -568,7 +568,7 @@ export default function RunResults(): JSX.Element {
             ports={group.ports}
             metadata={metadataQuery.data}
             metadataLoading={metadataQuery.isLoading}
-            token={authEnabled ? token : undefined}
+            token={mediaToken}
           />
         ))}
       </SpaceBetween>

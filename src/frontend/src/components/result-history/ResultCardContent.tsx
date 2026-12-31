@@ -70,7 +70,7 @@ import DownloadModal from "./DownloadModal";
 import EditNotesModal from "./EditNotesModal";
 import { AppLayoutContext } from "components/layout/AppLayoutContext";
 import { buildExportUrl, getResultHistoryFilterParams, hasInstanceMasks } from "./utils";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 import { APIList } from "config/Interface";
 import { AxiosError } from "axios";
 import { TableTypes } from "components/layout/constants";
@@ -108,7 +108,7 @@ export default function ResultCardContent({
       [tableType]: resultHistoryTablePref
     },
   } = React.useContext(AppLayoutContext);
-  const { token, authEnabled } = useAuth();
+  const mediaToken = useMediaToken();
   const { pageSize = RESULT_DEFAULT_PAGE_SIZE } = resultHistoryTablePref || {};
   const { [workflowId]: curWorkflowResultTableInfo } = resultHistoryTableInfo || {};
   const {
@@ -306,8 +306,8 @@ export default function ResultCardContent({
         workflowsEndpoint: APIList.workflows,
         workflowId,
         captureIdPath: result.captureIdPath,
-        authEnabled,
-        token,
+        authEnabled: mediaToken !== undefined,
+        token: mediaToken ?? "",
         manifestFormat,
       });
       link.click();
