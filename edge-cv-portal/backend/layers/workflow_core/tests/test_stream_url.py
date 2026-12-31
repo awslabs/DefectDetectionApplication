@@ -307,6 +307,23 @@ def test_redaction_is_total():
         # value follows, is masked as before.
         ("password= rtsp://gate-camera.example/live?keyframe = 30", "password= *** = 30"),
         ("password= rtsp://gate-camera.example/live?api_key = ", "password= *** = "),
+        # A stray quote after the empty 'password=' opens a quoted value
+        # that ends with the name and its '='. Its closing quote opens the
+        # name's own quoted value, and the two values are masked as one.
+        (
+            'password= " see rtsp://gate-camera.example/live?api_key="made-up-key-0000"',
+            'password= "***"',
+        ),
+        (
+            "password= ' see rtsp://gate-camera.example/live?api_key = 'made-up-key-0000'",
+            "password= '***'",
+        ),
+        # A quoted value whose closing quote opens no value is masked as
+        # before.
+        (
+            'password= " see rtsp://gate-camera.example/live?api_key=" for the stream',
+            'password= "***" for the stream',
+        ),
     ],
 )
 def test_redaction_masks_the_value_of_a_name_that_ends_another_value(text, expected):
