@@ -12,6 +12,7 @@ import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
 import { portalRegistryEnforced } from './context-helpers';
 import { MCP_LAYER_SOURCE_DIR, mcpLayerBundling } from './mcp-layer';
+import { appClientWriteAttributes } from './user-pool-client-attributes';
 
 /**
  * EdgeCVPortalMcpStack: the Portal_MCP_Server (mcp-servers design §1).
@@ -274,6 +275,10 @@ export class McpStack extends cdk.Stack {
       accessTokenValidity: cdk.Duration.hours(1),
       refreshTokenValidity: cdk.Duration.days(30),
       supportedIdentityProviders,
+      // The attributes this client can write, the list of the portal client
+      // (lib/user-pool-client-attributes.ts): the two custom attributes only
+      // when the client signs users in through the SAML provider.
+      writeAttributes: appClientWriteAttributes(Boolean(props.ssoIdentityProviderName)),
     });
     this.userPoolClient = userPoolClient;
     const requiredScope = `${canonicalUrl}/${MCP_SCOPE_NAME}`;

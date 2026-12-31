@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import { Construct } from 'constructs';
+import { appClientWriteAttributes } from './user-pool-client-attributes';
 
 export interface AuthStackProps extends cdk.StackProps {
   readonly ssoEnabled?: boolean;
@@ -130,6 +131,12 @@ export class AuthStack extends cdk.Stack {
       },
       generateSecret: false,
       preventUserExistenceErrors: true,
+      // The attributes this client can write
+      // (lib/user-pool-client-attributes.ts): email, given_name and
+      // family_name, plus custom:groups and custom:role only when the client
+      // signs users in through the SAML provider above, whose attribute
+      // mapping Cognito applies through the client.
+      writeAttributes: appClientWriteAttributes(this.identityProvider !== undefined),
       supportedIdentityProviders: props?.ssoEnabled && this.identityProvider ? [
         cognito.UserPoolClientIdentityProvider.COGNITO,
         cognito.UserPoolClientIdentityProvider.custom(this.identityProvider.providerName),

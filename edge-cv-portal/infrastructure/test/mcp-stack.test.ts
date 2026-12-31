@@ -365,6 +365,25 @@ describe('EdgeCVPortalMcpStack (unit app)', () => {
     expect(client.Properties.CallbackURLs).toContain('http://localhost:7899/oauth/callback');
   });
 
+  test('the MCP app client names the attributes it can write: email, given_name and family_name', () => {
+    const client = onlyResource(unit.template, 'AWS::Cognito::UserPoolClient');
+    expect(client.Properties.WriteAttributes).toHaveLength(3);
+    expect(client.Properties.WriteAttributes).toEqual(
+      expect.arrayContaining(['email', 'family_name', 'given_name']),
+    );
+    expect(client.Properties.SupportedIdentityProviders).toEqual(['COGNITO']);
+  });
+
+  test('with the SAML provider the MCP app client can also write the two custom attributes it sets', () => {
+    const sso = unitApp({ ssoIdentityProviderName: 'ExampleSSO' });
+    const client = onlyResource(sso.template, 'AWS::Cognito::UserPoolClient');
+    expect(client.Properties.WriteAttributes).toHaveLength(5);
+    expect(client.Properties.WriteAttributes).toEqual(
+      expect.arrayContaining(['custom:groups', 'custom:role', 'email', 'family_name', 'given_name']),
+    );
+    expect(client.Properties.SupportedIdentityProviders).toEqual(['COGNITO', 'ExampleSSO']);
+  });
+
   test('the resource server and the client belong to the MCP stack, not the pool stack', () => {
     unit.template.resourceCountIs('AWS::Cognito::UserPoolResourceServer', 1);
     unit.template.resourceCountIs('AWS::Cognito::UserPoolClient', 1);
