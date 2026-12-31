@@ -118,7 +118,7 @@ def test_routers_are_separate():
     authenticated = {route.path for route in
                      local_auth_endpoints.authenticated_router.routes}
     assert unauthenticated == {"/local-auth/status", "/local-auth/login"}
-    assert authenticated == {"/local-auth/whoami"}
+    assert authenticated == {"/local-auth/whoami", "/local-auth/logout"}
     assert local_auth_endpoints.router.dependencies == []
     assert len(local_auth_endpoints.authenticated_router.dependencies) == 1
 
