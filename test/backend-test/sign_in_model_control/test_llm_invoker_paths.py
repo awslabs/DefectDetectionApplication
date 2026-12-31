@@ -29,6 +29,10 @@ state is set as ``api-endpoints/test_authorize_request.py`` sets it and the
 bridge asks the device API's own decision. The other tests put a stand-in in
 the place of that decision.
 
+A score job runner of prompt tuning that is given no invoker of its own
+sends through this invoker, so what holds for a workflow's node here holds
+for a score job.
+
 Each test puts the bridge's registration back as it found it.
 
 Runs with and without the shared conftest, and needs pytest and FastAPI.
@@ -42,6 +46,7 @@ import endpoints
 from endpoints import text_generation_bridge as bridge
 from workflow_engine import output_bindings
 from workflow_engine.output_bindings import _default_llm_invoker
+from workflow_engine.tuning.job_runner import JobRunner
 
 MODEL = "model-a"
 PROMPT = "Describe the part on the conveyor"
@@ -365,3 +370,13 @@ def test_the_way_is_chosen_anew_for_each_request(monkeypatch, http, handed_over,
     assert http.calls == [POSTED]
     assert waits == [5]
     assert decisions == []
+
+
+# ---------------------------------------------------------------------------
+# The score jobs of prompt tuning
+# ---------------------------------------------------------------------------
+
+def test_a_score_job_runner_without_an_invoker_of_its_own_sends_through_this_invoker():
+    # A runner without a configuration is inert: it reads no shadow and
+    # starts no worker.
+    assert JobRunner(None)._invoker is _default_llm_invoker

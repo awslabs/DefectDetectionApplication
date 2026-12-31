@@ -28,11 +28,16 @@ The station's sign-in state is set as
 * With neither sign-in on, the route answers a request without a
   credential, as before.
 * ``device_api_asks_for_credential`` is true exactly while a sign-in is on.
+* The workflow engine's invoker, the bridge and the route's function
+  together: while a sign-in is on, ``_default_llm_invoker`` returns the
+  runtime's answer and posts nothing. With neither sign-in on it posts its
+  request, and nothing is generated through the bridge.
 
 Each test that registers a loop puts the bridge's registration back as it
 found it.
 
-Runs under ``--noconftest`` and needs pytest, FastAPI and httpx.
+Runs with and without the shared conftest, and needs pytest, FastAPI and
+httpx.
 """
 import asyncio
 import contextlib
@@ -49,6 +54,8 @@ from endpoints import text_generation
 from endpoints import text_generation_bridge as bridge
 from local_auth import session_tokens
 from vllm_runtime.manager import ModelState
+from workflow_engine import output_bindings
+from workflow_engine.output_bindings import _default_llm_invoker
 
 MODEL = "model-a"
 URL = "/text-generation/{0}/generate".format(MODEL)
@@ -191,3 +198,74 @@ def test_the_device_api_asks_for_a_credential_exactly_while_a_sign_in_is_on(
         local_login, token_authentication, asks):
     with sign_in(local_login, token_authentication):
         assert bridge.device_api_asks_for_credential() is asks
+
+
+# ---------------------------------------------------------------------------
+# The workflow engine's invoker, the bridge and the route's function together
+# ---------------------------------------------------------------------------
+
+class Posted:
+    """In the place of the invoker's HTTP call: it records each request and
+    answers 200 with ``ANSWER``."""
+
+    status_code = 200
+
+    def __init__(self):
+        self.requests = []
+
+    def post(self, url, json=None, timeout=None):
+        self.requests.append((url, json, timeout))
+        return self
+
+    def json(self):
+        return {"model_name": MODEL, "generated_text": ANSWER}
+
+
+@SIGN_IN_ON
+def test_with_a_sign_in_on_the_invoker_gets_the_runtime_s_answer_and_posts_nothing(
+        api, monkeypatch, local_login, token_authentication):
+    runtime = Runtime()
+    monkeypatch.setattr(text_generation, "_runtime", runtime)
+    posted = Posted()
+    monkeypatch.setattr(output_bindings, "post_to_text_generation_api", posted.post)
+
+    with sign_in(local_login, token_authentication):
+        text = _default_llm_invoker(MODEL, PROMPT, {"max_tokens": 32})
+
+    assert text == ANSWER
+    assert posted.requests == []
+    assert runtime.calls == [
+        (MODEL, PROMPT, dict(text_generation.GENERATION_DEFAULTS, max_tokens=32), {})]
+
+
+def test_with_a_sign_in_on_a_model_that_is_loading_is_the_invoker_s_error(api, monkeypatch):
+    runtime = Runtime(ModelState.LOADING)
+    monkeypatch.setattr(text_generation, "_runtime", runtime)
+    monkeypatch.setattr(output_bindings, "LLM_LOADING_BUDGET_SEC", 0)
+    posted = Posted()
+    monkeypatch.setattr(output_bindings, "post_to_text_generation_api", posted.post)
+
+    with sign_in(local_login=True, token_authentication=False):
+        with pytest.raises(RuntimeError) as raised:
+            _default_llm_invoker(MODEL, PROMPT, {"max_tokens": 32})
+
+    assert str(raised.value) == ("Text_Generation_API returned 409 for model 'model-a': "
+                                 "{'model_name': 'model-a', 'state': 'loading'}")
+    assert posted.requests == []
+    assert runtime.calls == []
+
+
+def test_with_neither_sign_in_the_invoker_posts_and_nothing_is_generated_through_the_bridge(
+        api, monkeypatch):
+    runtime = Runtime()
+    monkeypatch.setattr(text_generation, "_runtime", runtime)
+    posted = Posted()
+    monkeypatch.setattr(output_bindings, "post_to_text_generation_api", posted.post)
+
+    with sign_in(local_login=False, token_authentication=False):
+        text = _default_llm_invoker(MODEL, PROMPT, {"max_tokens": 32})
+
+    assert text == ANSWER
+    assert posted.requests == [("http://localhost:5000/text-generation/model-a/generate",
+                                {"prompt": PROMPT, "max_tokens": 32}, 130)]
+    assert runtime.calls == []
