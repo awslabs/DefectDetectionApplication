@@ -34,6 +34,16 @@ already use (``camera_binding_store``) — and this module executes it:
            {root}sessions/{sessionId}/runs/{runId}/outcomes-{n}.json
     reported.jobs[jobId] = {status, done, total, error?, updatedAt}
 
+A job is taken from the device's LOCAL copy of the shadow, which
+aws.greengrass.ShadowManager writes from the cloud on its own schedule,
+while the notification of the job (the shadow's ``update/delta`` message)
+comes from AWS IoT Core on a path of its own. Nothing orders the two, so
+the read at a notification can come before the job is in the local copy,
+and before that copy exists at all for a device's first job. The
+notification names every job of the cloud copy's ``desired``. A job it
+names that the local copy does not hold yet is therefore read for again,
+for :data:`LATE_JOB_WAIT_SECONDS` (:meth:`JobRunner.on_delta`).
+
 Design constraints implemented literally:
 
 - **Faithful replay** (Requirements 6.2, 6.4, Property 6). The request is
@@ -139,6 +149,24 @@ STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
 #: A job reported in one of these is finished; no progress report follows.
 _FINAL_STATUSES = (STATUS_FAILED, STATUS_CANCELLED, STATUS_COMPLETED)
+
+#: How long the runner goes on reading the local copy of the shadow for a
+#: late job: one that a shadow notification named while the local copy
+#: did not hold it. It is the time ``camera_binding_store`` gives
+#: ShadowManager to apply a cloud write (``DELTA_SETTLE_SECONDS``).
+LATE_JOB_WAIT_SECONDS = 120.0
+
+#: The wait before the first of those reads. Each later read comes after
+#: twice the wait before it, and the last one when the time above is
+#: over: eight reads, 0.5, 1.5, 3.5, 7.5, 15.5, 31.5, 63.5 and 120 s after
+#: the notification. A read of a local copy that does not exist is an
+#: ERROR line of ``IoTShadowAccessor``, so the reads are few. Both values
+#: are read at each notification.
+LATE_JOB_FIRST_READ_SECONDS = 0.5
+
+#: The daemon thread that makes those reads. It exists only while a late
+#: job is waited for.
+LATE_JOB_THREAD_NAME = "workflow-tuning-late-job"
 
 #: Outcome-batch document schema version.
 OUTCOME_SCHEMA_VERSION = 1
@@ -422,6 +450,17 @@ class JobRunner:
         self._handled: Dict[str, str] = dict(handled_jobs or {})
         #: Job ids whose ``desired`` entry requests cancellation.
         self._cancelled: set = set()
+        #: Late jobs: the ids a shadow notification named while the local
+        #: copy of the shadow did not hold them, each with the monotonic
+        #: time of the first notification that named it.
+        self._late_jobs: Dict[str, float] = {}
+        #: The waits still ahead of the reads for late jobs. A notification
+        #: that names a job this runner has not accepted puts a new list
+        #: here, which starts the reads over.
+        self._late_delays: List[float] = []
+        #: The thread that reads for late jobs, ``None`` while there is
+        #: none to wait for.
+        self._late_reader: Optional[threading.Thread] = None
 
     # -- state -----------------------------------------------------------
     @property
@@ -456,11 +495,29 @@ class JobRunner:
     def on_delta(self, message: Optional[Mapping[str, Any]] = None) -> None:
         """Shadow delta notification: re-read ``desired`` and act on it.
 
+        The read is of the local copy of the shadow, and it can come
+        before ShadowManager has written the job there. ``message`` names
+        every job of the cloud copy's ``desired``, so a job it names that
+        this runner has not accepted after the read is a late job, and
+        the local copy is read again for it (:meth:`_follow_late_jobs`).
+        A notification that names no such job, and a call without a
+        message (startup, a live configuration change), is one read.
+
         Never raises — a delta handler failure must not close the
         subscription stream (the ``camera_binding_store`` contract).
         """
         try:
+            named = (
+                _jobs_of(message.get("state"))
+                if isinstance(message, Mapping) else {}
+            )
+            # A job this runner accepted before is never a late job, also
+            # when this read finds it removed and forgets it.
+            known = self.handled_jobs() if named else {}
             self.sync()
+            if named:
+                self._follow_late_jobs(
+                    [job_id for job_id in named if job_id not in known])
         except Exception:  # noqa: BLE001 - handler isolation (11.2)
             logger.exception(
                 "Could not process a workflow-tuning shadow delta; the next "
@@ -583,6 +640,130 @@ class JobRunner:
                 if job_id in self._handled:
                     self._handled[job_id] = status
             self._update_shadow({job_id: entry})
+
+    # -- late jobs -------------------------------------------------------
+    def _follow_late_jobs(self, named: Optional[List[str]] = None) -> None:
+        """After a read: forget the late jobs that arrived, and wait for
+        the jobs of ``named`` that this runner has still not accepted.
+
+        Waiting means reading the local copy again on the daemon thread
+        :data:`LATE_JOB_THREAD_NAME`, after the waits of
+        :func:`_late_read_delays`. Each call with such a job starts those
+        waits over, for every late job. A job is only ever accepted by
+        :meth:`sync`, from the local copy, at the read that finds it there,
+        so a late job is accepted once and by the rules of every other.
+        """
+        if self._pending is None or self._shadow is None:
+            return
+        added: List[str] = []
+        reader: Optional[threading.Thread] = None
+        with self._condition:
+            waiting = [
+                job_id for job_id in named or ()
+                if job_id not in self._handled
+            ]
+            if self._closed or self._stopping:
+                waiting = []
+            delays = _late_read_delays() if waiting else []
+            window = sum(delays)
+            if not delays:
+                waiting = []
+            if not waiting and not self._late_jobs:
+                return
+            now = self._monotonic()
+            arrived = [
+                (job_id, now - self._late_jobs.pop(job_id))
+                for job_id in list(self._late_jobs)
+                if job_id in self._handled
+            ]
+            if waiting:
+                added = [job_id for job_id in waiting
+                         if job_id not in self._late_jobs]
+                for job_id in added:
+                    self._late_jobs[job_id] = now
+                self._late_delays = delays
+                if self._late_reader is None:
+                    reader = threading.Thread(
+                        target=self._read_late_jobs,
+                        name=LATE_JOB_THREAD_NAME, daemon=True)
+                    self._late_reader = reader
+            if reader is None and (
+                waiting or (arrived and not self._late_jobs)
+            ):
+                # The reader starts its waits over, or ends.
+                self._condition.notify_all()
+        for job_id, waited in arrived:
+            logger.info(
+                "Workflow-tuning job %s found in the local copy of shadow "
+                "'%s' %.1f s after the notification that named it",
+                job_id, self.shadow_name, waited)
+        if added:
+            logger.info(
+                "Workflow-tuning job(s) %s: named by a shadow notification "
+                "and not in the local copy of shadow '%s' yet; reading the "
+                "local copy again for up to %.0f s",
+                ", ".join(added), self.shadow_name, window)
+        if reader is not None:
+            try:
+                reader.start()
+            except Exception:  # noqa: BLE001 - raised again below
+                with self._condition:
+                    self._late_jobs.clear()
+                    self._late_reader = None
+                raise
+
+    def _read_late_jobs(self) -> None:
+        """Body of the :data:`LATE_JOB_THREAD_NAME` thread: read the local
+        copy again, as a notification does, until no late job is left.
+        Never raises."""
+        while self._wait_for_late_read():
+            try:
+                self.sync()
+                self._follow_late_jobs()
+            except Exception:  # noqa: BLE001 - the next read retries
+                logger.exception(
+                    "Could not read the workflow-tuning shadow again for a "
+                    "late job; the next read retries")
+
+    def _wait_for_late_read(self) -> bool:
+        """Wait until the next read for late jobs is due.
+
+        ``False`` ends the thread: no late job is left, the runner stops
+        or is closed, or the last wait is over. The jobs that are still
+        late then are named in one WARNING and waited for no more.
+        """
+        missed: Dict[str, float] = {}
+        with self._condition:
+            while self._late_jobs and not (self._closed or self._stopping):
+                delays = self._late_delays
+                if not delays:
+                    now = self._monotonic()
+                    missed = {job_id: now - since
+                              for job_id, since in self._late_jobs.items()}
+                    break
+                due = self._monotonic() + delays.pop(0)
+                # Until the read is due, unless a notification puts a new
+                # list of waits in place or nothing is left to wait for.
+                while (self._late_jobs and self._late_delays is delays
+                       and not (self._closed or self._stopping)):
+                    remaining = due - self._monotonic()
+                    if remaining <= 0:
+                        return True
+                    self._condition.wait(remaining)
+            self._late_jobs.clear()
+            self._late_reader = None
+        if missed:
+            logger.warning(
+                "Workflow-tuning job(s) %s: named by a shadow notification "
+                "%.0f s ago and still not in the local copy of shadow '%s'; "
+                "no longer reading for them. A job that arrives later is "
+                "accepted at the next notification for the shadow or at the "
+                "next LocalServer start. None arrives when the Portal has "
+                "removed the job, or when ShadowManager does not synchronize "
+                "this shadow on this device",
+                ", ".join(sorted(missed)), max(missed.values()),
+                self.shadow_name)
+        return False
 
     # -- worker lifecycle ------------------------------------------------
     def start(self) -> None:
@@ -1135,6 +1316,22 @@ def _truthy(value: Any) -> bool:
     return False
 
 
+def _late_read_delays() -> List[float]:
+    """The waits before the reads for a late job, in order: the first is
+    :data:`LATE_JOB_FIRST_READ_SECONDS`, each later one is twice the one
+    before it, and the last one is cut so that they add up to
+    :data:`LATE_JOB_WAIT_SECONDS`."""
+    delays: List[float] = []
+    left = float(LATE_JOB_WAIT_SECONDS)
+    delay = float(LATE_JOB_FIRST_READ_SECONDS)
+    while left > 0:
+        step = min(delay, left) if delay > 0 else left
+        delays.append(step)
+        left -= step
+        delay *= 2
+    return delays
+
+
 def _invocation_error(
     outcome: Dict[str, Any], label: str, reason: str
 ) -> Dict[str, Any]:
@@ -1319,6 +1516,9 @@ __all__: List[str] = [
     "JOB_CONCURRENCY",
     "JobManifest",
     "JobRunner",
+    "LATE_JOB_FIRST_READ_SECONDS",
+    "LATE_JOB_THREAD_NAME",
+    "LATE_JOB_WAIT_SECONDS",
     "MANIFEST_OBJECT",
     "MAX_BATCH_ATTEMPTS",
     "MAX_REPEATS",
