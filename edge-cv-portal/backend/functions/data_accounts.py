@@ -5,7 +5,10 @@ This module handles registration and management of Data Accounts.
 Data Accounts are separate AWS accounts that store training data,
 allowing usecases to access data cross-account.
 
-Only PortalAdmin users can manage Data Accounts.
+Only PortalAdmin users can manage Data Accounts. Every authenticated user
+may list them: a PortalAdmin gets each record as stored, any other caller
+gets its display fields (DATA_ACCOUNT_DISPLAY_FIELDS and the status of the
+last connection test), without the role ARN and the external ID.
 
 Bedrock_Configuration (workflow-manager Requirement 10.6):
 This handler also serves the Bedrock_Configuration settings API used by
@@ -82,6 +85,18 @@ s3 = boto3.client('s3')
 # Environment variables
 DATA_ACCOUNTS_TABLE = os.environ.get('DATA_ACCOUNTS_TABLE')
 SETTINGS_TABLE = os.environ.get('SETTINGS_TABLE')
+
+# The attributes of a Data Account record that GET /data-accounts returns to
+# a caller who is not a PortalAdmin: what the Data Accounts table of the
+# Settings page shows, and the record's timestamps. Such a caller also gets
+# the status of the last connection test (see _display_fields). role_arn,
+# external_id and every attribute not named here are returned to a
+# PortalAdmin only, so an attribute added to the record later is not
+# returned to other callers unless it is added here.
+DATA_ACCOUNT_DISPLAY_FIELDS = (
+    'data_account_id', 'name', 'description', 'region', 'status',
+    'created_at', 'updated_at', 'last_tested_at',
+)
 
 # --------------------------------------------------------------------------
 # Bedrock_Configuration (workflow-manager Requirements 10.6, 10.7)
@@ -243,7 +258,8 @@ def handler(event: Dict, context: Any) -> Dict:
     """
     Lambda handler for Data Accounts management.
     
-    GET    /api/v1/data-accounts           - List Data Accounts (All authenticated users - read-only)
+    GET    /api/v1/data-accounts           - List Data Accounts (All authenticated users - read-only;
+                                             role ARN and external ID for PortalAdmin only)
     POST   /api/v1/data-accounts           - Register Data Account (PortalAdmin only)
     GET    /api/v1/data-accounts/{id}      - Get Data Account details (PortalAdmin only)
     PUT    /api/v1/data-accounts/{id}      - Update Data Account (PortalAdmin only)
@@ -307,7 +323,8 @@ def handler(event: Dict, context: Any) -> Dict:
         if path_params.get('id') == AUTOLABEL_CONFIG_RESOURCE_ID:
             return handle_autolabel_configuration(event, user, http_method)
         
-        # List Data Accounts is allowed for all authenticated users (read-only for dropdown)
+        # List Data Accounts is allowed for all authenticated users (read-only;
+        # list_data_accounts returns the whole record to a PortalAdmin only)
         # All other operations require PortalAdmin
         is_list_operation = http_method == 'GET' and not path_params.get('id')
         
@@ -335,15 +352,41 @@ def handler(event: Dict, context: Any) -> Dict:
         return create_response(500, {'error': 'Internal server error'})
 
 
+def _display_fields(data_account: Dict) -> Dict:
+    """
+    The part of a Data Account record that the list returns to a caller who
+    is not a PortalAdmin: its DATA_ACCOUNT_DISPLAY_FIELDS, and the status of
+    its last connection test without the test's message, error and details
+    (texts that can name the role).
+    """
+    shown = {
+        field: data_account[field]
+        for field in DATA_ACCOUNT_DISPLAY_FIELDS
+        if field in data_account
+    }
+    connection_test = data_account.get('connection_test')
+    if isinstance(connection_test, dict) and 'status' in connection_test:
+        shown['connection_test'] = {'status': connection_test['status']}
+    return shown
+
+
 def list_data_accounts(event: Dict, user: Dict) -> Dict:
     """
     List all registered Data Accounts.
     
-    This endpoint is accessible to all authenticated users (read-only)
-    to populate the Data Account dropdown in UseCase onboarding.
+    This endpoint is accessible to all authenticated users (read-only).
+    A PortalAdmin, the role that registers Data Accounts and creates use
+    cases, gets each record as stored: the Settings page edits it and the
+    UseCase onboarding wizard fills in a use case's Data Account from it.
+    Any other caller gets the display fields of each record (see
+    _display_fields), without its role ARN and external ID.
     Only PortalAdmin can create/update/delete Data Accounts.
     """
     try:
+        # RegistryUnavailable is answered 500 by the except below, like any
+        # other failure of the list: it is never taken for "not an admin".
+        whole_records = is_portal_admin(user)
+
         table = dynamodb.Table(DATA_ACCOUNTS_TABLE)
         response = table.scan()
         
@@ -352,6 +395,9 @@ def list_data_accounts(event: Dict, user: Dict) -> Dict:
         # Sort by created_at descending
         data_accounts.sort(key=lambda x: x.get('created_at', 0), reverse=True)
         
+        if not whole_records:
+            data_accounts = [_display_fields(account) for account in data_accounts]
+
         return create_response(200, {
             'data_accounts': data_accounts,
             'count': len(data_accounts)

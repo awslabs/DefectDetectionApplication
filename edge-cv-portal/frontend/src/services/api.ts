@@ -4923,21 +4923,24 @@ class ApiService {
   }
 
   // Data Accounts endpoints
+  // The list returns `role_arn`, `external_id`, `created_by` and the message
+  // of `connection_test` to a PortalAdmin only. Any other caller gets the
+  // other fields below, with `connection_test` as its `status` alone.
   async listDataAccounts(): Promise<{
     data_accounts: Array<{
       data_account_id: string;
       name: string;
       description?: string;
-      role_arn: string;
-      external_id: string;
+      role_arn?: string;
+      external_id?: string;
       region: string;
       status: string;
       created_at: number;
-      created_by: string;
+      created_by?: string;
       updated_at: number;
       connection_test?: {
         status: string;
-        message: string;
+        message?: string;
       };
       last_tested_at?: number;
     }>;
