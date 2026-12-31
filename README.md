@@ -1953,7 +1953,8 @@ or is updated to one.
     the next LocalServer restart, which restarts every model component. Both
     times that restart was a deployment that changed LocalServer's version.
     That device had neither local login nor token authentication. With
-    either, a LocalServer restart does not load the vision models
+    either, a LocalServer restart loads the vision models only on a
+    LocalServer with the model-control listener
     ([Model Loading with Local Login or Token Authentication](#model-loading-with-local-login-or-token-authentication)).
   - A run's load request was seen on a JetPack 7 device, and the start route
     on a JetPack 6 device with no LLM deployed.
@@ -1974,7 +1975,7 @@ or is updated to one.
   On a build without the wait, a LocalServer restart ends with the LLM
   `FAILED` again, so do not use one there to reload the vision models. On a
   device with local login or token authentication, a LocalServer restart
-  does not reload them on any build
+  reloads them only on a LocalServer with the model-control listener
   ([Model Loading with Local Login or Token Authentication](#model-loading-with-local-login-or-token-authentication)).
   The code paths and each observation are in
   [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
@@ -2357,20 +2358,92 @@ GStreamer inference pipeline (commonly with a `SIGSEGV`).
 
 ### Model Loading with Local Login or Token Authentication
 
-**Known limitation, not fixed.** On a device with local login or token
-authentication, a vision model is not loaded when its model component starts.
-After a LocalServer restart or update, a reboot of the device, or the model's
-first deployment, the model reads `UNKNOWN`, which means not loaded, in
-`GET /feature-configurations` and on the device's **Deployed models** page
-until its load is requested. The component's Startup still exits 0, so neither
-the component nor the deployment reports a failure. The load of an LLM is not
-affected.
+**A LocalServer with the model-control listener loads the vision models
+when their components start, with any sign-in setting.** A vision model
+component's Startup and Shutdown run on the device, outside the backend's
+container, and ask the backend to load and to unload the component's model.
+Such a LocalServer serves those requests on its model-control listener at
+`127.0.0.1:8903`, a loopback address that only the device itself reaches,
+for the model components' own requests alone. The listener needs no
+credential. It serves a request only when the request carries the header
+`X-DDA-Model-Control: 1` and no `Origin` header, which a web page cannot
+send it. The device's web UI, the device API and the Edge MCP server do not
+use the listener, and their sign-in does not change. So with local login,
+with token authentication and with neither, a vision model is loaded when
+its model component starts: after a LocalServer restart or update, a reboot
+of the device and the model's first deployment. The load of an LLM is not
+affected. This rests on the code and its tests, and on the checks under
+**Where it was shown** below.
 
-- **Cause.** A vision model component's Startup asks the device API to load
-  the model. It sends that request to `http://localhost:5000` without a
-  credential. With local login and no token authentication the API answers it
-  401. With token authentication the API listens on port 5443 with TLS and not
-  on port 5000, so the Startup finds no listener and sends no request.
+- **How to tell that a device has it.** After each start of the backend,
+  its log holds `model-control listener listening on 127.0.0.1:8903`. A
+  model component's log holds
+  `StartModel: using the model-control listener at localhost:8903`, and
+  for its Shutdown the same line with `StopModel`. A script that used the
+  device API instead logs one WARNING,
+  `StartModel: not using the model-control listener at localhost:8903 (<reason>); using the device API at localhost:5000`,
+  with the reason `the port is closed`, `the service there gave no HTTP
+  answer` or `the service there did not answer as the listener`. A
+  backend whose listener could not start, for example because another
+  program holds the port, logs `[MODEL CONTROL SERVER STARTUP FAILED]` and
+  runs on without it.
+- **A new version of a model component** replaces the loaded model: the
+  Shutdown of the old version unloads it through the listener before it
+  removes the model's files, and the Startup of the new version loads the
+  new files. This rests on the code and its tests, and a container check
+  showed it with each setting for a change to a higher version: the model
+  was READY again, with new Triton processes on the new version's files. A
+  change to a lower version did not end READY. On a Jetson AGX Orin with
+  JetPack 6 with local login on, Triton loaded the lower version, but the
+  backend kept reporting the model `UNAVAILABLE`, and after the change back
+  it did not load the model until a LocalServer restart. A reproduction in
+  containers showed the same on a LocalServer without the listener, with
+  sign-in off. The cause is in the model list of the SDK that the backend
+  uses, which the listener does not change
+  ([docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first)).
+- **The first model on a device that has never had one** still needs one
+  restart, with any setting, as
+  [ARM64 NVIDIA Devices](#77-arm64-nvidia-devices) describes.
+- **Where it was shown.** Two devices ran it with local login on: an
+  x86-64 workstation with NVIDIA GPUs and a Jetson AGX Orin with
+  JetPack 6. On each, the update to a LocalServer with the listener ended
+  with every vision model READY, about 12 seconds after the Startups began
+  on the workstation and about two minutes on the Jetson. A LocalServer
+  restart, restarts of a model component with its model loaded and with it
+  unloaded, and a model component removed from the deployment and added
+  again each ended READY too, and so did a LocalServer restart and a model
+  component restart after local login was turned off again. Each model
+  component's log named the listener, and no Startup sent a request to the
+  device API. With the listener running, the device API still answered a
+  request without a credential 401 on the workstation. A container check
+  showed a backend start, a first deployment and restarts of a model
+  component ending READY through the listener with neither setting, with
+  local login, with token authentication (with a stand-in identity
+  provider) and with both. Not shown on a device: token authentication, a
+  reboot, a change of a model component to a higher version, and any
+  LocalServer variant but `amd64Nvidia` and `arm64JP6`. Of a reboot, the
+  container check showed the part that a LocalServer restart shares: a new
+  backend process, then each model component's Startup.
+
+**A LocalServer without the listener,** a version from before it or one
+whose listener could not start, works as LocalServers did before it: the
+model components' scripts send their requests to the device API at
+`localhost:5000`. Where the listener could not start, a script first waits
+up to 45 seconds for its port, and so does a model component's Shutdown at
+a change back to a version without it. A container check showed both
+cases. On a device with local login or token authentication a vision model
+is then not loaded when its model component starts. After a LocalServer
+restart or update, a reboot of the device, or the model's first
+deployment, the model reads `UNKNOWN`, which means not loaded, in
+`GET /feature-configurations` and on the device's **Deployed models** page
+until its load is requested. The component's Startup still exits 0, so
+neither the component nor the deployment reports a failure.
+
+- **Cause.** The Startup sends its load request to `http://localhost:5000`
+  without a credential. With local login and no token authentication the
+  API answers it 401. With token authentication the API listens on port
+  5443 with TLS and not on port 5000, so the Startup finds no listener and
+  sends no request.
 - **What loads the model.** A workflow run that uses it, a continuous workflow
   that is running, or a call to the device API's start route with a bearer
   token. [LLMs and LocalServer restarts](#llms-and-localserver-restarts)
@@ -2385,13 +2458,18 @@ affected.
   with the start route, each with a credential. That the start then loads the
   new version follows from the code and was not run.
 
-On record on devices is the outcome with local login: on a JetPack 5 device
-and a JetPack 6 device, the models read `UNKNOWN` after a LocalServer restart
-and were READY again after `edge_model_start`. Not on record on a device: the
-401 itself, a device with token authentication, and with either setting a
-LocalServer update, a reboot, a first deployment, a workflow's load request,
-a new version of a model component and the load of an LLM. The code paths and
-the record are in
+On record on devices, for a LocalServer without the listener, is the
+outcome with local login: on a JetPack 5 device and a JetPack 6 device, the
+models read `UNKNOWN` after a LocalServer restart and were READY again
+after `edge_model_start`. The 401 itself is on record on an x86-64
+workstation with NVIDIA GPUs and on a Jetson AGX Orin with JetPack 6: after
+a LocalServer restart with local login on, each model component's Startup
+had its start requests answered 401, recorded `last start answer HTTP 401`
+as its load outcome, and left the model not loaded. Not on record on a
+device: a device with token authentication, and with either setting a
+LocalServer update, a reboot, a first deployment, a workflow's load
+request, a new version of a model component and the load of an LLM. The
+code paths and the record are in
 [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
 
 ### GStreamer / Triton Inference Pipeline
