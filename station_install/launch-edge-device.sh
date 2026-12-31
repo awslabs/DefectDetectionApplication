@@ -263,11 +263,21 @@ if [ -z "$SECURITY_GROUP" ]; then
     SG_NAME="dda-edge-device-sg"
     log_info "Checking for existing security group: $SG_NAME"
     
-    SECURITY_GROUP=$(aws ec2 describe-security-groups \
+    # A lookup that fails stops the script here. The CLI answers "None" with
+    # status 0 when no group has the name. That answer leads to a new group,
+    # and so does an empty answer with status 0. A failed lookup was taken
+    # for "None" as well: the script went on to create a group, to open it to
+    # the given CIDR and to launch the instance in it, without knowing
+    # whether a group of the name existed.
+    if ! SECURITY_GROUP=$(aws ec2 describe-security-groups \
         --filters "Name=group-name,Values=$SG_NAME" \
         --query 'SecurityGroups[0].GroupId' \
         --output text \
-        --region "$REGION" 2>/dev/null || echo "None")
+        --region "$REGION"); then
+        log_error "Could not look up the security group $SG_NAME (aws ec2 describe-security-groups failed, see its error above)."
+        log_error "No security group was created and no instance was launched."
+        exit 1
+    fi
     
     if [ "$SECURITY_GROUP" == "None" ] || [ -z "$SECURITY_GROUP" ]; then
         log_info "Creating security group: $SG_NAME"

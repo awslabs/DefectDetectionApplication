@@ -249,8 +249,8 @@ def test_no_tool_added_and_the_types_tool_is_untouched():
     # The three pins of Req 13.2, as their own suites compute them
     # (test_mcp_protocol.py:108, test_mcp_catalog_classification.py:136,
     # test_mcp_guardrails.py:63), which pass unmodified.
-    assert len({s.name for s in CATALOG if s.phase in DELIVERED_PHASES and s.read_only}) == 89
-    assert len([s for s in CATALOG if s.read_only and s.backend is not None]) == 88
+    assert len({s.name for s in CATALOG if s.phase in DELIVERED_PHASES and s.read_only}) == 90
+    assert len([s for s in CATALOG if s.read_only and s.backend is not None]) == 89
     assert len([s for s in CATALOG if s.destructive]) == 31
     types_get = BY_NAME['portal_models_types_get']
     assert types_get.input_schema.get('properties', {}) == {}

@@ -39,6 +39,20 @@ to write, although its publish had gone wrong:
   private components the lookup gave one line for each page. ``tag-resource``
   failed on that value and the component stayed untagged.
 
+Two more faults let a build script report more than it had done:
+
+* **A failed build of the InferenceUploader did not fail the build script
+  that started it.** ``portal-build.sh`` with ``BUILD_INFERENCE_UPLOADER=1``
+  and ``gdk-component-build-and-publish.sh`` on the answer ``y`` printed that
+  the uploader's build had failed, then "All components built and published
+  successfully!", and ended with status 0.
+* **``portal-build.sh`` ended with status 0 and an empty version after a
+  publish with ``gdk component publish``.** Its pattern for the version did
+  not match the line in which gdk names it, so it read the newest version
+  from the API, and it took a read that failed, or that named no version, for
+  an empty version. The Build Fleet recorded such a job as succeeded with no
+  published version.
+
 Each script runs as it is, with ``SKIP_BUILD=1`` where it would build, in a
 temporary copy of what it reads. Stand-ins on the ``PATH`` take the place of
 ``aws``, ``docker``, ``gdk``, ``zip`` and ``pip3``. They record each call, so
@@ -83,6 +97,7 @@ RESULT_LINE = "PORTAL_BUILD_RESULT "
 _SCRUBBED = (
     "AWS_REGION", "AWS_DEFAULT_REGION", "SKIP_BUILD", "SKIP_PUBLISH", "EVENT_BUS", "BUILD_JOB_ID",
     "ATTEMPT_ID", "BUILD_INFERENCE_UPLOADER", "COMPONENT_VERSION_OVERRIDE", "DDA_COMPONENT_BUCKET_PREFIX",
+    "STUB_UPLOADER_READ_STATUS",
 )
 
 # The calls of the stand-ins that would push, upload, publish or tag.
@@ -96,7 +111,10 @@ _WRITES = (
 #
 # * The read of the newest version prints the content of $STUB_READ, or
 #   fails with the status $STUB_READ_STATUS when that is not 0. A failing
-#   AWS CLI prints its error on the standard error and nothing else.
+#   AWS CLI prints its error on the standard error and nothing else. For the
+#   uploader's component, $STUB_UPLOADER_READ_STATUS takes the place of
+#   $STUB_READ_STATUS when it is set, so that the read of a LocalServer can
+#   work and the read of the uploader fail in one run.
 # * `list-components` is paged as AWS CLI 2 pages it for `--output text`
 #   (its user guide, "Setting the output format"): the query runs once on
 #   each page of 100 components and prints one line for each, `None` for a
@@ -121,11 +139,16 @@ case "$1 $2" in
     "ecr get-login-password") echo "made-up-token"; exit 0 ;;
     "s3api head-bucket"|"s3api put-object"|"ecr describe-repositories") exit 0 ;;
     "greengrassv2 list-component-versions")
-        if [ "$STUB_READ_STATUS" != "0" ]; then
+        read_status="$STUB_READ_STATUS"
+        case " $* " in
+            *":components:aws.edgeml.dda.InferenceUploader "*)
+                read_status="${STUB_UPLOADER_READ_STATUS:-$STUB_READ_STATUS}" ;;
+        esac
+        if [ "$read_status" != "0" ]; then
             echo "" >&2
             echo "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the" \
                 "ListComponentVersions operation: made-up refusal" >&2
-            exit "$STUB_READ_STATUS"
+            exit "$read_status"
         fi
         cat "$STUB_READ"
         exit 0 ;;
@@ -183,11 +206,51 @@ if [ "$1" = "login" ]; then cat > /dev/null; fi
 exit 0
 """
 
-# `gdk component publish` ends well and names the version, as its log does.
+# `gdk component publish` ends well and names the version in the form of the
+# older pattern of portal-build.sh ("version: 1.0.7"). No released gdk writes
+# it so: _STUB_GDK_1_6_2 holds what gdk writes.
 _STUB_GDK = r"""#!/bin/sh
 printf 'gdk %s\n' "$*" >> "$STUB_LOG"
 if [ "$1 $2" = "component publish" ]; then
     echo "stub gdk: created private version: 1.0.7 of the component"
+    exit 0
+fi
+echo "stub gdk: must not run in this test: $*" >&2
+exit 97
+"""
+
+# `gdk component publish` ends well and writes what gdk 1.6.2 logs for a
+# publish of version 1.0.8 as NEXT_PATCH: the lines of its functions
+# _get_next_version, _publish_component_version and create_gg_component, in
+# its log format and on the standard error, where gdk logs. The last line is
+# the one that names the version that Greengrass registered. Every release of
+# gdk from 1.0.0 to 1.6.3 begins that line with "Created private version"
+# and the version between single quotes.
+_STUB_GDK_1_6_2 = r"""#!/bin/sh
+printf 'gdk %s\n' "$*" >> "$STUB_LOG"
+if [ "$1 $2" = "component publish" ]; then
+    name="aws.edgeml.dda.LocalServer.arm64JP6"
+    stamp="[2026-12-27 00:00:00] INFO -"
+    {
+        echo "$stamp Using '1.0.8' as the next version of the component '$name' to create."
+        echo "$stamp Publishing the component '$name' with the given project configuration."
+        echo "$stamp Uploading the component built artifacts to s3 bucket."
+        echo "$stamp Updating the component recipe $name-1.0.8."
+        echo "$stamp Creating a new greengrass component $name-1.0.8."
+        echo "$stamp Created private version '1.0.8' of the component '$name' in the account."
+    } >&2
+    exit 0
+fi
+echo "stub gdk: must not run in this test: $*" >&2
+exit 97
+"""
+
+# `gdk component publish` ends well and names no version: a gdk whose log
+# words its result in a way that no pattern of portal-build.sh expects.
+_STUB_GDK_NO_VERSION = r"""#!/bin/sh
+printf 'gdk %s\n' "$*" >> "$STUB_LOG"
+if [ "$1 $2" = "component publish" ]; then
+    echo "stub gdk: the component is published"
     exit 0
 fi
 echo "stub gdk: must not run in this test: $*" >&2
@@ -287,10 +350,18 @@ def built_small(checkout):
 
 class Run:
     """One run of a script. ``read`` is what the read of the newest version
-    prints and ``read_status`` the status it ends with. ``components`` is
-    the number of private components of the account."""
+    prints and ``read_status`` the status it ends with.
+    ``uploader_read_status`` is the status of that read for the uploader's
+    component, where it differs. ``components`` is the number of private
+    components of the account. ``answer`` is what the script reads from its
+    standard input, which is empty without it.
 
-    def __init__(self, checkout, script, args=(), read="None", read_status=0, components=1, **extra):
+    ``lines`` holds the standard output and behind it the standard error,
+    and ``stdout_lines`` the standard output alone: what a log of the run
+    ends with, where the script printed an error of the CLI before it."""
+
+    def __init__(self, checkout, script, args=(), read="None", read_status=0, uploader_read_status=None,
+                 components=1, answer=None, **extra):
         (checkout / "read").write_text(read + "\n" if read else "", encoding="utf-8")
         log = checkout / "calls.log"
         log.write_text("", encoding="utf-8")
@@ -299,13 +370,17 @@ class Run:
                     "STUB_LOG": str(log), "STUB_READ": str(checkout / "read"),
                     "STUB_READ_STATUS": str(read_status), "STUB_COMPONENTS": str(components),
                     "STUB_EPOCH": (checkout / "epoch").read_text(encoding="utf-8")})
+        if uploader_read_status is not None:
+            env["STUB_UPLOADER_READ_STATUS"] = str(uploader_read_status)
         env.update(extra)
+        stdin = {"stdin": subprocess.DEVNULL} if answer is None else {"input": answer}
         proc = subprocess.run(
-            ["bash", script] + list(args), cwd=str(checkout), stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=120, env=env)
+            ["bash", script] + list(args), cwd=str(checkout),
+            capture_output=True, text=True, timeout=120, env=env, **stdin)
         self.rc = proc.returncode
         self.out = proc.stdout + proc.stderr
         self.lines = self.out.splitlines()
+        self.stdout_lines = proc.stdout.splitlines()
         self.calls = log.read_text(encoding="utf-8").splitlines()
         self.writes = [call for call in self.calls if call.startswith(_WRITES)]
 
@@ -457,3 +532,120 @@ def test_the_uploader_build_tags_its_component_in_an_account_of_any_size(checkou
         f" --region {REGION}"], run.calls
     assert "✓ Component tagged successfully" in run.lines, run.out
     assert "✅ Component Published Successfully!" in run.lines, run.out
+
+
+# --- The version that a publish with gdk reports ----------------------------
+
+def _result_line(version):
+    return RESULT_LINE + '{"component_name":"%s","published_version":"%s","pushed_image_refs":[]}' % (
+        LOCAL_SERVER, version)
+
+
+@pytest.mark.parametrize("read", [
+    pytest.param({"read_status": 254}, id="the read of the newest version would fail"),
+    pytest.param({"read": "1.0.7"}, id="the list names the version before"),
+])
+def test_portal_build_reports_the_version_that_gdk_logs(built_small, read):
+    """gdk names the version that Greengrass registered in a line that the
+    script's pattern did not match, so the script took the version from the
+    API. After a read that failed it ended with status 0 and an empty
+    version, and where the list named the version before, it reported that
+    one."""
+    _write_executable(built_small / "bin" / "gdk", _STUB_GDK_1_6_2)
+    run = _build(built_small, PORTAL_BUILD, **read)
+    assert run.rc == 0, run.out
+    assert run.lines[-1] == _result_line("1.0.8"), run.out
+    # The log names the version, so the script does not ask the API for it.
+    assert not [call for call in run.calls if call.startswith("aws greengrassv2 list-component-versions ")], run.calls
+
+
+@pytest.mark.parametrize("read", [
+    pytest.param({"read_status": 254}, id="the read fails"),
+    pytest.param({"read": "None"}, id="the list names no version"),
+    pytest.param({"read": ""}, id="the read answers nothing"),
+    pytest.param({"read": "1.0"}, id="the read answers two numbers"),
+])
+def test_portal_build_stops_when_it_cannot_establish_the_published_version(built_small, read):
+    """The script ended with status 0 and a result line with an empty
+    version, or with whatever the read had answered, and the Build Fleet
+    recorded the job as succeeded with that."""
+    _write_executable(built_small / "bin" / "gdk", _STUB_GDK_NO_VERSION)
+    run = _build(built_small, PORTAL_BUILD, **read)
+    assert run.rc == 1, run.out
+    assert f"✗ gdk published {LOCAL_SERVER}, but its version could not be established" in run.out, run.out
+    assert run.stdout_lines[-1] == (
+        "  Check the component's latest version in AWS IoT Greengrass before you start a new build."), run.out
+    assert not [line for line in run.lines if line == ALL_PUBLISHED or line.startswith(RESULT_LINE)], run.out
+    # The publish happened, and the component is tagged before the script stops.
+    assert "gdk component publish" in run.writes, run.calls
+    assert len([call for call in run.writes if call.startswith("aws greengrassv2 tag-resource ")]) == 1, run.calls
+    assert "✓ Component tagged successfully" in run.lines, run.out
+    if "read_status" in read:
+        # The error of the CLI is in the output: it says why the read failed.
+        assert "AccessDeniedException" in run.out, run.out
+
+
+def test_portal_build_takes_the_version_from_the_api_when_the_log_names_none(built_small):
+    _write_executable(built_small / "bin" / "gdk", _STUB_GDK_NO_VERSION)
+    run = _build(built_small, PORTAL_BUILD, read="1.0.7")
+    assert run.rc == 0, run.out
+    assert run.lines[-1] == _result_line("1.0.7"), run.out
+
+
+# --- A failed build of the InferenceUploader --------------------------------
+
+def _build_with_uploader(checkout, script, **kwargs):
+    """A build that is asked for the uploader as well: portal-build.sh by
+    its variable, gdk-component-build-and-publish.sh by the answer to its
+    prompt."""
+    if script == PORTAL_BUILD:
+        return _build(checkout, script, BUILD_INFERENCE_UPLOADER="1", **kwargs)
+    return _build(checkout, script, answer="y\n", **kwargs)
+
+
+def _assert_failed_for_the_uploader_alone(run, published):
+    """The script ended with status 1 and says in its last two lines what
+    was published and what was not. It names no success of all components
+    and prints no result line."""
+    assert run.rc == 1, run.out
+    assert f"❌ ERROR: Could not read the latest version of {UPLOADER}" in run.out, run.out
+    assert "✗ InferenceUploader build failed (exit code: 1)" in run.lines, run.out
+    assert run.stdout_lines[-2:] == [
+        f"✗ {published} was published, but the InferenceUploader was not: its build failed (see above).",
+        "  The LocalServer needs no new build."], run.out
+    assert not [line for line in run.lines if line == ALL_PUBLISHED or line.startswith(RESULT_LINE)], run.out
+
+
+@pytest.mark.parametrize("script", [PORTAL_BUILD, GDK_BUILD])
+def test_a_build_script_fails_when_the_uploader_build_that_it_started_fails(built, script):
+    """The scripts printed that the uploader's build had failed, then that
+    all components were built and published, and ended with status 0.
+    portal-build.sh printed its result line as well."""
+    pytest.importorskip("yaml")
+    run = _build_with_uploader(built, script, read="1.0.100", uploader_read_status=254)
+    # The LocalServer is published, over ECR and S3.
+    assert f"✓ Component published successfully (ECR + S3): {LOCAL_SERVER} v1.0.101" in run.lines, run.out
+    _assert_failed_for_the_uploader_alone(
+        run, f"{LOCAL_SERVER} 1.0.101" if script == PORTAL_BUILD else LOCAL_SERVER)
+
+
+def test_portal_build_fails_when_the_uploader_build_fails_after_a_publish_with_gdk(built_small):
+    """Its last lines name the version that it read from gdk's log."""
+    _write_executable(built_small / "bin" / "gdk", _STUB_GDK_1_6_2)
+    run = _build_with_uploader(built_small, PORTAL_BUILD, uploader_read_status=254)
+    assert "✓ Component published successfully" in run.lines, run.out
+    _assert_failed_for_the_uploader_alone(run, f"{LOCAL_SERVER} 1.0.8")
+
+
+@pytest.mark.parametrize("script", [PORTAL_BUILD, GDK_BUILD])
+def test_a_build_script_that_builds_the_uploader_as_well_ends_with_status_0(built_small, script):
+    """The newest version of both components reads 1.7.0: the LocalServer is
+    published with gdk, which names its own version, and the uploader's
+    build counts its version up."""
+    run = _build_with_uploader(built_small, script, read="1.7.0")
+    assert run.rc == 0, run.out
+    assert "Publishing version: 1.8.0" in run.lines, run.out
+    assert "✅ InferenceUploader component built and published successfully!" in run.lines, run.out
+    assert ALL_PUBLISHED in run.lines, run.out
+    if script == PORTAL_BUILD:
+        assert run.lines[-1] == _result_line("1.0.7"), run.out

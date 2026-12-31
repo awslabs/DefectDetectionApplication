@@ -28,19 +28,19 @@ Covers:
   values keep the pre-feature invocation (no keyword), so pre-feature
   injected fakes keep working; anomaly mode appends the JSON instruction
   to the rendered user prompt only, never the system prompt.
-- Processor + default invoker end to end (fake ``requests`` module): the
-  complete request body for the with/without/anomaly-combined cases.
+- Processor + default invoker end to end (fake sender): the complete
+  request body for the with/without/anomaly-combined cases.
 
-Harness follows ``test_llm_reference_attachment.py`` (fake requests
-module via ``patch.dict(sys.modules, ...)``) and
+Harness follows ``test_llm_reference_attachment.py`` (a fake in place of
+the default invoker's ``post_to_text_generation_api``) and
 ``test_workflow_bedrock_inference.py`` (arity/kwargs-recording invoker).
 """
-import sys
 import types
 from unittest.mock import patch
 
 from workflow_engine_test_utils import DEVICE_ARCH
 
+from workflow_engine import output_bindings
 from workflow_engine.output_bindings import (
     BEDROCK_JSON_INSTRUCTION,
     LLM_GENERATION_TIMEOUT_SEC,
@@ -85,7 +85,7 @@ def make_document(bindings):
 
 
 # ---------------------------------------------------------------------------
-# Captured-body fake for the default invoker's lazy `import requests`
+# Captured-body fake for the default invoker's `post_to_text_generation_api`
 # ---------------------------------------------------------------------------
 
 class _Response:
@@ -115,7 +115,8 @@ def _fake_requests(responses):
 
 def _invoke_default(*args, **kwargs):
     fake = _fake_requests([_Response(200, {"generated_text": "ok"})])
-    with patch.dict(sys.modules, {"requests": fake}):
+    with patch.object(
+            output_bindings, "post_to_text_generation_api", fake.post):
         result = _default_llm_invoker(*args, **kwargs)
     return result, fake.calls
 
@@ -290,7 +291,8 @@ class TestRequestBodyEndToEnd:
     def run(self, answer="ok", **parameter_overrides):
         fake = _fake_requests([_Response(200, {"generated_text": answer})])
         processor = LlmInferenceProcessor()  # the real default invoker
-        with patch.dict(sys.modules, {"requests": fake}):
+        with patch.object(
+                output_bindings, "post_to_text_generation_api", fake.post):
             metadata = processor.process(
                 make_document([llm_binding(**parameter_overrides)]), {})
         assert len(fake.calls) == 1

@@ -475,6 +475,21 @@
     "resource": "/models/inspect"
   },
   {
+    "backend": "modelImport",
+    "method": "POST",
+    "resource": "/models/llamacpp"
+  },
+  {
+    "backend": "modelImport",
+    "method": "GET",
+    "resource": "/models/llamacpp/engine-spec"
+  },
+  {
+    "backend": "modelImport",
+    "method": "PUT",
+    "resource": "/models/llamacpp/{training_id}/engine-configuration"
+  },
+  {
     "backend": "modelConverter",
     "method": "GET",
     "resource": "/models/types"

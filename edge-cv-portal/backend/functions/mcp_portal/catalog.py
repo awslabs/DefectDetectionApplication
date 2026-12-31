@@ -1409,6 +1409,22 @@ def engine_configuration(min_properties: Optional[int] = None) -> dict:
     return prop
 
 
+LLAMACPP_ENGINE_CONFIGURATION_KEYS = ('ctx_size', 'image_min_tokens',
+                                      'image_max_tokens', 'cache_ram_mib',
+                                      'target_gpu_memory_mib')
+
+
+def llamacpp_engine_configuration(min_properties: Optional[int] = None) -> dict:
+    prop = {'type': 'object',
+            'properties': {key: {} for key in LLAMACPP_ENGINE_CONFIGURATION_KEYS},
+            'additionalProperties': False,
+            'description': ('llama.cpp engine settings (keys of '
+                            'LLAMACPP_ENGINE_DEFAULTS).')}
+    if min_properties is not None:
+        prop['minProperties'] = min_properties
+    return prop
+
+
 def _status_sync(*writes: AcceptedWrite) -> dict:
     return {'accepted_writes': writes, 'accepted_writes_note': STATUS_SYNC_NOTE}
 
@@ -1471,6 +1487,16 @@ MODELS: Tuple[ToolSpec, ...] = (
         resource='/models/vllm/engine-spec', permissions=('view_models',),
         scope='global'),
     ToolSpec(
+        name='portal_models_llamacpp_engine_spec_get', domain='models',
+        title='Get the llama.cpp engine specification',
+        description=('Returns the llama.cpp engine settings a model can carry, with '
+                     'their defaults.'),
+        resource_type='model_format', input_schema=schema(),
+        backend='modelImport', handler_module='model_import',
+        handler_function='get_llamacpp_engine_spec', method='GET',
+        resource='/models/llamacpp/engine-spec', permissions=('view_models',),
+        scope='global'),
+    ToolSpec(
         name='portal_models_validate', domain='models', title='Validate a model artifact',
         description='Checks that an s3:// .tar.gz model artifact has the importable format.',
         resource_type='model',
@@ -1522,6 +1548,25 @@ MODELS: Tuple[ToolSpec, ...] = (
         classification=MUTATING, phase=2, idempotent=False, handler_audits=True,
         status_tool='portal_models_get'),
     ToolSpec(
+        name='portal_models_llamacpp_import', domain='models',
+        title='Register a llama.cpp model',
+        description=('Registers a GGUF model from a Hugging Face repository for the '
+                     'llama.cpp engine.'),
+        resource_type='model',
+        input_schema=uc_schema({
+            'model_name': text(256), 'model_version': text(64),
+            'huggingface_repo': text(200), 'revision': text(128),
+            'model_file': text(255), 'mmproj_file': text(255),
+            'engine_configuration': llamacpp_engine_configuration(),
+            'description': text(2000),
+        }, required=['model_name', 'model_version', 'huggingface_repo',
+                     'model_file']),
+        backend='modelImport', handler_module='model_import',
+        handler_function='register_llamacpp_model', method='POST',
+        resource='/models/llamacpp', param_map=UC_QUERY,
+        permissions=('promote_models',), classification=MUTATING, phase=2,
+        idempotent=False, handler_audits=True, status_tool='portal_models_get'),
+    ToolSpec(
         name='portal_models_vllm_engine_configuration_set', domain='models',
         title='Set a vLLM engine configuration',
         description="Updates a vLLM model's engine settings.",
@@ -1532,6 +1577,21 @@ MODELS: Tuple[ToolSpec, ...] = (
         backend='modelImport', handler_module='model_import',
         handler_function='update_vllm_engine_configuration', method='PUT',
         resource='/models/vllm/{training_id}/engine-configuration',
+        param_map={'model_id': 'training_id'}, permissions=('promote_models',),
+        classification=MUTATING, phase=2, handler_audits=True,
+        status_tool='portal_models_get'),
+    ToolSpec(
+        name='portal_models_llamacpp_engine_configuration_set', domain='models',
+        title='Set a llama.cpp engine configuration',
+        description="Updates a llama.cpp model's engine settings.",
+        resource_type='model',
+        input_schema=uc_schema({'model_id': MODEL_ID,
+                                'engine_configuration':
+                                    llamacpp_engine_configuration(1)},
+                               required=['model_id', 'engine_configuration']),
+        backend='modelImport', handler_module='model_import',
+        handler_function='update_llamacpp_engine_configuration', method='PUT',
+        resource='/models/llamacpp/{training_id}/engine-configuration',
         param_map={'model_id': 'training_id'}, permissions=('promote_models',),
         classification=MUTATING, phase=2, handler_audits=True,
         status_tool='portal_models_get'),

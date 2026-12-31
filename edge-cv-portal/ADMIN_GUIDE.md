@@ -2034,7 +2034,7 @@ workspace) or `~/.kiro/settings/mcp.json` (the user). No secret is involved:
 |---|---|
 | Supported MCP protocol revisions | `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26` |
 | `mcp` Python SDK | `2.3.0` (Lambda layer, with `mangum` `0.22.0`) |
-| Portal_MCP_Server version | `1.4.0` (Phases 1 to 4; `portal_models_convert` and `portal_models_training_create` accept the RF-DETR-Seg identifiers `model_type` `instance_segmentation` and `detection_arch` `rf_detr_seg` with the Seg fields `output_mode` and, on the convert tool, `mask_threshold`; no tool added; `1.3.1` was Phases 1 to 4 with `channel` `assistant` accepted by `portal_admin_audit_logs_query`; `1.3.0` was Phases 1 to 4, released 2026-11-04; `1.2.0` was Phases 1, 2 and 3, released 2026-11-02; `1.1.0` was Phases 1 and 2, released 2026-11-01; `1.0.0` was Phase 1, released 2026-10-25). Phase 4 is portal-only, so the edge MCP server is unchanged: it reports `deliveredPhases` `[1, 2, 3]` from LocalServer `arm64JP5` 1.0.61 and `arm64JP6` 1.0.83 (built 2026-11-02) on, and `[1, 2]` from `arm64JP5` 1.0.60 and `arm64JP6` 1.0.82 (built 2026-11-01); Phases 2 and 3 were each verified on a JP5 and a JP6 device |
+| Portal_MCP_Server version | `1.5.0` (Phases 1 to 4; three tools added for llama.cpp models, `portal_models_llamacpp_engine_spec_get`, `portal_models_llamacpp_import` and `portal_models_llamacpp_engine_configuration_set`; `1.4.0` was Phases 1 to 4 with the RF-DETR-Seg identifiers `model_type` `instance_segmentation` and `detection_arch` `rf_detr_seg` and the Seg fields `output_mode` and, on the convert tool, `mask_threshold` accepted by `portal_models_convert` and `portal_models_training_create`, no tool added; `1.3.1` was Phases 1 to 4 with `channel` `assistant` accepted by `portal_admin_audit_logs_query`; `1.3.0` was Phases 1 to 4, released 2026-11-04; `1.2.0` was Phases 1, 2 and 3, released 2026-11-02; `1.1.0` was Phases 1 and 2, released 2026-11-01; `1.0.0` was Phase 1, released 2026-10-25). Phase 4 is portal-only, so the edge MCP server is unchanged: it reports `deliveredPhases` `[1, 2, 3]` from LocalServer `arm64JP5` 1.0.61 and `arm64JP6` 1.0.83 (built 2026-11-02) on, and `[1, 2]` from `arm64JP5` 1.0.60 and `arm64JP6` 1.0.82 (built 2026-11-01); Phases 2 and 3 were each verified on a JP5 and a JP6 device |
 | Tested Kiro IDE and CLI versions | Kiro IDE 1.4.26 (OAuth sign-in, tool calls, token refresh and a view endpoint observed 2026-10-25/26); Kiro CLI 2.27.0 (OAuth sign-in and a tool call observed 2026-10-26); both negotiated MCP protocol `2026-07-28` |
 | Kiro and MCP documentation checked | 2026-10-18 and 2026-10-19 |
 
@@ -2217,7 +2217,7 @@ these rules and effects:
 | `portal_devices_shared_components_provision` | 3 | MUTATING. | `system_admin` | usecase |
 | `portal_devices_shared_components_update_all` | 3 | MUTATING. | `system_admin` | global |
 
-**`models` view** (21 tools, `…/mcp/models`)
+**`models` view** (24 tools, `…/mcp/models`)
 
 | Tool | Phase | Classification | Permission | Scope |
 |---|---|---|---|---|
@@ -2232,6 +2232,7 @@ these rules and effects:
 | `portal_models_types_get` | 1 | Read-only. | `view_models` | global |
 | `portal_models_validate` | 1 | Read-only. | `promote_models` | usecase |
 | `portal_models_vllm_engine_spec_get` | 1 | Read-only. | `view_models` | global |
+| `portal_models_llamacpp_engine_spec_get` | 1 | Read-only. | `view_models` | global |
 | `portal_models_compilation_create` | 2 | MUTATING. | `create_training_jobs` | usecase |
 | `portal_models_convert` | 2 | MUTATING. | `promote_models` | usecase |
 | `portal_models_import` | 2 | MUTATING. | `promote_models` | usecase |
@@ -2239,7 +2240,9 @@ these rules and effects:
 | `portal_models_stage_set` | 2 | MUTATING. | `promote_models` | usecase |
 | `portal_models_training_create` | 2 | MUTATING. | `create_training_jobs` | usecase |
 | `portal_models_vllm_engine_configuration_set` | 2 | MUTATING. | `promote_models` | usecase |
+| `portal_models_llamacpp_engine_configuration_set` | 2 | MUTATING. | `promote_models` | usecase |
 | `portal_models_vllm_import` | 2 | MUTATING. | `promote_models` | usecase |
+| `portal_models_llamacpp_import` | 2 | MUTATING. | `promote_models` | usecase |
 | `portal_models_package` | 3 | MUTATING. | `promote_models` | usecase |
 | `portal_models_publish` | 3 | MUTATING. | `promote_models` | usecase |
 

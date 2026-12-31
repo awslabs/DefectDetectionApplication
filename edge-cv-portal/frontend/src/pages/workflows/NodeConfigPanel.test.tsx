@@ -1557,6 +1557,14 @@ describe('modelMatchesNodeType', () => {
     expect(modelMatchesNodeType('model_inference', null)).toBe(true);
     expect(modelMatchesNodeType('model_inference', undefined)).toBe(true);
   });
+
+  it('model_inference excludes llamacpp records (llamacpp-engine-support Requirement 10.14)', () => {
+    expect(modelMatchesNodeType('model_inference', 'llamacpp')).toBe(false);
+  });
+
+  it('llm_inference offers no llamacpp record yet (llamacpp-engine-support Requirement 10.14)', () => {
+    expect(modelMatchesNodeType('llm_inference', 'llamacpp')).toBe(false);
+  });
 });
 
 describe('modelSelectEmptyText', () => {
