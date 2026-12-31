@@ -1256,20 +1256,53 @@ loopback socket while the proxy variables name a second stand-in
 nucleus's proxy variables on to a container. Docker's client configuration
 does (`proxies` in the `config.json` of the user that runs `docker compose`;
 [Use a proxy server with the Docker CLI](https://docs.docker.com/engine/cli/proxy/)).
-With `httpProxy` set there, both containers' health checks and some of the
+It gives both containers the proxy variables, and the backend's requests to
+hosts outside the device follow them.
+
+**A LocalServer whose own requests ignore those variables needs no
+`noProxy` for them.** Five requests go to a service on the device itself,
+and with that change none of them reads the containers' proxy variables:
+the load and unload requests of a vLLM model's reload after a backend
+restart, a workflow LLM node's request to the device API, the backend
+container's health check on both of its URLs, the backend's readiness
+probe of the Edge MCP server, and the health check of the web UI container
+(the `frontend` service). None of them depends on `noProxy` any more, so
+the two health checks that the `docker compose up --wait` of LocalServer's
+Startup waits for pass with `httpProxy` set. No version number names these
+builds, because each account numbers its own LocalServer versions. The
+device shows which it runs (`docker ps` lists the two containers):
+`docker exec <backend-container-name> grep -c ProxyHandler /healthcheck.py`
+prints a number above `0` for a backend with that change. For a backend
+without it the read prints `0`, or, where the backend is an older image
+that has no `/healthcheck.py`, it prints no number and ends with grep's
+`No such file or directory` and exit status 2. The second read,
+`docker inspect --format '{{json .Config.Healthcheck.Test}}' <frontend-container-name>`,
+lists `"-Y","off"` for a web UI container with the change.
+
+With a LocalServer without that change and `httpProxy` set in Docker's
+client configuration, both containers' health checks and some of the
 backend's requests to services on the device, such as the load of a vLLM
 model after a backend restart, go to the proxy. With `httpsProxy` and no
 `httpProxy`, none of them does. `noProxy: localhost,127.0.0.1` beside
 `httpProxy` exempts the backend's requests and its health check, and not
-the health check of the web UI container (the `frontend` service), which no
-`noProxy` exempts. So with `httpProxy` set, the `docker compose up --wait`
-of LocalServer's Startup fails: on the `amd64Nvidia` and `arm64Nvidia`
-targets LocalServer does not start, and on the other targets it starts with
-that container reported as unhealthy. This was shown on 2026-12-26 in
-containers on a development host, without a nucleus and with stand-ins for
-the services and for a proxy that answered with an error or not at all, and
-on no device. Read in the code and not run: with token authentication the
-backend's health check uses HTTPS, and `httpsProxy` then applies to it.
+the health check of the web UI container, which no `noProxy` exempts. So
+with `httpProxy` set, the `docker compose up --wait` of LocalServer's
+Startup fails: on the `amd64Nvidia` and `arm64Nvidia` targets LocalServer
+does not start, and on the other targets it starts with that container
+reported as unhealthy. This was shown on 2026-12-26 in containers on a
+development host, without a nucleus and with stand-ins for the services and
+for a proxy that answered with an error or not at all, and on no device.
+Read in the code and not run: with token authentication the backend's
+health check uses HTTPS, and `httpsProxy` then applies to it.
+The change is later than those runs. It rests on tests that send each of
+the five requests to a stand-in on a loopback socket while the proxy
+variables name a second stand-in
+(`test_reconciler_proxy_variables.py` and `test_llm_node_proxy_variables.py`
+in `test/backend-test/vllm_model_reload/`,
+`test_healthcheck_proxy_variables.py` and
+`test_frontend_healthcheck_proxy_variables.py` in
+`test/backend-test/deploy_reliability/`, and
+`test/backend-test/mcp_edge/test_supervisor_probe_proxy_variables.py`).
 
 ## 24. RF-DETR-Seg (instance and semantic modes)
 

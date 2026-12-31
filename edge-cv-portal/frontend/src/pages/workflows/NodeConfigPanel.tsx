@@ -11,11 +11,12 @@
  *   - `model_ref` (model_inference / llm_inference `modelName`): a
  *     Select populated from the model registry API filtered by the
  *     selected Use_Case (Requirement 2.6) and by node type
- *     (vllm-triton-inference Requirements 6.2, 8.3): `llm_inference`
+ *     (vllm-triton-inference Requirements 6.2, 8.3;
+ *     llamacpp-engine-support Requirement 10.14): `llm_inference`
  *     lists only `model_type === 'vllm'` records, every other
- *     model_ref consumer excludes them; an empty vLLM list renders the
- *     select empty with "No vLLM models are registered for this use
- *     case" (6.11).
+ *     model_ref consumer excludes them and the `llamacpp` records; an
+ *     empty vLLM list renders the select empty with "No vLLM models
+ *     are registered for this use case" (6.11).
  *   - Custom_Python_Node: `code` renders a code editor textarea and the
  *     `input_port_type` / `output_port_type` parameters render port-type
  *     pickers over PORT_TYPES (Requirement 2.7); changes flow into
@@ -698,13 +699,19 @@ export const LLM_INFERENCE_TYPE_ID = 'llm_inference';
 /** The Model_Registry model type of vLLM_Model_Records. */
 export const VLLM_MODEL_TYPE = 'vllm';
 
+/** The Model_Registry model type of LlamaCpp_Model_Records. */
+export const LLAMACPP_MODEL_TYPE = 'llamacpp';
+
 /**
  * Per-node-type model_ref filter (vllm-triton-inference Requirements
- * 6.2, 8.3): `llm_inference` offers exactly the Use_Case's registered
- * vLLM_Model_Records (`model_type === 'vllm'`); every other model_ref
- * consumer (the vision `model_inference` node) excludes vLLM records,
- * keeping its option list identical to pre-feature behavior (no vLLM
- * records existed before this feature).
+ * 6.2, 8.3; llamacpp-engine-support Requirement 10.14): `llm_inference`
+ * offers exactly the Use_Case's registered vLLM_Model_Records
+ * (`model_type === 'vllm'`), so it offers no llama.cpp record; every
+ * other model_ref consumer (the vision `model_inference` node) excludes
+ * the LLM records, vLLM and llama.cpp alike, keeping its option list
+ * identical to pre-feature behavior (no LLM records existed before
+ * these features). The workflow validator refuses the same pairs
+ * (`MODEL_REF_UNRESOLVED`).
  */
 export function modelMatchesNodeType(
   typeId: string,
@@ -713,7 +720,7 @@ export function modelMatchesNodeType(
   if (typeId === LLM_INFERENCE_TYPE_ID) {
     return modelType === VLLM_MODEL_TYPE;
   }
-  return modelType !== VLLM_MODEL_TYPE;
+  return modelType !== VLLM_MODEL_TYPE && modelType !== LLAMACPP_MODEL_TYPE;
 }
 
 /**
@@ -1809,8 +1816,9 @@ export default function NodeConfigPanel({
     node?.data.descriptor.parameters.some((parameter) => parameter.paramType === 'model_ref') ??
     false;
   // The options are filtered per node type (vllm-triton-inference
-  // Requirements 6.2, 8.3): llm_inference lists only vLLM records,
-  // every other model_ref consumer excludes them.
+  // Requirements 6.2, 8.3; llamacpp-engine-support Requirement 10.14):
+  // llm_inference lists only vLLM records, every other model_ref
+  // consumer excludes the LLM records, vLLM and llama.cpp.
   const modelOptions = useModelOptions(needsModels && node ? node.data.descriptor.typeId : null);
   // Served catalog for unified_input source-parameter gating (Requirement
   // 5.3): fetched only while a unified_input node is selected so its

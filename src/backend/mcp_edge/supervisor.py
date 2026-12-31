@@ -87,7 +87,10 @@ def clean_component_version(value) -> str:
 
 def _default_probe(port: int) -> bool:
     try:
-        with urllib.request.urlopen(  # nosec B310 — fixed loopback http URL
+        # The child listens on this container's loopback address, so the
+        # probe is opened without the proxy settings of the environment.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(
                 f"http://127.0.0.1:{port}/healthz", timeout=1.0) as response:
             return response.status == 200
     except Exception:  # noqa: BLE001 — not ready yet

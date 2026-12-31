@@ -11,6 +11,7 @@ import logging
 from dataclasses import asdict
 from decimal import Decimal
 from typing import Dict, Any, List, Tuple
+from typing import Optional
 from datetime import datetime
 import boto3
 from botocore.exceptions import ClientError
@@ -19,6 +20,9 @@ import tarfile
 import tempfile
 import shutil
 import time
+import urllib.error
+import urllib.request
+from urllib.parse import quote
 import yaml
 
 # Import shared utilities
@@ -39,6 +43,12 @@ import detector_conversion as dconv
 
 # Preflight Fit_Check (pure sizing module bundled in this functions dir)
 from vllm_fit_check import estimate_weights, evaluate_fit
+
+# llama.cpp registration (llamacpp-engine-support): the GGUF header reader
+# and the fit check, which import the standard library alone, and the
+# transform that gives the name a model is served under.
+import llamacpp_fit_check
+from model_naming import safe_model_name
 
 # Vocabulary of the fine-tunable checkpoint kinds Smart Import may declare
 # (rfdetr-training-and-transfer-learning Requirement 7).
@@ -791,6 +801,1073 @@ def update_vllm_engine_configuration(event: Dict, context: Any) -> Dict:
         updated_record = dict(record)
         updated_record['engine_configuration'] = updated
         fit_check = evaluate_fit_check(updated_record)
+
+        return create_response(200, {
+            'training_id': training_id,
+            'engine_configuration': updated,
+            'notice': 'Engine configuration updated. The change takes '
+                      'effect only after the model is packaged and '
+                      'published again.',
+            'fit_check': fit_check
+        })
+
+    except ValueError as e:
+        logger.error(f"Validation error: {str(e)}")
+        return create_response(400, {'error': str(e)})
+    except Exception as e:
+        logger.error(f"Unexpected error: {str(e)}")
+        return create_response(500, {'error': 'Internal server error'})
+
+
+# ---------------------------------------------------------------------------
+# llama.cpp model registration (llamacpp-engine-support)
+#
+# A llama.cpp model is a set of GGUF files in a public Hugging Face
+# repository: one model file, or every shard of a split model, and an
+# optional vision projector. A registration resolves the revision to a commit
+# and stores each file's size and SHA-256 as Hugging Face publishes them, so
+# that every later publish and device download gets the same file contents.
+# The Portal downloads no file: it reads the headers of the model files for
+# the fit check (llamacpp_fit_check) and nothing else.
+# ---------------------------------------------------------------------------
+
+# Engine_Configuration of a llama.cpp model: (default, minimum, maximum,
+# nullable) for each setting. Every setting is an integer within its
+# inclusive range, and a nullable one may be null instead. The stored
+# configuration always holds every key; unknown supplied keys are rejected
+# (fail closed). A device repeats these ranges when it validates the model
+# it is given (src/backend/llamacpp_runtime/repository.py), and it holds no
+# default.
+LLAMACPP_ENGINE_SETTINGS = {
+    'ctx_size': (32768, 2048, 1048576, False),
+    'image_min_tokens': (1024, 64, 8192, False),
+    # Null keeps the model's own value. A value is also at least the
+    # configuration's image_min_tokens, which is a rule across settings.
+    'image_max_tokens': (None, 64, 16384, True),
+    'cache_ram_mib': (2048, 0, 65536, False),
+    # Used by the fit check alone. Null leaves the fit check unverified.
+    'target_gpu_memory_mib': (None, 1024, 1048576, True),
+}
+LLAMACPP_ENGINE_DEFAULTS = {
+    key: setting[0] for key, setting in LLAMACPP_ENGINE_SETTINGS.items()}
+
+# With a vision projector, the context must hold the smallest image and this
+# many tokens more.
+LLAMACPP_IMAGE_CONTEXT_HEADROOM_TOKENS = 1024
+
+# What a registration may name. A device applies the same patterns to the
+# repository ID and the file paths of the model it is given.
+LLAMACPP_REPO_MAX_LENGTH = 200
+LLAMACPP_REVISION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
+LLAMACPP_FILE_MAX_LENGTH = 255
+LLAMACPP_FILE_RE = re.compile(
+    r'^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)*[A-Za-z0-9][A-Za-z0-9._-]*\.gguf$')
+# One shard of a split model: {prefix}-00001-of-00003.gguf
+LLAMACPP_SPLIT_FILE_RE = re.compile(r'^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$')
+LLAMACPP_SPLIT_MIN_SHARDS = 2
+LLAMACPP_SPLIT_MAX_SHARDS = 99
+# The name derived from model_name (model_naming.safe_model_name) is the
+# directory a device serves the model from and a part of its Greengrass
+# component name, model-llamacpp-{name}-x86-64-cuda, which may have 128
+# characters at most.
+LLAMACPP_SAFE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,100}$')
+
+# What Hugging Face answers is read as data.
+LLAMACPP_COMMIT_RE = re.compile(r'^[0-9a-f]{40}$')
+LLAMACPP_SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
+# The largest file a device accepts.
+LLAMACPP_MAX_FILE_SIZE = 2 ** 50
+
+HF_API_MODELS_URL = 'https://huggingface.co/api/models/'
+# A status that says the repository or the revision is not there, or is not
+# public.
+LLAMACPP_HF_ABSENT_STATUSES = (401, 403, 404)
+# Each call to Hugging Face gets this long, and all calls of a registration
+# together the budget: API Gateway ends a request after 29 seconds.
+LLAMACPP_HF_CALL_TIMEOUT_SECONDS = 5
+LLAMACPP_HF_BUDGET_SECONDS = 10
+# The file listing of a repository comes in pages.
+LLAMACPP_HF_MAX_PAGES = 10
+LLAMACPP_HF_MAX_ANSWER_BYTES = 16 * 1024 * 1024
+# The time for reading the GGUF headers of the model files.
+LLAMACPP_SUMMARY_BUDGET_SECONDS = 12
+
+_LLAMACPP_PUBLIC_ONLY = ('a llama.cpp model is registered only from a public '
+                         'repository that is not gated')
+# One link of a Link header: <url>; rel="next"
+_LLAMACPP_LINK_RE = re.compile(r'<([^<>]*)>([^,]*)')
+
+
+def _llamacpp_finding(field: str, value: Any, reason: str) -> Dict:
+    """One validation finding, in the shape of a vLLM registration finding."""
+    return {'field': field, 'value': value, 'reason': reason}
+
+
+def _llamacpp_setting_range(key: str) -> str:
+    """The accepted values of one setting, in words."""
+    _default, minimum, maximum, nullable = LLAMACPP_ENGINE_SETTINGS[key]
+    lowest = 'image_min_tokens' if key == 'image_max_tokens' else minimum
+    return f"{'null, or ' if nullable else ''}{lowest} to {maximum}"
+
+
+def _validate_llamacpp_engine_setting(key: str, value: Any) -> str:
+    """Validate one known setting against its type and its own range.
+    Returns a reason string, or '' when the value is valid."""
+    _default, minimum, maximum, nullable = LLAMACPP_ENGINE_SETTINGS[key]
+    if value is None and nullable:
+        return ''
+    # bool is an int subclass — reject explicitly
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not (minimum <= value <= maximum):
+        lowest = 'image_min_tokens' if key == 'image_max_tokens' else minimum
+        return (f"{key} must be {'null or ' if nullable else ''}an integer "
+                f"from {lowest} to {maximum}")
+    return ''
+
+
+def _llamacpp_unknown_setting_findings(supplied: Dict) -> List[Dict]:
+    """One finding for each supplied key that is not a defined setting."""
+    return [
+        _llamacpp_finding(f'engine_configuration.{key}', value,
+                          f'unknown engine setting: {key}')
+        for key, value in supplied.items()
+        if key not in LLAMACPP_ENGINE_SETTINGS]
+
+
+def resolve_llamacpp_engine_configuration(
+        supplied: Optional[Dict], stored: Optional[Dict] = None) -> Dict:
+    """Overlay supplied settings on the stored configuration of a record,
+    and both on LLAMACPP_ENGINE_DEFAULTS.
+
+    The result holds every defined setting and no other key: a supplied
+    value wins over a stored one, and a setting that neither holds gets its
+    documented default (Requirement 10.6).
+    """
+    resolved = dict(LLAMACPP_ENGINE_DEFAULTS)
+    for settings in (stored, supplied):
+        for key, value in (settings or {}).items():
+            if key in LLAMACPP_ENGINE_DEFAULTS:
+                resolved[key] = value
+    return resolved
+
+
+def validate_llamacpp_engine_configuration(configuration: Dict,
+                                           has_projector: bool) -> List[Dict]:
+    """Validate a complete llama.cpp Engine_Configuration.
+
+    Every setting against its type and its own range, with one finding for
+    each that breaks it. When every setting holds, the rules that span
+    settings: image_max_tokens, when it is set, is at least
+    image_min_tokens; and with a vision projector ctx_size is at least
+    image_min_tokens plus LLAMACPP_IMAGE_CONTEXT_HEADROOM_TOKENS.
+    """
+    findings = []
+    for key in LLAMACPP_ENGINE_SETTINGS:
+        value = configuration.get(key)
+        reason = _validate_llamacpp_engine_setting(key, value)
+        if reason:
+            findings.append(_llamacpp_finding(
+                f'engine_configuration.{key}', value, reason))
+    if findings:
+        return findings
+
+    ctx_size = configuration['ctx_size']
+    image_min_tokens = configuration['image_min_tokens']
+    image_max_tokens = configuration['image_max_tokens']
+    if image_max_tokens is not None and image_max_tokens < image_min_tokens:
+        findings.append(_llamacpp_finding(
+            'engine_configuration.image_max_tokens', image_max_tokens,
+            f'image_max_tokens must be null or at least image_min_tokens, '
+            f'which is {image_min_tokens}'))
+    least_context = image_min_tokens + LLAMACPP_IMAGE_CONTEXT_HEADROOM_TOKENS
+    if has_projector and ctx_size < least_context:
+        findings.append(_llamacpp_finding(
+            'engine_configuration.ctx_size', ctx_size,
+            f'with a vision projector, ctx_size must be at least '
+            f'image_min_tokens plus '
+            f'{LLAMACPP_IMAGE_CONTEXT_HEADROOM_TOKENS}, which is '
+            f'{least_context}'))
+    return findings
+
+
+def llamacpp_trained_context_findings(configuration: Dict,
+                                      summary: Any) -> List[Dict]:
+    """ctx_size may not exceed the context length the model was trained
+    with, when the summary of its GGUF headers names one (Requirement 11.7).
+    The finding names both values. ``configuration`` is complete and valid.
+    """
+    trained_context = (summary.get('trained_context')
+                       if isinstance(summary, dict) else None)
+    if isinstance(trained_context, bool) \
+            or not isinstance(trained_context, int) or trained_context < 1:
+        return []
+    ctx_size = configuration['ctx_size']
+    if ctx_size <= trained_context:
+        return []
+    return [_llamacpp_finding(
+        'engine_configuration.ctx_size', ctx_size,
+        f"ctx_size {ctx_size} is more than the model's trained context of "
+        f"{trained_context} tokens")]
+
+
+def _llamacpp_repository_problem(huggingface_repo: Any) -> str:
+    """Why a value is not a Hugging Face repository ID, or ''."""
+    if huggingface_repo is None:
+        return ('huggingface_repo is required: the Hugging Face repository '
+                'of the model, {organization}/{name}')
+    if not isinstance(huggingface_repo, str):
+        return 'huggingface_repo must be a string: {organization}/{name}'
+    if len(huggingface_repo) > LLAMACPP_REPO_MAX_LENGTH:
+        return (f'huggingface_repo must be at most '
+                f'{LLAMACPP_REPO_MAX_LENGTH} characters long')
+    if '..' in huggingface_repo:
+        return 'huggingface_repo must not contain ".."'
+    if HF_MODEL_ID_RE.fullmatch(huggingface_repo) is None:
+        return ('malformed Hugging Face repository ID: expected '
+                '{organization}/{name}')
+    return ''
+
+
+def _llamacpp_revision_problem(revision: Any) -> str:
+    """Why a value is not a revision of a repository, or ''."""
+    if not isinstance(revision, str):
+        return 'revision must be a string: a branch, a tag or a commit id'
+    if '..' in revision:
+        return 'revision must not contain ".."'
+    if LLAMACPP_REVISION_RE.fullmatch(revision) is None:
+        return ('malformed revision: expected a branch, a tag or a commit '
+                'id of at most 128 letters, digits, ".", "_" and "-", '
+                'starting with a letter or a digit')
+    return ''
+
+
+def _llamacpp_file_problem(field: str, path: Any) -> str:
+    """Why a value is not the path of a GGUF file in a repository, or ''."""
+    if not isinstance(path, str):
+        return (f'{field} must be a string: the path of a .gguf file in '
+                f'the repository')
+    if len(path) > LLAMACPP_FILE_MAX_LENGTH:
+        return (f'{field} must be at most {LLAMACPP_FILE_MAX_LENGTH} '
+                f'characters long')
+    if '..' in path:
+        return f'{field} must not contain ".."'
+    if not path.endswith('.gguf'):
+        return f'{field} must end in .gguf'
+    if LLAMACPP_FILE_RE.fullmatch(path) is None:
+        return (f'malformed {field}: expected the path of a file in the '
+                f'repository, made of letters, digits, ".", "_" and "-", '
+                f'with "/" between directories and each part starting with '
+                f'a letter or a digit')
+    return ''
+
+
+def validate_llamacpp_registration(body: Dict) -> List[Dict]:
+    """Validate a llama.cpp model registration request body.
+
+    Pure: no call to Hugging Face and none to AWS. Returns the complete
+    list of findings, each {field, value, reason}; [] means valid. A field
+    gets one finding at most, for the first rule its value breaks:
+
+    - usecase_id, model_name and model_version are non-empty strings, and
+      the name derived from model_name for component and directory names
+      matches LLAMACPP_SAFE_NAME_RE (Requirement 10.13)
+    - huggingface_repo is {organization}/{name}, at most 200 characters
+    - revision, when given, names a branch, a tag or a commit
+    - model_file is the path of a .gguf file, at most 255 characters; a
+      split name must be shard 00001 of 2 to 99
+    - mmproj_file, when given, is such a path, not a split name and not
+      model_file
+    - no repository ID, revision or file path contains ".." (17.4)
+    - description, when given, is a string
+    - engine_configuration, when given, is an object of defined settings,
+      and the complete configuration it gives is valid
+      (validate_llamacpp_engine_configuration)
+    """
+    findings = []
+
+    for field in ('usecase_id', 'model_name', 'model_version'):
+        value = body.get(field)
+        if not isinstance(value, str) or not value.strip():
+            findings.append(_llamacpp_finding(
+                field, value, f'{field} must be a non-empty string'))
+
+    model_name = body.get('model_name')
+    if isinstance(model_name, str) and model_name.strip() \
+            and LLAMACPP_SAFE_NAME_RE.fullmatch(
+                safe_model_name(model_name.strip())) is None:
+        findings.append(_llamacpp_finding(
+            'model_name', model_name,
+            'the name derived from model_name for component and directory '
+            'names must start with a letter or a digit and be at most 101 '
+            'characters long; it is model_name in lower case, with a '
+            'hyphen in place of every character that is not a letter, a '
+            'digit or a hyphen'))
+
+    description = body.get('description')
+    if description is not None and not isinstance(description, str):
+        findings.append(_llamacpp_finding(
+            'description', description, 'description must be a string'))
+
+    huggingface_repo = body.get('huggingface_repo')
+    reason = _llamacpp_repository_problem(huggingface_repo)
+    if reason:
+        findings.append(_llamacpp_finding(
+            'huggingface_repo', huggingface_repo, reason))
+
+    revision = body.get('revision')
+    if revision is not None:
+        reason = _llamacpp_revision_problem(revision)
+        if reason:
+            findings.append(_llamacpp_finding('revision', revision, reason))
+
+    model_file = body.get('model_file')
+    if model_file is None:
+        reason = ('model_file is required: the path of the .gguf file in '
+                  'the repository, or of the first shard of a split model')
+    else:
+        reason = _llamacpp_file_problem('model_file', model_file)
+    if not reason:
+        split = LLAMACPP_SPLIT_FILE_RE.fullmatch(model_file)
+        if split is not None:
+            index, total = int(split.group(2)), int(split.group(3))
+            if index != 1:
+                reason = (f'model_file names shard {split.group(2)} of a '
+                          f'split model: name its first shard, which ends '
+                          f'in -00001-of-{split.group(3)}.gguf')
+            elif not (LLAMACPP_SPLIT_MIN_SHARDS <= total
+                      <= LLAMACPP_SPLIT_MAX_SHARDS):
+                reason = (f'model_file names a split model of {total} '
+                          f'shards: a split model has '
+                          f'{LLAMACPP_SPLIT_MIN_SHARDS} to '
+                          f'{LLAMACPP_SPLIT_MAX_SHARDS} shards')
+    if reason:
+        findings.append(_llamacpp_finding('model_file', model_file, reason))
+
+    mmproj_file = body.get('mmproj_file')
+    if mmproj_file is not None:
+        reason = _llamacpp_file_problem('mmproj_file', mmproj_file)
+        if not reason and LLAMACPP_SPLIT_FILE_RE.fullmatch(mmproj_file):
+            reason = ('mmproj_file must be one file, not a shard of a '
+                      'split model')
+        elif not reason and mmproj_file == model_file:
+            reason = 'mmproj_file must differ from model_file'
+        if reason:
+            findings.append(_llamacpp_finding(
+                'mmproj_file', mmproj_file, reason))
+
+    # Engine configuration: unknown keys rejected fail-closed, and the
+    # complete configuration validated, the rules across settings included
+    engine_configuration = body.get('engine_configuration')
+    if engine_configuration is None:
+        engine_configuration = {}
+    if not isinstance(engine_configuration, dict):
+        findings.append(_llamacpp_finding(
+            'engine_configuration', engine_configuration,
+            'engine_configuration must be an object'))
+    else:
+        findings.extend(
+            _llamacpp_unknown_setting_findings(engine_configuration))
+        findings.extend(validate_llamacpp_engine_configuration(
+            resolve_llamacpp_engine_configuration(engine_configuration),
+            has_projector=mmproj_file is not None))
+
+    return findings
+
+
+class LlamaCppSourceUnavailable(Exception):
+    """Hugging Face could not be asked in the time a registration has. The
+    request is answered 503 and no record is written: a record without a
+    resolved commit and digests could not be published."""
+
+
+class _HuggingFaceApiRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to another URL of the Hugging Face models
+    API, as a repository that was renamed gives."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not str(newurl).startswith(HF_API_MODELS_URL):
+            raise urllib.error.HTTPError(
+                req.full_url, code,
+                'a redirect that leaves the Hugging Face models API is not '
+                'followed', headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def llamacpp_hf_fetch(url: str, timeout: float) -> Tuple[Any, Any]:
+    """GET one URL of the Hugging Face models API.
+
+    Returns (decoded JSON, response headers). Raises urllib.error.HTTPError
+    for a status of 400 or more, and another exception for an answer that
+    cannot be read. No credential is sent: a llama.cpp model is registered
+    from a public repository.
+
+    The handlers call this through the module attribute, so that a test
+    replaces it.
+    """
+    if not str(url).startswith(HF_API_MODELS_URL):
+        raise ValueError(
+            'only a URL of the Hugging Face models API is fetched')
+    request = urllib.request.Request(
+        url, headers={'Accept': 'application/json'})
+    opener = urllib.request.build_opener(_HuggingFaceApiRedirectHandler)
+    with opener.open(request, timeout=timeout) as response:
+        raw = response.read(LLAMACPP_HF_MAX_ANSWER_BYTES + 1)
+        if len(raw) > LLAMACPP_HF_MAX_ANSWER_BYTES:
+            raise ValueError(
+                'the answer of Hugging Face is larger than is read')
+        return json.loads(raw.decode('utf-8')), response.headers
+
+
+# The range reads of the GGUF headers. The handlers pass this module
+# attribute on, so that a test replaces it.
+llamacpp_fetch_range = llamacpp_fit_check.default_fetch_range
+
+
+def _llamacpp_hf_call(fetch: Any, url: str,
+                      deadline: float) -> Optional[Tuple[Any, Any]]:
+    """One call to Hugging Face within the budget of a registration.
+
+    Returns (decoded JSON, response headers), or None for a status that
+    says the repository or the revision is not there or is not public.
+    Raises LlamaCppSourceUnavailable for everything else that is no answer:
+    no connection, a timeout, another error status, an answer that cannot
+    be decoded, or a budget that is used up.
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise LlamaCppSourceUnavailable(
+            'Hugging Face did not answer in the time a registration has')
+    try:
+        answer, headers = fetch(
+            url, min(LLAMACPP_HF_CALL_TIMEOUT_SECONDS, remaining))
+    except urllib.error.HTTPError as error:
+        if error.code in LLAMACPP_HF_ABSENT_STATUSES:
+            return None
+        raise LlamaCppSourceUnavailable(
+            f'Hugging Face answered with the status {error.code}') from error
+    except Exception as error:  # noqa: BLE001 — no answer, whatever the cause
+        raise LlamaCppSourceUnavailable(
+            f'Hugging Face could not be reached '
+            f'({type(error).__name__})') from error
+    return answer, headers
+
+
+def _llamacpp_next_page(headers: Any) -> Optional[str]:
+    """The rel="next" URL of the Link header of a listing page, or None
+    when the page is the last one."""
+    get_all = getattr(headers, 'get_all', None)
+    if callable(get_all):
+        values = get_all('Link') or []
+    elif isinstance(headers, dict):
+        values = [value for name, value in headers.items()
+                  if str(name).lower() == 'link']
+    else:
+        values = []
+    for value in values:
+        for link in _LLAMACPP_LINK_RE.finditer(str(value)):
+            for parameter in link.group(2).split(';'):
+                name, _, relation = parameter.partition('=')
+                if name.strip().lower() == 'rel' and 'next' in \
+                        relation.strip().strip('"').lower().split():
+                    return link.group(1).strip()
+    return None
+
+
+def _llamacpp_split_shards(model_file: str) -> Optional[List[str]]:
+    """The path of every shard of a split model, in order, or None for a
+    model of one file."""
+    split = LLAMACPP_SPLIT_FILE_RE.fullmatch(model_file)
+    if split is None:
+        return None
+    prefix, _index, total = split.groups()
+    return [f'{prefix}-{index:05d}-of-{total}.gguf'
+            for index in range(1, int(total) + 1)]
+
+
+def resolve_llamacpp_source(
+        huggingface_repo: str, revision: Optional[str], model_file: str,
+        mmproj_file: Optional[str] = None, hf_fetch: Any = None,
+        budget_seconds: float = LLAMACPP_HF_BUDGET_SECONDS
+) -> Tuple[Optional[Dict], List[Dict]]:
+    """Resolve the source of a validated registration on Hugging Face.
+
+    Two kinds of call, each with LLAMACPP_HF_CALL_TIMEOUT_SECONDS at most
+    and all of them within ``budget_seconds``:
+
+    - GET /api/models/{repo}/revision/{revision} gives the commit id of the
+      revision (``main`` when none is named), and whether the repository is
+      private or gated (Requirements 10.2, 10.5).
+    - GET /api/models/{repo}/tree/{commit}?recursive=true lists the files
+      with their sizes and, for a file in LFS, its SHA-256 (10.4). The
+      listing comes in pages: the rel="next" URL of the Link header is
+      followed while it stays under the Hugging Face models API, for
+      LLAMACPP_HF_MAX_PAGES pages at most.
+
+    A split model (-00001-of-000NN.gguf) is expanded to all its shards, and
+    a shard that the repository does not hold is named (10.3).
+
+    Returns (model_source, []) or (None, findings). ``model_source`` is what
+    a record stores: huggingface_repo, requested_revision, revision (the
+    commit id) and files, each {role, path, size, sha256}, the model files
+    in shard order and then the projector.
+
+    The answers are read as data. A commit id is 40 hexadecimal digits, a
+    size a whole number of bytes from 1 to LLAMACPP_MAX_FILE_SIZE, a
+    SHA-256 64 hexadecimal digits, and a file is taken only under exactly
+    the path that was asked for. A listing that is still incomplete after
+    the last page gives one finding on huggingface_repo and none on a file,
+    because a file that was not listed cannot be told from one that does
+    not exist.
+
+    Raises LlamaCppSourceUnavailable when Hugging Face cannot be asked. The
+    caller then answers 503 and writes no record.
+
+    ``hf_fetch(url, timeout)`` returns (decoded JSON, response headers) and
+    raises urllib.error.HTTPError for an error status. By default it is the
+    module attribute ``llamacpp_hf_fetch``.
+    """
+    fetch = hf_fetch or llamacpp_hf_fetch
+    requested_revision = revision or 'main'
+    deadline = time.monotonic() + budget_seconds
+    repository_url = HF_API_MODELS_URL + quote(huggingface_repo, safe='/')
+    # The answer does not say which of the two is missing.
+    absent = [_llamacpp_finding(
+        'huggingface_repo', huggingface_repo,
+        f'Hugging Face has no public repository {huggingface_repo} with '
+        f'the revision {requested_revision}')]
+
+    # The commit of the revision, and the visibility of the repository
+    answer = _llamacpp_hf_call(
+        fetch,
+        repository_url + '/revision/' + quote(requested_revision, safe=''),
+        deadline)
+    if answer is None:
+        return None, absent
+    info = answer[0]
+    commit = info.get('sha') if isinstance(info, dict) else None
+    if not isinstance(commit, str) \
+            or LLAMACPP_COMMIT_RE.fullmatch(commit) is None:
+        return None, [_llamacpp_finding(
+            'revision', requested_revision,
+            f'Hugging Face did not answer the revision {requested_revision} '
+            f'of {huggingface_repo} with a commit id of 40 hexadecimal '
+            f'digits')]
+    findings = []
+    for flag in ('private', 'gated'):
+        if info.get(flag) is False:
+            continue
+        findings.append(_llamacpp_finding(
+            'huggingface_repo', huggingface_repo,
+            (f'the repository {huggingface_repo} is {flag} on Hugging Face'
+             if info.get(flag) else
+             f'Hugging Face did not say whether the repository '
+             f'{huggingface_repo} is {flag}') + '; ' + _LLAMACPP_PUBLIC_ONLY))
+    if findings:
+        return None, findings
+
+    # The files to find: every shard of the model, then the projector
+    shards = _llamacpp_split_shards(model_file)
+    wanted = [('model', 'model_file', path)
+              for path in (shards or [model_file])]
+    if mmproj_file is not None:
+        wanted.append(('mmproj', 'mmproj_file', mmproj_file))
+    wanted_paths = {path for _role, _field, path in wanted}
+
+    # The file listing at the commit, page by page
+    listed = {}
+    complete = False
+    page_url = f'{repository_url}/tree/{commit}?recursive=true'
+    for _page in range(LLAMACPP_HF_MAX_PAGES):
+        answer = _llamacpp_hf_call(fetch, page_url, deadline)
+        if answer is None:
+            return None, absent
+        entries, headers = answer
+        if not isinstance(entries, list):
+            return None, [_llamacpp_finding(
+                'huggingface_repo', huggingface_repo,
+                f'Hugging Face did not answer with the list of the files '
+                f'of {huggingface_repo} at the commit {commit}')]
+        for entry in entries:
+            # The first entry of a path is the one that is taken.
+            if isinstance(entry, dict) \
+                    and isinstance(entry.get('path'), str) \
+                    and entry['path'] in wanted_paths:
+                listed.setdefault(entry['path'], entry)
+        page_url = _llamacpp_next_page(headers)
+        if page_url is None:
+            complete = True
+            break
+        if not page_url.startswith(HF_API_MODELS_URL):
+            break
+    if not complete:
+        return None, [_llamacpp_finding(
+            'huggingface_repo', huggingface_repo,
+            f'the list of the files of {huggingface_repo} at the commit '
+            f'{commit} is still incomplete after {LLAMACPP_HF_MAX_PAGES} '
+            f'pages, or its next page is not on Hugging Face, so a file '
+            f'that was not listed cannot be told from one that does not '
+            f'exist')]
+
+    # Each file with its size and its SHA-256, as Hugging Face publishes them
+    files = []
+    for role, field, path in wanted:
+        entry = listed.get(path)
+        if entry is None:
+            named = (f'the shard {path} of the split model'
+                     if shards and role == 'model' else path)
+            findings.append(_llamacpp_finding(
+                field, path,
+                f'{named} is not in {huggingface_repo} at the revision '
+                f'{requested_revision} (commit {commit})'))
+            continue
+        size = entry.get('size')
+        if isinstance(size, bool) or not isinstance(size, int) \
+                or not (1 <= size <= LLAMACPP_MAX_FILE_SIZE):
+            findings.append(_llamacpp_finding(
+                field, path,
+                f'Hugging Face publishes no usable size for {path}: a '
+                f'whole number of bytes from 1 to {LLAMACPP_MAX_FILE_SIZE}'))
+            continue
+        lfs = entry.get('lfs')
+        sha256 = lfs.get('oid') if isinstance(lfs, dict) else None
+        if not isinstance(sha256, str) \
+                or LLAMACPP_SHA256_RE.fullmatch(sha256) is None:
+            findings.append(_llamacpp_finding(
+                field, path,
+                f'Hugging Face publishes no SHA-256 for {path}, so a '
+                f'device could not verify the file'))
+            continue
+        files.append({'role': role, 'path': path, 'size': size,
+                      'sha256': sha256})
+    if findings:
+        return None, findings
+
+    return {
+        'huggingface_repo': huggingface_repo,
+        'requested_revision': requested_revision,
+        'revision': commit,
+        'files': files
+    }, []
+
+
+def _llamacpp_file_paths(model_source: Any, role: str) -> List[str]:
+    """The paths of the files of one role in a stored source, in order."""
+    files = (model_source.get('files')
+             if isinstance(model_source, dict) else None)
+    return [entry['path'] for entry in (files or [])
+            if isinstance(entry, dict) and entry.get('role') == role
+            and isinstance(entry.get('path'), str)]
+
+
+def register_llamacpp_model(event: Dict, context: Any) -> Dict:
+    """
+    Register a llama.cpp model record (no labeling, no training)
+    POST /api/v1/models/llamacpp
+
+    Request body:
+    {
+        "usecase_id": "string",
+        "model_name": "string",
+        "model_version": "string",
+        "huggingface_repo": "org/name",
+        "revision": "string",             // optional, default "main"
+        "model_file": "path.gguf",        // the first shard of a split model
+        "mmproj_file": "path.gguf",       // optional vision projector
+        "engine_configuration": { ... },  // optional, partial
+        "description": "string"  // optional
+    }
+    """
+    try:
+        # Extract user info
+        user = get_user_from_event(event)
+        user_id = user['user_id']
+
+        # Parse request body
+        body = json.loads(event.get('body') or '{}')
+        if not isinstance(body, dict):
+            return create_response(400, {
+                'error': 'Request body must be a JSON object'})
+
+        # Validate required fields
+        required_fields = ['usecase_id', 'model_name', 'model_version']
+        error = validate_required_fields(body, required_fields)
+        if error:
+            return create_response(400, {'error': error})
+
+        usecase_id = body['usecase_id']
+
+        # Check user access (DataScientist role required), matching
+        # register_vllm_model
+        if not check_user_access(user_id, usecase_id, 'DataScientist'):
+            return create_response(403, {'error': 'Insufficient permissions'})
+
+        # Validate the registration request before Hugging Face is asked —
+        # any finding means no record is written and nothing is marked
+        # publish-eligible (Requirement 10.5)
+        findings = validate_llamacpp_registration(body)
+        if findings:
+            return create_response(400, {
+                'error': 'llama.cpp model registration validation failed',
+                'findings': findings
+            })
+
+        model_name = body['model_name'].strip()
+        model_version = body['model_version'].strip()
+        description = body.get('description') or ''
+
+        # The use case must exist, as for a vLLM registration
+        get_usecase_details(usecase_id)
+
+        # Resolve the source on Hugging Face: the commit of the revision,
+        # every shard of a split model, and each file's size and SHA-256
+        # (Requirements 10.2, 10.3, 10.4). Any finding means no record.
+        model_source, findings = resolve_llamacpp_source(
+            body.get('huggingface_repo'), body.get('revision'),
+            body.get('model_file'), body.get('mmproj_file'))
+        if findings:
+            return create_response(400, {
+                'error': 'llama.cpp model registration validation failed',
+                'findings': findings
+            })
+
+        # Complete engine configuration: supplied values overlaid on
+        # defaults (10.6)
+        engine_configuration = resolve_llamacpp_engine_configuration(
+            body.get('engine_configuration'))
+
+        # Read the summary of the GGUF headers of the model files within
+        # its budget (11.1). A summary that cannot be read leaves the fit
+        # check unverified and never fails the registration (11.4).
+        summary, files_read, reason = llamacpp_fit_check.read_gguf_summary(
+            model_source, fetch_range=llamacpp_fetch_range,
+            deadline=time.monotonic() + LLAMACPP_SUMMARY_BUDGET_SECONDS)
+
+        # ctx_size may not exceed the model's trained context (11.7)
+        findings = llamacpp_trained_context_findings(
+            engine_configuration, summary)
+        if findings:
+            return create_response(400, {
+                'error': 'llama.cpp model registration validation failed',
+                'findings': findings
+            })
+
+        # Non-blocking preflight fit check: no network call, never raises
+        fit_check = llamacpp_fit_check.evaluate_llamacpp_fit(
+            engine_configuration, summary, files=files_read, reason=reason)
+
+        # Store the LlamaCpp_Model_Record in the training-jobs table
+        training_id = str(uuid.uuid4())
+        table = dynamodb.Table(TRAINING_JOBS_TABLE)
+        timestamp = int(datetime.utcnow().timestamp() * 1000)
+
+        # DynamoDB-compatible copies used for both the record write and
+        # the audit event details
+        model_source_ddb = _to_dynamo_compatible(model_source)
+        engine_configuration_ddb = _to_dynamo_compatible(engine_configuration)
+
+        training_item = {
+            'training_id': training_id,
+            'usecase_id': usecase_id,
+            'model_name': model_name,
+            'model_version': model_version,
+            'model_type': 'llamacpp',
+            'source': 'llamacpp',
+            'description': description,
+            'status': 'Completed',  # publish-eligible immediately, like vLLM
+            'publish_eligible': True,
+            'model_source': model_source_ddb,
+            'engine_configuration': engine_configuration_ddb,
+            'created_by': user['email'],
+            'created_at': timestamp,
+            'updated_at': timestamp
+        }
+        # The summary is absent from a record whose headers were not read
+        if summary is not None:
+            training_item['gguf_summary'] = _to_dynamo_compatible(summary)
+
+        table.put_item(Item=training_item)
+
+        # Log audit event with the model source and the configuration
+        # (10.11). Neither holds a credential: none is used.
+        log_audit_event(
+            user_id=user_id,
+            action='register_llamacpp_model',
+            resource_type='training_job',
+            resource_id=training_id,
+            result='success',
+            details={
+                'model_name': model_name,
+                'model_version': model_version,
+                'model_source': model_source_ddb,
+                'engine_configuration': engine_configuration_ddb
+            }
+        )
+
+        logger.info(f"llama.cpp model registered successfully: {training_id}")
+
+        return create_response(201, {
+            'training_id': training_id,
+            'publish_eligible': True,
+            'model_source': model_source,
+            'fit_check': fit_check
+        })
+
+    except LlamaCppSourceUnavailable as e:
+        logger.warning(f"llama.cpp registration without Hugging Face: {str(e)}")
+        return create_response(503, {
+            'error': f'{str(e)}. No model was registered; try again later.'})
+    except ValueError as e:
+        logger.error(f"Validation error: {str(e)}")
+        return create_response(400, {'error': str(e)})
+    except Exception as e:
+        logger.error(f"Unexpected error: {str(e)}")
+        return create_response(500, {'error': 'Internal server error'})
+
+
+def get_llamacpp_engine_spec(event: Dict, context: Any) -> Dict:
+    """
+    Get the llama.cpp engine configuration specification
+    GET /api/v1/models/llamacpp/engine-spec
+    """
+    spec = {
+        'description': 'llama.cpp engine configuration settings, defaults, '
+                       'and accepted ranges. Omitted settings receive their '
+                       'documented default values at registration time.',
+        'settings': {
+            'ctx_size': {
+                'default': LLAMACPP_ENGINE_DEFAULTS['ctx_size'],
+                'type': 'integer',
+                'range': _llamacpp_setting_range('ctx_size'),
+                'description': 'Context length the engine serves, in '
+                               'tokens: the prompt, its images and the '
+                               'answer together. The KV cache for the whole '
+                               'context is allocated when the model loads, '
+                               'so a larger value needs more GPU memory. It '
+                               'may not exceed the context length the model '
+                               'was trained with, and with a vision '
+                               'projector it is at least image_min_tokens '
+                               f'plus {LLAMACPP_IMAGE_CONTEXT_HEADROOM_TOKENS}.'
+            },
+            'image_min_tokens': {
+                'default': LLAMACPP_ENGINE_DEFAULTS['image_min_tokens'],
+                'type': 'integer',
+                'range': _llamacpp_setting_range('image_min_tokens'),
+                'description': 'Fewest tokens an image is given. Used only '
+                               'by a model with a vision projector. Small '
+                               'text in an image needs enough of them to be '
+                               'read.'
+            },
+            'image_max_tokens': {
+                'default': LLAMACPP_ENGINE_DEFAULTS['image_max_tokens'],
+                'type': 'integer',
+                'nullable': True,
+                'range': _llamacpp_setting_range('image_max_tokens'),
+                'description': 'Most tokens an image is given. Used only by '
+                               'a model with a vision projector. Null keeps '
+                               'the model\'s own value.'
+            },
+            'cache_ram_mib': {
+                'default': LLAMACPP_ENGINE_DEFAULTS['cache_ram_mib'],
+                'type': 'integer',
+                'range': _llamacpp_setting_range('cache_ram_mib'),
+                'description': 'Host memory the engine\'s prompt cache may '
+                               'use, in MiB. 0 disables the cache.'
+            },
+            'target_gpu_memory_mib': {
+                'default': LLAMACPP_ENGINE_DEFAULTS['target_gpu_memory_mib'],
+                'type': 'integer',
+                'nullable': True,
+                'range': _llamacpp_setting_range('target_gpu_memory_mib'),
+                'description': 'Memory of the GPU the model is sized for, in '
+                               'MiB. The fit check compares the model\'s GPU '
+                               'requirement with it; the engine is never '
+                               'given it. Null leaves the fit check '
+                               'unverified.'
+            }
+        },
+        'source': {
+            'description': 'GGUF files in a public Hugging Face repository '
+                           'that is not gated.',
+            'huggingface_repo': {
+                'type': 'string',
+                'format': '{organization}/{name}',
+                'example': 'example-org/example-model-GGUF'
+            },
+            'revision': {
+                'type': 'string',
+                'format': 'a branch, a tag or a commit id; resolved to a '
+                          'commit id at registration',
+                'default': 'main'
+            },
+            'model_file': {
+                'type': 'string',
+                'format': 'the path of a .gguf file; for a split model, the '
+                          'path of its first shard',
+                'example': 'example-model-Q4_K_M-00001-of-00003.gguf'
+            },
+            'mmproj_file': {
+                'type': 'string',
+                'format': 'the path of the .gguf file of the vision '
+                          'projector; optional',
+                'example': 'mmproj-example-model-Q8_0.gguf'
+            }
+        }
+    }
+
+    return create_response(200, spec)
+
+
+# Path shape for the engine-configuration update endpoint (routing + fallback
+# training_id extraction when pathParameters is absent).
+LLAMACPP_ENGINE_CONFIG_PATH_RE = re.compile(
+    r'/models/llamacpp/([^/]+)/engine-configuration/?$')
+
+
+def update_llamacpp_engine_configuration(event: Dict, context: Any) -> Dict:
+    """
+    Update the stored Engine_Configuration of a registered llama.cpp model
+    PUT /api/v1/models/llamacpp/{training_id}/engine-configuration
+
+    Request body: either the partial engine settings object directly, or
+    wrapped as {"engine_configuration": {...}}. Every supplied setting is
+    validated with the registration rules (unknown keys rejected fail
+    closed); valid settings are overlaid onto the stored configuration, the
+    rules across settings are applied to the result, and it is written back
+    (Requirement 10.7). A stored summary of the GGUF headers is reused,
+    because the files are fixed by their digests, and an absent one is read
+    again and stored with the configuration. The response carries the
+    complete updated configuration, a re-package/publish notice, and the
+    fit-check result (10.9, 11.1).
+    """
+    try:
+        user = get_user_from_event(event)
+        user_id = user['user_id']
+
+        # training_id from the path
+        path_params = event.get('pathParameters') or {}
+        training_id = path_params.get('training_id')
+        if not training_id:
+            match = LLAMACPP_ENGINE_CONFIG_PATH_RE.search(event.get('path', ''))
+            training_id = match.group(1) if match else None
+        if not training_id:
+            return create_response(400, {
+                'error': 'training_id path parameter is required'})
+
+        # Supplied settings: accept the settings object directly or wrapped
+        # under an engine_configuration key
+        body = json.loads(event.get('body') or '{}')
+        if not isinstance(body, dict):
+            return create_response(400, {
+                'error': 'Request body must be a JSON object of engine settings'})
+        supplied = body.get('engine_configuration') \
+            if isinstance(body.get('engine_configuration'), dict) else body
+
+        # Load the record
+        table = dynamodb.Table(TRAINING_JOBS_TABLE)
+        response = table.get_item(Key={'training_id': training_id})
+        if 'Item' not in response:
+            return create_response(404, {
+                'error': f'Model {training_id} not found'})
+        record = response['Item']
+
+        # Reject records that are not llama.cpp records
+        if record.get('model_type') != 'llamacpp' \
+                and record.get('source') != 'llamacpp':
+            return create_response(400, {
+                'error': f'Model {training_id} is not a llama.cpp model '
+                         f'record; an engine configuration can only be '
+                         f'updated on llama.cpp models'})
+
+        # RBAC: DataScientist on the use case, mirroring registration
+        if not check_user_access(user_id, record.get('usecase_id'), 'DataScientist'):
+            return create_response(403, {'error': 'Insufficient permissions'})
+
+        model_source = _decimal_to_native(record.get('model_source'))
+        stored = _decimal_to_native(record.get('engine_configuration'))
+        if not isinstance(stored, dict):
+            stored = {}
+
+        # Validate every supplied setting with the registration rules —
+        # unknown keys rejected fail closed, and the rules across settings
+        # applied to the supplied settings overlaid onto the stored
+        # configuration; any finding leaves the stored configuration
+        # unchanged
+        previous = resolve_llamacpp_engine_configuration(None, stored)
+        updated = resolve_llamacpp_engine_configuration(supplied, stored)
+        if not supplied:
+            findings = [_llamacpp_finding(
+                'engine_configuration', supplied,
+                'at least one engine setting must be supplied')]
+        else:
+            findings = _llamacpp_unknown_setting_findings(supplied)
+            findings.extend(validate_llamacpp_engine_configuration(
+                updated,
+                has_projector=bool(
+                    _llamacpp_file_paths(model_source, 'mmproj'))))
+        if findings:
+            return create_response(400, {
+                'error': 'Engine configuration update validation failed',
+                'findings': findings
+            })
+
+        # The summary of the GGUF headers: the stored one, or a new reading
+        # for a record that has none
+        summary = _decimal_to_native(record.get('gguf_summary'))
+        if not isinstance(summary, dict) or not summary:
+            summary = None
+        files_read, reason = _llamacpp_file_paths(model_source, 'model'), None
+        summary_was_read = False
+        if summary is None:
+            summary, files_read, reason = \
+                llamacpp_fit_check.read_gguf_summary(
+                    model_source, fetch_range=llamacpp_fetch_range,
+                    deadline=time.monotonic()
+                    + LLAMACPP_SUMMARY_BUDGET_SECONDS)
+            summary_was_read = summary is not None
+
+        # ctx_size may not exceed the model's trained context (11.7)
+        findings = llamacpp_trained_context_findings(updated, summary)
+        if findings:
+            return create_response(400, {
+                'error': 'Engine configuration update validation failed',
+                'findings': findings
+            })
+
+        # Write the configuration, with a summary that was read just now
+        updated_ddb = _to_dynamo_compatible(updated)
+        timestamp = int(datetime.utcnow().timestamp() * 1000)
+        update_expression = 'SET engine_configuration = :cfg, updated_at = :ts'
+        expression_values = {':cfg': updated_ddb, ':ts': timestamp}
+        if summary_was_read:
+            update_expression += ', gguf_summary = :summary'
+            expression_values[':summary'] = _to_dynamo_compatible(summary)
+        table.update_item(
+            Key={'training_id': training_id},
+            UpdateExpression=update_expression,
+            ExpressionAttributeValues=expression_values
+        )
+
+        # Audit with the model source and the before/after values (10.11)
+        log_audit_event(
+            user_id=user_id,
+            action='update_llamacpp_engine_configuration',
+            resource_type='training_job',
+            resource_id=training_id,
+            result='success',
+            details={
+                'model_name': record.get('model_name'),
+                'model_version': record.get('model_version'),
+                'model_source': record.get('model_source'),
+                'previous_engine_configuration': _to_dynamo_compatible(previous),
+                'updated_engine_configuration': updated_ddb
+            }
+        )
+
+        logger.info(f"llama.cpp engine configuration updated: {training_id}")
+
+        # Non-blocking fit check against the updated configuration
+        fit_check = llamacpp_fit_check.evaluate_llamacpp_fit(
+            updated, summary, files=files_read, reason=reason)
 
         return create_response(200, {
             'training_id': training_id,
@@ -1649,6 +2726,12 @@ def handler(event: Dict, context: Any) -> Dict:
             return get_vllm_engine_spec(event, context)
         elif http_method == 'PUT' and VLLM_ENGINE_CONFIG_PATH_RE.search(path):
             return update_vllm_engine_configuration(event, context)
+        elif http_method == 'POST' and '/models/llamacpp' in path:
+            return register_llamacpp_model(event, context)
+        elif http_method == 'GET' and '/models/llamacpp/engine-spec' in path:
+            return get_llamacpp_engine_spec(event, context)
+        elif http_method == 'PUT' and LLAMACPP_ENGINE_CONFIG_PATH_RE.search(path):
+            return update_llamacpp_engine_configuration(event, context)
         elif http_method == 'GET' and '/models/format-spec' in path:
             return get_model_format_spec(event, context)
         else:

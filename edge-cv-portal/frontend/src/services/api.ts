@@ -736,6 +736,145 @@ export interface VllmEngineConfigurationUpdateResponse {
   fit_check: VllmFitCheckResult;
 }
 
+// llama.cpp model types (llamacpp-engine-support).
+
+/** One engine setting of `GET /api/v1/models/llamacpp/engine-spec`. */
+export interface LlamaCppEngineSettingSpec {
+  /** `null` for a setting that has no value unless one is given. */
+  default: number | null;
+  type: 'integer';
+  /** True for a setting that accepts `null` as well as an integer. */
+  nullable?: boolean;
+  range: string;
+  description: string;
+}
+
+/** Response of `GET /api/v1/models/llamacpp/engine-spec` (model_import.py). */
+export interface LlamaCppEngineSpec {
+  description: string;
+  settings: Record<string, LlamaCppEngineSettingSpec>;
+  source: {
+    description: string;
+    huggingface_repo: { type: string; format: string; example: string };
+    revision: { type: string; format: string; default: string };
+    model_file: { type: string; format: string; example: string };
+    mmproj_file: { type: string; format: string; example: string };
+  };
+}
+
+/**
+ * The Engine_Configuration of a llama.cpp record (`ctx_size`,
+ * `image_min_tokens`, `image_max_tokens`, `cache_ram_mib`,
+ * `target_gpu_memory_mib`). Every setting is an integer, and
+ * `image_max_tokens` and `target_gpu_memory_mib` may be `null`. Returned on
+ * the model detail response and by the engine-configuration update
+ * (Requirements 10.6, 10.7). A form sends text that is not an integer as it
+ * was typed, so that the API answers with the finding for that setting.
+ */
+export type LlamaCppEngineConfiguration = Record<string, number | string | null>;
+
+/** One file of the Model_File_Set of a llama.cpp record (Requirement 10.4). */
+export interface LlamaCppModelFile {
+  /** `model` for a model file or a shard of a split model, `mmproj` for the vision projector. */
+  role: string;
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+/**
+ * The resolved source of a llama.cpp record (model_import.py
+ * resolve_llamacpp_source, Requirements 10.2 to 10.4): the repository, the
+ * revision as it was asked for, the commit it was resolved to, and the files
+ * at that commit, the model files in shard order and then the projector.
+ */
+export interface LlamaCppModelSource {
+  huggingface_repo: string;
+  requested_revision: string;
+  /** The commit id that `requested_revision` was resolved to. */
+  revision: string;
+  files: LlamaCppModelFile[];
+}
+
+/**
+ * The summary of the GGUF headers of a llama.cpp record's model files
+ * (llamacpp_fit_check.py): the sizes that the Fit_Check adds up. A value
+ * that is not known is left out.
+ */
+export interface LlamaCppGgufSummary {
+  architecture?: string;
+  trained_context?: number;
+  gpu_weights_bytes?: number;
+  host_resident_bytes?: number;
+  host_resident_small_bytes?: number;
+  mmproj_bytes?: number;
+  kv_bytes_per_token?: number;
+  kv_source?: string;
+}
+
+/**
+ * The finding of a llama.cpp Fit_Check (llamacpp_fit_check.py,
+ * Requirement 11.3): whether the model fits the GPU it is sized for, with
+ * the terms behind `fits`. `message` states every term with its number.
+ */
+export interface LlamaCppFitCheckFinding {
+  /** `x86_64_nvidia`. */
+  arch: string;
+  /** `required_bytes <= budget_bytes`. */
+  fits: boolean;
+  /** `target_gpu_memory_mib` in bytes, times the GPU fraction cap. */
+  budget_bytes: number;
+  /** The GPU requirement: the sum of the four terms below. */
+  required_bytes: number;
+  gpu_weights_bytes: number;
+  mmproj_bytes: number;
+  /** The KV cache for `ctx_size` tokens. */
+  kv_bytes: number;
+  overhead_bytes: number;
+  /** The host requirement, stated and not compared with anything. */
+  host_required_bytes: number;
+  /** `measured` | `upper-bound`. */
+  kv_source: string;
+  /** `'thin_margin'` on a finding that fits with less than 1 GiB spare. */
+  warnings: string[];
+  message: string;
+}
+
+/**
+ * Fit_Check result of a llama.cpp record, with the top-level keys of
+ * `VllmFitCheckResult`. Carried on the registration response, on the model
+ * detail response and on the engine-configuration update response
+ * (Requirements 10.9, 11.3, 11.4). `passed` and `warnings` hold one finding;
+ * `unverified` holds none, and `message` says why.
+ */
+export interface LlamaCppFitCheckResult {
+  status: 'passed' | 'warnings' | 'unverified';
+  estimate: {
+    /** The GPU requirement, or `null` when it could not be computed. */
+    total_bytes: number | null;
+    /** `gguf-headers`. */
+    method: string;
+    /** The files whose headers were read, or why none was. */
+    detail: string;
+  };
+  findings: LlamaCppFitCheckFinding[];
+  message: string;
+}
+
+/**
+ * Response of `PUT /api/v1/models/llamacpp/{training_id}/engine-configuration`
+ * (model_import.py update_llamacpp_engine_configuration): the complete
+ * updated configuration, a re-package/publish notice, and the fit-check
+ * result (Requirements 10.7, 10.9). A 400 rejection carries the finding list
+ * as `details.findings` on the thrown ApiError.
+ */
+export interface LlamaCppEngineConfigurationUpdateResponse {
+  training_id: string;
+  engine_configuration: LlamaCppEngineConfiguration;
+  notice: string;
+  fit_check: LlamaCppFitCheckResult;
+}
+
 // Station Quick Setup types (station-quick-setup).
 
 /** Lifecycle state of a Device_Registration (Setup_Status). */
@@ -4413,9 +4552,20 @@ class ApiService {
         supported_architectures?: string[];
       }>;
       published_component?: VllmPublishedComponent;
-      // Stored Engine_Configuration, present for vLLM records only
-      // (models.py get_model, Requirement 1.2).
-      engine_configuration?: VllmEngineConfiguration | null;
+      // Stored Engine_Configuration, present for vLLM records
+      // (models.py get_model, Requirement 1.2) and for llama.cpp records
+      // (llamacpp-engine-support, Requirement 10.9) only.
+      engine_configuration?:
+        | VllmEngineConfiguration
+        | LlamaCppEngineConfiguration
+        | null;
+      // Present for llama.cpp records only (llamacpp-engine-support,
+      // Requirements 10.9, 11.3): the resolved source, the summary of the
+      // GGUF headers (`null` when they were not read) and the Fit_Check
+      // evaluated from the stored configuration and that summary.
+      model_source?: LlamaCppModelSource | null;
+      gguf_summary?: LlamaCppGgufSummary | null;
+      fit_check?: LlamaCppFitCheckResult;
       validation_result?: Record<string, unknown>;
       hyperparameters?: Record<string, unknown>;
       instance_type?: string;
@@ -4555,6 +4705,63 @@ class ApiService {
     engineConfiguration: VllmEngineConfiguration
   ): Promise<VllmEngineConfigurationUpdateResponse> {
     return this.request(`/models/vllm/${trainingId}/engine-configuration`, {
+      method: 'PUT',
+      body: JSON.stringify({ engine_configuration: engineConfiguration }),
+    });
+  }
+
+  // llama.cpp model registration endpoints (llamacpp-engine-support)
+
+  /**
+   * Register a llama.cpp model from the GGUF files of a public Hugging Face
+   * repository (Requirements 10.1 to 10.6). `huggingface_repo` and
+   * `model_file` are required by the API; `model_file` is the model file, or
+   * the first shard of a split model. A 400 rejection carries the complete
+   * finding list, each `{field, value, reason}` as for vLLM, as
+   * `details.findings` on the thrown ApiError; one field can have several
+   * findings. A 503 means that Hugging Face could not be asked, and that no
+   * model was registered.
+   */
+  async registerLlamaCppModel(data: {
+    usecase_id: string;
+    model_name: string;
+    model_version: string;
+    huggingface_repo?: string;
+    revision?: string;
+    model_file?: string;
+    mmproj_file?: string;
+    engine_configuration?: LlamaCppEngineConfiguration;
+    description?: string;
+  }): Promise<{
+    training_id: string;
+    publish_eligible: boolean;
+    model_source: LlamaCppModelSource;
+    fit_check: LlamaCppFitCheckResult;
+  }> {
+    return this.request('/models/llamacpp', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  /** Documented llama.cpp engine settings, defaults, and accepted ranges. */
+  async getLlamaCppEngineSpec(): Promise<LlamaCppEngineSpec> {
+    return this.request('/models/llamacpp/engine-spec');
+  }
+
+  /**
+   * Update the stored Engine_Configuration of a registered llama.cpp model
+   * (Requirement 10.7). Supplied settings are validated against the
+   * registration rules and overlaid onto the stored configuration; a 400
+   * rejection carries the per-field finding list as `details.findings` on
+   * the thrown ApiError. The change takes effect only after the model is
+   * packaged and published again.
+   */
+  async updateLlamaCppEngineConfiguration(
+    trainingId: string,
+    engineConfiguration: LlamaCppEngineConfiguration
+  ): Promise<LlamaCppEngineConfigurationUpdateResponse> {
+    return this.request(`/models/llamacpp/${trainingId}/engine-configuration`, {
       method: 'PUT',
       body: JSON.stringify({ engine_configuration: engineConfiguration }),
     });

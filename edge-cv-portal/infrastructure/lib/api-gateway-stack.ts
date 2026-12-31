@@ -641,6 +641,28 @@ export class ApiGatewayStack extends cdk.NestedStack {
       authorizationType: apigateway.AuthorizationType.COGNITO,
     });
 
+    // llama.cpp model registration (llamacpp-engine-support)
+    const modelLlamaCppResource = modelsResource.addResource('llamacpp');
+    modelLlamaCppResource.addMethod('POST', modelImportIntegration, {
+      authorizer,
+      authorizationType: apigateway.AuthorizationType.COGNITO,
+    });
+
+    const modelLlamaCppEngineSpecResource = modelLlamaCppResource.addResource('engine-spec');
+    modelLlamaCppEngineSpecResource.addMethod('GET', modelImportIntegration, {
+      authorizer,
+      authorizationType: apigateway.AuthorizationType.COGNITO,
+    });
+
+    // Engine-configuration editing of a registered llama.cpp model
+    const modelLlamaCppTrainingResource = modelLlamaCppResource.addResource('{training_id}');
+    const modelLlamaCppEngineConfigResource =
+      modelLlamaCppTrainingResource.addResource('engine-configuration');
+    modelLlamaCppEngineConfigResource.addMethod('PUT', modelImportIntegration, {
+      authorizer,
+      authorizationType: apigateway.AuthorizationType.COGNITO,
+    });
+
     const modelConvertResource = modelsResource.addResource('convert');
     modelConvertResource.addMethod('POST', modelConverterIntegration, {
       authorizer,

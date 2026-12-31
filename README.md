@@ -77,7 +77,7 @@ DDA provides real-time defect detection capabilities for manufacturing quality c
 | **Devices** | Register devices with a one-line setup command (Add Device) and monitor IoT Greengrass devices |
 | **Settings** | Portal configuration, Data Accounts, Build Infrastructure and Assistant settings (PortalAdmin only) |
 | **Assistant** | Chat panel on every page: answers from the User Guide, looks things up and proposes changes that the user confirms, as the signed-in user |
-| **MCP Server** | Model Context Protocol endpoint for MCP clients such as Kiro: 187 tools, of which the 98 mutating ones are offered only after an administrator turns them on |
+| **MCP Server** | Model Context Protocol endpoint for MCP clients such as Kiro: 190 tools, of which the 100 mutating ones are offered only after an administrator turns them on |
 
 ## Agentic Operations
 
@@ -89,7 +89,7 @@ DDA can be operated by AI agents as well as through its web pages. The Portal ha
 |---|---|---|---|
 | **What it is** | A chat panel on every Portal page, for every role except DataLabeler-only accounts | An MCP endpoint of the Portal: one URL for every tool, and one per view (data, models, devices, workflows, admin) | An MCP endpoint (`POST /mcp`) of the LocalServer on an edge device |
 | **How you use it** | Open the panel and ask; it answers with the Bedrock model chosen under Settings → Bedrock Configuration | Connect an MCP client and sign in with your Portal account through the Portal's Cognito user pool (remote OAuth; no stdio package) | Connect an MCP client through a port forward, which works on every device, or, if the device has token authentication (TLS on port 5443), over the device's network ([Connect to the device](docs/edge-mcp-server.md#connect-to-the-device)) |
-| **Tools** | The Portal MCP server's tool catalog, called inside the Portal as you, plus the User Guide (answers cite the section used) and the next step on the end-to-end path | 187: 89 read-only and 98 mutating (they create, change or delete something), 31 of them destructive | 73: 47 read-only and 26 mutating, 14 of them destructive |
+| **Tools** | The Portal MCP server's tool catalog, called inside the Portal as you, plus the User Guide (answers cite the section used) and the next step on the end-to-end path | 190: 90 read-only and 100 mutating (they create, change or delete something), 31 of them destructive | 73: 47 read-only and 26 mutating, 14 of them destructive |
 | **Changes** | Non-destructive changes only, each shown as a card you confirm before it runs; destructive tools (deletions, cancellations, deployments and the like) are never proposed | Mutating tools are listed and accepted only while an administrator has `mcpMutatingToolsEnabled` on; a destructive one also needs its target repeated in `confirm` | Mutating tools are listed and accepted only while `McpMutatingToolsEnabled` is on, and accepted only for a local sign-in with the Operator, UseCaseAdmin or PortalAdmin role; a destructive one also needs `confirm` |
 | **By default** | On, with its actions on | Deployed with the Portal, mutating tools off | Off on every device |
 | **Recorded in** | Portal Audit Logs, channel **Assistant** | Portal Audit Logs, channel **MCP** | The device's LocalServer log (`mcp.access` records) |
