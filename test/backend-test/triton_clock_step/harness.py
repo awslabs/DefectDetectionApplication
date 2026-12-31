@@ -19,8 +19,14 @@ it; run-scenario.sh starts it in a container of a LocalServer backend image.
 
 It hosts Triton in this process through the EdgeML SDK, as the LocalServer
 backend does, loads the Python backend model `slow` and runs it RUNS times,
-with GAP_S seconds between two runs. What it does to a run, by environment
-variable (each a comma-separated list of run numbers):
+with GAP_S seconds between two runs. MODEL names another model of the
+repository: `model-a`, an ensemble of the two Python backend models
+`base_model-a` and `marshal_model-a`, as a model component on a device is.
+STUB_OF then names the step whose stub process the run is about; without it
+the first stub process is taken.
+
+What it does to a run, by environment variable (each a comma-separated list
+of run numbers):
 
   STEP_AT    the run is made while the deadlines that this process computes
              are too early by STEP_MS milliseconds (clockstep.c, preloaded;
@@ -37,6 +43,12 @@ variable (each a comma-separated list of run numbers):
              this process first unless FREEZE_STUB_FIRST=1: the machine was
              held up, and the stub is as healthy as before.
   RELOAD_AT  the model is unloaded and loaded again before the run.
+
+AUTO_RELOAD=1 runs the model as the LocalServer backend does: through the
+backend's own TritonEdgeClient, with the backend's trace listener. The backend
+then loads the model again by itself after its stub was ended
+(dda_triton/stub_reload.py), and its log lines are printed. The backend is
+taken from BACKEND_DIR, the image's own in / unless set.
 
 It prints one line per run. QUIET=1 leaves the lines of completed runs out.
 At the end it prints the times of the completed runs. The SDK prints its
@@ -55,7 +67,8 @@ import numpy as np
 from panorama import mlops
 from panorama import trace
 
-MODEL = "slow"
+MODEL = os.environ.get("MODEL", "slow")
+STUB_OF = os.environ.get("STUB_OF", "")
 STUB = "triton_python_backend_stub"
 
 
@@ -67,23 +80,32 @@ def numbers(name):
     return set(int(x) for x in os.environ.get(name, "").split(",") if x)
 
 
-def stub_pids():
+def stub_pids(of=""):
+    """The stub processes, or those of the model `of`: the command line of a
+    stub holds the path of its model.py."""
     found = []
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
         try:
             with open("/proc/%s/cmdline" % entry, "rb") as fh:
-                argv0 = fh.read().split(b"\0")[0].decode("utf-8", "replace")
+                argv = fh.read().decode("utf-8", "replace").split("\0")
         except OSError:
             continue
-        if os.path.basename(argv0) == STUB:
-            found.append(int(entry))
+        # The stub comes first, or after an emulator when the image is of
+        # another architecture than the host (binfmt_misc).
+        if not any(os.path.basename(arg) == STUB for arg in argv[:3]):
+            continue
+        if of and not any("/%s/" % of in arg for arg in argv):
+            continue
+        found.append(int(entry))
     return sorted(found)
 
 
 # The SDK's own console listener prints its trace lines. A listener written
-# in Python would be called while the interpreter shuts down.
+# in Python would be called while the interpreter shuts down; with the
+# backend's listener of AUTO_RELOAD the process therefore ends without that
+# (the last lines of this file).
 trace.add_console_trace_listener()
 trace.set_trace_level(trace.TraceLevel.Warning)
 
@@ -93,7 +115,28 @@ if os.environ.get("CLOCKSTEP_SO"):
     shim.clockstep_arm.argtypes = [ctypes.c_long]
     shim.clockstep_timeouts.restype = ctypes.c_long
 
-server = mlops.create_triton_inference_server(sys.argv[1], "/opt/tritonserver")
+backend_listener = None
+if os.environ.get("AUTO_RELOAD", "0") == "1":
+    # As app.py does: the process's one TritonEdgeClient, and the backend's
+    # trace listener, which hands the error of a model call to the reloader.
+    import logging
+    import shutil
+    import tempfile
+    sys.path.insert(0, os.environ.get("BACKEND_DIR", "/"))
+    logging.basicConfig(stream=sys.stdout, level=logging.INFO,
+                        format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+    from dda_triton.triton_edge_client import TritonEdgeClient
+    from utils.edgemlsdk_trace_listener import EdgeMLSdkLoggingTraceListener
+    # The backend keeps a model's lock beside the model repository
+    # (dda_triton/model_locks.py). The repository of the command line may be
+    # mounted read-only, so the server gets a copy that can have a neighbour.
+    repository = shutil.copytree(sys.argv[1], os.path.join(
+        tempfile.mkdtemp(prefix="triton-clock-step-"), "triton_model_repo"))
+    server = TritonEdgeClient(repository, "/opt/tritonserver").triton_instance
+    backend_listener = EdgeMLSdkLoggingTraceListener()
+    trace.add_trace_listener(backend_listener)
+else:
+    server = mlops.create_triton_inference_server(sys.argv[1], "/opt/tritonserver")
 
 
 def wait_ready(seconds=60):
@@ -107,17 +150,24 @@ def wait_ready(seconds=60):
 
 
 def one(i):
-    request = mlops.create_triton_request(server, MODEL)
-    tensor = request.get_input(request.get_input_tensor_index("INPUT0"))
-    data = tensor.array()
-    data[0, :] = float(i)
-    t0 = time.monotonic()
+    started = time.monotonic()
     try:
+        # What the backend's emltriton element does before every call: a
+        # model that is not READY takes no request. The SDK reads the model's
+        # inputs when it creates a request, and ends the process when the
+        # model is unloaded or still loading.
+        if server.get_model_status(MODEL) != "READY":
+            return False, (time.monotonic() - started) * 1000.0
+        request = mlops.create_triton_request(server, MODEL)
+        tensor = request.get_input(request.get_input_tensor_index("INPUT0"))
+        data = tensor.array()
+        data[0, :] = float(i)
+        t0 = time.monotonic()
         server.process_request(request)
         out = request.get_output(request.get_output_tensor_index("OUTPUT0")).array()
         return bool(np.all(out == 2.0 * i)), (time.monotonic() - t0) * 1000.0
     except Exception:  # noqa: BLE001 - every failure of a run is reported
-        return False, (time.monotonic() - t0) * 1000.0
+        return False, (time.monotonic() - started) * 1000.0
 
 
 def later(command):
@@ -137,6 +187,7 @@ hold_s = float(os.environ.get("HOLD_S", "2.5"))
 delay_s = float(os.environ.get("DELAY_MS", "10")) / 1000.0
 stub_first = os.environ.get("FREEZE_STUB_FIRST", "0") == "1"
 completed = failed = 0
+last_failed = None
 times = []
 for i in range(1, total + 1):
     notes = []
@@ -145,20 +196,21 @@ for i in range(1, total + 1):
         time.sleep(3)
         server.load_model(MODEL)
         log("model unloaded and loaded again: %s, stub process %s" % (wait_ready(), stub_pids()))
-    pids = stub_pids()
+    pids = stub_pids(STUB_OF)
+    whose = (" of " + STUB_OF) if STUB_OF else ""
     armed = shim is not None and i in step_at
     cut_short = shim.clockstep_timeouts() if armed else 0
     if i in stall_at and pids:
-        notes.append("stub %d stopped for %.1f s" % (pids[0], hold_s))
+        notes.append("stub %d%s stopped for %.1f s" % (pids[0], whose, hold_s))
         later("sleep %f; kill -STOP %d; sleep %f; kill -CONT %d" % (delay_s, pids[0], hold_s, pids[0]))
     if i in kill_at and pids:
-        notes.append("stub %d killed" % pids[0])
+        notes.append("stub %d%s killed" % (pids[0], whose))
         later("sleep %f; kill -KILL %d" % (delay_s, pids[0]))
     if i in freeze_at and pids:
         me = os.getpid()
         order = (pids[0], me) if stub_first else (me, pids[0])
-        notes.append("stub %d and this process stopped for %.1f s, %s continued first" % (
-            pids[0], hold_s, "the stub" if stub_first else "this process"))
+        notes.append("stub %d%s and this process stopped for %.1f s, %s continued first" % (
+            pids[0], whose, hold_s, "the stub" if stub_first else "this process"))
         later("sleep %f; kill -STOP %d %d; sleep %f; kill -CONT %d; kill -CONT %d" % (
             delay_s, pids[0], me, hold_s, order[0], order[1]))
     if armed:
@@ -175,9 +227,11 @@ for i in range(1, total + 1):
             log("run %d completed in %.0f ms%s" % (i, dt, note))
     else:
         failed += 1
+        last_failed = i
         log("run %d FAILED after %.0f ms%s" % (i, dt, note))
     time.sleep(gap)
-log("done: %d completed, %d failed of %d; stub process %s" % (completed, failed, total, stub_pids()))
+log("done: %d completed, %d failed of %d, last failed run: %s; stub process %s" % (
+    completed, failed, total, last_failed if last_failed is not None else "none", stub_pids()))
 if len(times) > 1:
     ordered = sorted(times[1:])  # the first run loads the model's code
     log("time of a completed run in ms: median %.3f, 95th percentile %.3f, maximum %.3f (%d runs)" % (
@@ -187,6 +241,15 @@ if len(times) > 1:
 server.unload_model(MODEL)
 time.sleep(4)
 log("model unloaded, stub process %s" % stub_pids())
+if backend_listener is not None:
+    TritonEdgeClient.get_instance().triton_instance = None
 del server
 mlops.release_triton_inference_servers()
 log("server released")
+if backend_listener is not None:
+    # The SDK keeps the backend's listener, a Python object, and the SDK of a
+    # Triton 2.63.0 image ends the process when the listener is removed. What
+    # the exit status reports has run by now, so the process ends here,
+    # before the interpreter is taken down under the listener.
+    sys.stdout.flush()
+    os._exit(0)
