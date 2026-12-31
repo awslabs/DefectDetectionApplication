@@ -1,0 +1,10 @@
+name: "base_model-a"
+backend: "python"
+max_batch_size: 0
+input [
+  { name: "INPUT0" data_type: TYPE_FP32 dims: [ 1, 1024 ] }
+]
+output [
+  { name: "OUTPUT0" data_type: TYPE_FP32 dims: [ 1, 1024 ] }
+]
+instance_group [ { kind: KIND_CPU count: 1 } ]

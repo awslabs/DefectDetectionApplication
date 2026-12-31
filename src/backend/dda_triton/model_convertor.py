@@ -66,6 +66,15 @@ try:
 except Exception as _exc:  # noqa: BLE001
     model_status_records = None
     _IMPORT_ERRORS["model_status_records"] = _exc
+# The model-control listener's names in the helper. A helper that lacks them
+# leaves every request at the device API, as before.
+_CHOOSE_BACKEND_ERROR = None
+try:
+    from dda_triton.model_autostart_utils import CONTROL_HEADERS, choose_backend
+except Exception as _exc:  # noqa: BLE001
+    CONTROL_HEADERS = {}
+    choose_backend = None
+    _CHOOSE_BACKEND_ERROR = _exc
 _IMPORT_CONSEQUENCE = {
     "model_locks": "publishing without the model lock",
     "repo_entries": "skipping the hidden-directory sweep",
@@ -106,6 +115,11 @@ START_MODEL_READY_TIMEOUT_S = 120
 START_MODEL_POLL_INTERVAL_S = 3
 START_MODEL_BACKOFF_S = 5
 
+#: The headers of every request to the backend: the control header lets the
+#: model-control listener serve it, and the device API ignores it.
+REQUEST_HEADERS = {"accept": "application/json"}
+REQUEST_HEADERS.update(CONTROL_HEADERS)
+
 #: How long a changed publish waits for the model's exclusive lock (design D9).
 PUBLISH_LOCK_WAIT_S = 300
 PUBLISH_LOCK_POLL_S = 1
@@ -137,7 +151,7 @@ def _get_triton_model_state(model_name, host="localhost", port=5000, timeout=10)
     """
     try:
         url = f"http://{host}:{port}/feature-configurations"
-        response = requests.get(url, headers={"accept": "application/json"}, timeout=timeout)
+        response = requests.get(url, headers=REQUEST_HEADERS, timeout=timeout)
         if response.status_code != 200:
             return None
         for entry in response.json() or []:
@@ -181,7 +195,7 @@ def _final_model_entry(model_name, host="localhost", port=5000, timeout=10):
     ``/feature-configurations``; ``(None, None)`` on any error."""
     try:
         url = f"http://{host}:{port}/feature-configurations"
-        response = requests.get(url, headers={"accept": "application/json"}, timeout=timeout)
+        response = requests.get(url, headers=REQUEST_HEADERS, timeout=timeout)
         if response.status_code != 200:
             return None, None
         for entry in response.json() or []:
@@ -201,6 +215,7 @@ def start_model_detailed(
     max_attempts=START_MODEL_MAX_ATTEMPTS,
     ready_timeout=START_MODEL_READY_TIMEOUT_S,
     backoff=START_MODEL_BACKOFF_S,
+    server_waiter=None,
 ):
     """Ask LocalServer to load ``model_name`` and verify it reaches READY.
 
@@ -211,6 +226,7 @@ def start_model_detailed(
     sibling model component's start (each model component starts its own model
     independently). Returns a :data:`StartOutcome`; on not-ready it carries the
     last observed state and the reason the Startup records (design D5).
+    ``server_waiter`` replaces ``wait_for_server`` for the wait for the port.
     """
     started = time.monotonic()
     observed = {"state": None}
@@ -245,12 +261,12 @@ def start_model_detailed(
             )
         return StartOutcome(False, state, reason, failure_reason, attempts, elapsed, reachable)
 
-    if not wait_for_server(host, port, "StartModel"):
+    if not (server_waiter or wait_for_server)(host, port, "StartModel"):
         logging.error(f"StartModel: {host}:{port} is not reachable; cannot start {model_name}")
         return outcome(False, 0, False)
 
     url = f"http://{host}:{port}/feature-configurations/models/{model_name}/start"
-    headers = {"accept": "application/json"}
+    headers = REQUEST_HEADERS
     last_http = None
     attempts = 0
 
@@ -286,7 +302,7 @@ def start_model_detailed(
         else:
             logging.error(
                 f"StartModel: attempt {attempt}/{max_attempts} failed with status "
-                f"{response.status_code}: {response.text}"
+                f"{response.status_code}: {str(response.text)[:200]}"
             )
         if attempt < max_attempts:
             time.sleep(backoff)
@@ -1290,6 +1306,25 @@ def _report_not_ready(model_name, model_version, outcome, startup_started_epoch)
         )
 
 
+def _backend_arguments():
+    """The keyword arguments of :func:`start_model_detailed` for the endpoint
+    that the helper's ``choose_backend`` gives: the model-control listener or
+    the device API, whose port it has already waited for, or neither, which
+    gives the outcome and the reason of a backend that was not reachable.
+    ``{}``, after one WARNING, when the helper lacks ``choose_backend``."""
+    if choose_backend is None:
+        logging.warning(
+            f"StartModel: the helper on this device cannot look for the model-control listener "
+            f"({_CHOOSE_BACKEND_ERROR}); using the device API at localhost:5000"
+        )
+        return {}
+    endpoint = choose_backend("StartModel", waiter=wait_for_server)
+    if endpoint is None:
+        return {"server_waiter": lambda *_args, **_kwargs: False}
+    return {"host": endpoint.host, "port": endpoint.port,
+            "server_waiter": lambda *_args, **_kwargs: True}
+
+
 def main(argv=None):
     signal.signal(signal.SIGTERM, _sigterm_exit)
     args = parser.parse_args(argv)
@@ -1324,7 +1359,7 @@ def main(argv=None):
         return 1
     logging.info("Model converted successfully")
     try:
-        outcome = start_model_detailed(model_name)
+        outcome = start_model_detailed(model_name, **_backend_arguments())
         if outcome.ready:
             if model_status_records is not None:
                 model_status_records.clear_load_outcome(model_name)

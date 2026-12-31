@@ -28,6 +28,7 @@
 import logging
 logger = logging.getLogger(__name__)
 from panorama import trace
+from dda_triton import stub_reload
 from utils.edgemlsdk_trace_levels import is_per_call_trace
 # Python implementation of ITraceListener
 # Python <--> C
@@ -39,6 +40,10 @@ class EdgeMLSdkLoggingTraceListener(trace.TraceListener):
         # file protocol is multithreaded, only one log should be sent.
         if level == trace.TraceLevel.Error.value:
             logger.error(f'[{message_file}:{line}] {message}')
+            # The error of a model call that names an ended stub process:
+            # the model is loaded again (triton-python-stub-clock-step-crash).
+            # This runs inside the SDK's tracer, so the call only queues.
+            stub_reload.note_trace(message_file, message)
         elif level == trace.TraceLevel.Warning.value:
             logger.warning(f'[{message_file}:{line}] {message}')
         elif level == trace.TraceLevel.Info.value:

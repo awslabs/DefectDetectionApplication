@@ -71,6 +71,13 @@ try:
 except Exception as _exc:  # noqa: BLE001
     model_status_records = None
     _IMPORT_ERRORS["model_status_records"] = _exc
+# The model-control listener's names in the helper. A helper that lacks them
+# leaves every request at the device API, as before.
+try:
+    from dda_triton.model_autostart_utils import CONTROL_HEADERS, choose_backend
+except Exception:  # noqa: BLE001
+    CONTROL_HEADERS = {}
+    choose_backend = None
 
 parser = argparse.ArgumentParser(description=" Script converts model to Triton format")
 parser.add_argument("--model_name", help="Model name")
@@ -89,6 +96,11 @@ HTTP_TIMEOUT_S = 10
 
 BACKEND_HOST = "localhost"
 BACKEND_PORT = 5000
+
+#: The headers of every request to the backend: the control header lets the
+#: model-control listener serve it, and the device API ignores it.
+REQUEST_HEADERS = {"accept": "application/json"}
+REQUEST_HEADERS.update(CONTROL_HEADERS)
 
 _NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
 _IN_FLIGHT = ("LOADING", "UNLOADING")
@@ -125,7 +137,7 @@ def stop_model(model_name, http=None, host=BACKEND_HOST, port=BACKEND_PORT):
     """Ask the backend to unload ``model_name``. True on HTTP 200."""
     http = http or requests
     url = f"http://{host}:{port}/feature-configurations/models/{model_name}/stop"
-    headers = {"accept": "application/json"}
+    headers = REQUEST_HEADERS
     try:
         response = http.get(url, headers=headers, timeout=HTTP_TIMEOUT_S)
     except Exception as e:  # noqa: BLE001
@@ -147,7 +159,7 @@ def read_state(model_name, http=None, host=BACKEND_HOST, port=BACKEND_PORT):
     http = http or requests
     url = f"http://{host}:{port}/feature-configurations"
     try:
-        response = http.get(url, headers={"accept": "application/json"}, timeout=HTTP_TIMEOUT_S)
+        response = http.get(url, headers=REQUEST_HEADERS, timeout=HTTP_TIMEOUT_S)
         if response.status_code != 200:
             logging.debug(f"Release {model_name}: state read answered {response.status_code}")
             return None
@@ -164,17 +176,29 @@ def release_model(model_name, repo=TRITON_MODEL_DIR, http=None, clock=None, slee
                   server_waiter=None, lock_dir=None, records_dir=None,
                   host=BACKEND_HOST, port=BACKEND_PORT):
     """Remove ``model_name``'s repository entries unless a load of it is in
-    flight. Returns ``"removed"`` or ``"skipped"``."""
+    flight. Returns ``"removed"`` or ``"skipped"``.
+
+    A caller that passes no ``server_waiter`` and leaves ``host`` and
+    ``port`` at their defaults gets the endpoint of the helper's
+    ``choose_backend``: the model-control listener, else the device API."""
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
-    server_waiter = server_waiter or wait_for_server
     warned = set()
     m = model_name
+
+    if (server_waiter is None and host == BACKEND_HOST and port == BACKEND_PORT
+            and choose_backend is not None):
+        endpoint = choose_backend("StopModel", waiter=wait_for_server)
+        reachable = endpoint is not None
+        if endpoint is not None:
+            host, port = endpoint.host, endpoint.port
+    else:
+        server_waiter = server_waiter or wait_for_server
+        reachable = bool(server_waiter(host, port, "StopModel"))
 
     def state_now():
         return read_state(m, http=http, host=host, port=port)
 
-    reachable = bool(server_waiter(host, port, "StopModel"))
     started = clock()
     deadline = started + RELEASE_WAIT_S
     if lock_dir is None and model_locks is not None:
