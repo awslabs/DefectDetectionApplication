@@ -1407,10 +1407,11 @@ The user pool's two app clients, `dda-portal-client` and
 `dda-portal-mcp-client`, name the attributes they can write: `email`,
 `given_name` and `family_name`. A signed-in user can change these three on
 their own account, and the sign-in page sends the two names with a first
-password when the account lacks them. `custom:role` and `custom:groups` are
-written by the User Manager, with the portal's AWS credentials. On a deployment
-with SSO the two clients also list `custom:role` and `custom:groups`, because
-Amazon Cognito sets the attributes that the SAML provider maps through the
+password when the account lacks them. `custom:role` is written by the User
+Manager, with the portal's AWS credentials, and no code of the portal writes
+`custom:groups`. On a deployment with SSO, a client that lists the SAML
+provider has no such list and can write every attribute of the user pool, so
+Amazon Cognito can set the attributes that the provider maps through the
 client when a user signs in through the provider (see
 [SSO_SETUP.md](infrastructure/SSO_SETUP.md)).
 

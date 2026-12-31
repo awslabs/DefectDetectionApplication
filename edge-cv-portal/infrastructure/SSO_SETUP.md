@@ -84,10 +84,12 @@ its dry run lists every account with the role it would get, which is the
 account's `custom:role` attribute, or `Viewer` without one. Review each role
 before you apply the plan.
 
-With SSO enabled, the portal's two app clients can write `custom:role` and
-`custom:groups` beside `email`, `given_name` and `family_name`, because Amazon
-Cognito sets the attributes mapped above through the client when a user signs
-in through the provider. Run an SSO deployment with registry enforcement on.
+With SSO enabled, an app client that lists the provider has no list of the
+attributes it can write and can write every attribute of the user pool, so
+Amazon Cognito can set the attributes mapped above through it when a user
+signs in through the provider. The clients of a portal without SSO name
+`email`, `given_name` and `family_name`. Run an SSO deployment with registry
+enforcement on.
 
 ## Deployment Steps
 
