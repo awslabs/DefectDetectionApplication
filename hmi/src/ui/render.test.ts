@@ -3,8 +3,10 @@
  * target (`api/base.ts`) and which Session_Token its image URLs carry.
  *
  * Covered: the login form naming the LocalServer `host:port` the credentials
- * are posted to, the ignored-`?api=` notice, and image URLs carrying `token=`
- * only for the origin that issued the stored session.
+ * are posted to, the ignored-`?api=` notice, image URLs carrying `token=`
+ * only for the origin that issued the stored session, and the header's
+ * Sign out control, which shows while a session is stored for the
+ * LocalServer in use.
  *
  * @vitest-environment jsdom
  */
@@ -153,5 +155,97 @@ describe("image URLs and the session origin", () => {
     render(displayedRunState());
 
     expect(capturedSrc(root).searchParams.get("token")).toBe("tok-A");
+  });
+});
+
+describe("sign-out control", () => {
+  /** A renderer that counts the sign-outs it is asked for. */
+  function mountCounting(): {
+    root: HTMLElement;
+    render: (state: AppState) => void;
+    signOuts: () => number;
+  } {
+    document.body.replaceChildren();
+    const root = document.createElement("div");
+    document.body.append(root);
+    let count = 0;
+    const renderer = createRenderer(root, {
+      onLoginSubmit: () => undefined,
+      onSelectRegistration: () => undefined,
+      onHistorySelect: () => undefined,
+      onReturnToLive: () => undefined,
+      onSignOut: () => {
+        count += 1;
+      },
+    });
+    return { root, render: (state) => renderer.render(state), signOuts: () => count };
+  }
+
+  function signOutButton(root: HTMLElement): HTMLButtonElement {
+    return one(root, ".header .sign-out") as HTMLButtonElement;
+  }
+
+  it("is hidden while no session is stored", () => {
+    const { root, render } = mountCounting();
+    render(initialState("app"));
+
+    expect(visible(signOutButton(root))).toBe(false);
+  });
+
+  it("shows in the header while a session is stored for the LocalServer in use", () => {
+    saveSession({ token: "tok", expiresAt: 9e9 });
+    const { root, render } = mountCounting();
+    render(displayedRunState());
+
+    const button = signOutButton(root);
+    expect(visible(button)).toBe(true);
+    expect(button.textContent).toBe("Sign out");
+    expect(button.type).toBe("button");
+    // After the connection badge, as the header's last item.
+    expect(one(root, ".header").lastElementChild).toBe(button);
+    expect(button.previousElementSibling).toBe(one(root, ".connection-badge"));
+  });
+
+  it("is hidden while the stored session belongs to another LocalServer", () => {
+    saveSession({ token: "tok-A", expiresAt: 9e9, origin: STATION_A });
+    setApiBase(STATION_B);
+    const { root, render } = mountCounting();
+    render(initialState("app"));
+
+    expect(visible(signOutButton(root))).toBe(false);
+  });
+
+  it("follows the stored session from one render to the next", () => {
+    const { root, render } = mountCounting();
+    render(initialState("app"));
+    expect(visible(signOutButton(root))).toBe(false);
+
+    saveSession({ token: "tok", expiresAt: 9e9 });
+    render(initialState("app"));
+    expect(visible(signOutButton(root))).toBe(true);
+
+    localStorage.clear();
+    render(initialState("app"));
+    expect(visible(signOutButton(root))).toBe(false);
+  });
+
+  it("asks for the sign-out once for each click", () => {
+    saveSession({ token: "tok", expiresAt: 9e9 });
+    const { root, render, signOuts } = mountCounting();
+    render(initialState("app"));
+
+    signOutButton(root).click();
+    expect(signOuts()).toBe(1);
+    signOutButton(root).click();
+    expect(signOuts()).toBe(2);
+  });
+
+  it("does nothing on a click when the page gave no sign-out", () => {
+    saveSession({ token: "tok", expiresAt: 9e9 });
+    const { root, render } = mount();
+    render(initialState("app"));
+
+    expect(() => signOutButton(root).click()).not.toThrow();
+    expect(visible(signOutButton(root))).toBe(true);
   });
 });

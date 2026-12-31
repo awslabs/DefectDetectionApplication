@@ -98,6 +98,11 @@ button { font: inherit; cursor: pointer; }
 .triple-kiosk .connection-badge.disconnected { color: #ff8b8b; }
 .triple-kiosk .connection-last-update,
 .triple-kiosk .stale-badge { display: block; font-size: 13px; font-weight: 400; color: #ffd166; }
+/* Sign out: shown while a session is stored for the LocalServer in use. */
+.triple-kiosk .sign-out {
+  flex: none; font-size: 15px; padding: 6px 10px; border-radius: 8px; white-space: nowrap;
+  background: #0f1216; color: inherit; border: 1px solid #3a4048;
+}
 
 /* ---- Main band: three Inspection_Slots (Requirements 5.1, 6.2) ---- */
 .triple-kiosk .main {

@@ -14,7 +14,8 @@
  *  - A non-blocking, dismissible notice naming a `?api=` host that was
  *    ignored (`api/base.ts`).
  *  - Header: workflow name + displayed run's start time (6.3), connection
- *    badge with last-update time (8.1), in-progress indicator (3.3).
+ *    badge with last-update time (8.1), in-progress indicator (3.3), and a
+ *    Sign out control while a session is stored for the LocalServer in use.
  *  - Verdict panel: icon + word (never color alone, 4.2) at ≥ 48 px via
  *    clamp (6.2), confidence (4.3), truncated generated text with indicator
  *    (4.4), finished time (4.6), failed-run and no-verdict states (4.5, 4.7,
@@ -51,6 +52,8 @@ export interface RenderCallbacks {
   onSelectRegistration(registrationId: string): void;
   onHistorySelect(executionId: string): void;
   onReturnToLive(): void;
+  /** The header's Sign out control was activated. */
+  onSignOut?(): void;
 }
 
 export interface Renderer {
@@ -146,6 +149,10 @@ button { font: inherit; cursor: pointer; }
 .connection-badge.connected { color: #57d98a; }
 .connection-badge.disconnected { color: #ff8b8b; }
 .connection-last-update { display: block; font-size: 13px; font-weight: 400; color: #aab2bd; }
+.sign-out {
+  flex: none; font-size: 16px; padding: 6px 10px; border-radius: 8px; white-space: nowrap;
+  background: #0f1216; color: inherit; border: 1px solid #3a4048;
+}
 
 /* ---- Main band (Requirement 6.1) ---- */
 .main {
@@ -381,7 +388,20 @@ export function createRenderer(root: HTMLElement, callbacks: RenderCallbacks): R
   const connectionWord = el("span", undefined, "\u25CF CONNECTED");
   const connectionLastUpdate = el("span", "connection-last-update");
   connectionBadge.append(connectionWord, connectionLastUpdate);
-  header.append(workflowName, workflowSelect, runStarted, inProgressBadge, connectionBadge);
+  // Shown while a session is stored for the LocalServer in use (see render).
+  const signOutButton = el("button", "sign-out hidden", "Sign out");
+  signOutButton.type = "button";
+  signOutButton.addEventListener("click", () => {
+    callbacks.onSignOut?.();
+  });
+  header.append(
+    workflowName,
+    workflowSelect,
+    runStarted,
+    inProgressBadge,
+    connectionBadge,
+    signOutButton,
+  );
 
   // ---- kiosk: main band ----
   const main = el("main", "main");
@@ -588,6 +608,9 @@ export function createRenderer(root: HTMLElement, callbacks: RenderCallbacks): R
     loginScreen.classList.toggle("hidden", !onLogin);
     kiosk.classList.toggle("hidden", onLogin);
     renderApiTarget(onLogin);
+    // A device with local login disabled stores no session, so it shows no
+    // Sign out control.
+    signOutButton.classList.toggle("hidden", loadSession() === null);
     if (onLogin) {
       loginError.textContent =
         state.auth.loginError === "disabled"

@@ -19,8 +19,9 @@
  *    the run-level verdict once at run level (5.6, 5.11) as an icon plus a
  *    distinct word at the stylesheet's ≥32 px size (5.5, 6.4); the
  *    in-progress indicator (3.4); the connection indicator with the
- *    last-successful-update time (8.1, 8.4); and the stale-data indicator
- *    (3.9).
+ *    last-successful-update time (8.1, 8.4); the stale-data indicator
+ *    (3.9); and a Sign out control while a session is stored for the
+ *    LocalServer in use.
  *  - **Three Inspection_Slots** (5.1, 5.2, 5.3, 5.4): all three rendered
  *    simultaneously, each with its slot identifier, its own per-Inspection
  *    verdict, and the labeled ANNOTATED and ORIGINAL panels side by side —
@@ -50,6 +51,7 @@
  */
 
 import { getApiAddress, getApiBaseNotice } from "../api/base";
+import { loadSession } from "../auth/session";
 import { formatDateTime, formatTime } from "../logic/format";
 import { createPanelImageLoader } from "./images";
 import type { HistoryEntry } from "./history";
@@ -117,6 +119,8 @@ export const TRIPLE_MESSAGES = {
   /** Precedes the LocalServer `host:port` the login form posts to. */
   loginTarget: "Signing in to",
   loginSubmit: "Sign in",
+  /** The header's control that ends the stored session. */
+  signOut: "Sign out",
   /** Hides the ignored-`?api=` notice (`api/base.ts` `getApiBaseNotice`). */
   dismissNotice: "Dismiss",
   loginDisabled: "Local login is disabled on this device.",
@@ -145,6 +149,8 @@ export interface TripleRenderCallbacks {
   onHistorySelect(executionId: string): void;
   /** The return-to-live control was activated (Requirement 7.5). */
   onReturnToLive(): void;
+  /** The header's Sign out control was activated. */
+  onSignOut?(): void;
 }
 
 /**
@@ -404,6 +410,12 @@ export function createTripleRenderer(
   const connectionLastUpdate = el("span", "connection-last-update");
   const staleBadge = el("span", "stale-badge hidden", TRIPLE_MESSAGES.stale);
   connectionBadge.append(connectionWord, connectionLastUpdate, staleBadge);
+  // Shown while a session is stored for the LocalServer in use (renderHeader).
+  const signOutButton = el("button", "sign-out hidden", TRIPLE_MESSAGES.signOut);
+  signOutButton.type = "button";
+  signOutButton.addEventListener("click", () => {
+    callbacks.onSignOut?.();
+  });
   header.append(
     workflowName,
     runTiming,
@@ -411,6 +423,7 @@ export function createTripleRenderer(
     runVerdict.root,
     inProgressBadge,
     connectionBadge,
+    signOutButton,
   );
 
   // ---- kiosk shell: main band with the three Inspection_Slots ----
@@ -641,6 +654,10 @@ export function createTripleRenderer(
         ? `last update ${formatTime(state.connection.lastSuccessfulUpdate / 1000)}`
         : "";
     toggleHidden(staleBadge, !isStaleData(state)); // 3.9
+
+    // A device with local login disabled stores no session, so it shows no
+    // Sign out control.
+    toggleHidden(signOutButton, loadSession() === null);
   }
 
   /** Run-level indications that accompany, rather than replace, the run. */

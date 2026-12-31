@@ -1,9 +1,11 @@
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { resetApiBase, setApiBase } from "./base";
 import {
   executionMetadataUrl,
   executionResultsUrl,
   loginUrl,
+  logoutUrl,
   nodeImageUrl,
   outputImageUrl,
   registrationExecutionsUrl,
@@ -19,6 +21,24 @@ describe("static routes", () => {
   it("builds the login and registrations URLs", () => {
     expect(loginUrl()).toBe("/local-auth/login");
     expect(registrationsUrl()).toBe("/workflows/registrations");
+  });
+});
+
+describe("logoutUrl", () => {
+  afterEach(() => {
+    resetApiBase();
+  });
+
+  it("builds the sign-out URL beside the login URL", () => {
+    setApiBase("");
+    expect(logoutUrl()).toBe("/local-auth/logout");
+  });
+
+  it("carries the API base of a bundle hosted apart from the LocalServer", () => {
+    setApiBase("http://192.0.2.10:5000");
+    expect(logoutUrl()).toBe("http://192.0.2.10:5000/local-auth/logout");
+    // The sign-out goes to the LocalServer the login went to.
+    expect(new URL(logoutUrl()).origin).toBe(new URL(loginUrl()).origin);
   });
 });
 
