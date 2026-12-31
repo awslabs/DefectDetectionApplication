@@ -70,6 +70,25 @@ Configure your identity provider to send group/role information that maps to Por
 | cv-operators | Operator | Deployments, device management |
 | cv-viewers | Viewer | Read-only access |
 
+### Roles and the portal's registry
+
+A new install starts with registry enforcement on
+([ADMIN_GUIDE.md, "The enforcement flag"](../ADMIN_GUIDE.md#the-enforcement-flag)).
+With enforcement on, a user's portal role is the role in the account's row of
+the Portal_Identity registry, and the role or group that the identity provider
+sends grants nothing. A user who signs in through the provider for the first
+time has no row yet and is refused every route. Once the users have signed in,
+`edge-cv-portal/backfill_portal_registry.py` writes the missing rows
+([Backfilling the registry](../ADMIN_GUIDE.md#backfilling-the-registry-before-enforcement)):
+its dry run lists every account with the role it would get, which is the
+account's `custom:role` attribute, or `Viewer` without one. Review each role
+before you apply the plan.
+
+With SSO enabled, the portal's two app clients can write `custom:role` and
+`custom:groups` beside `email`, `given_name` and `family_name`, because Amazon
+Cognito sets the attributes mapped above through the client when a user signs
+in through the provider. Run an SSO deployment with registry enforcement on.
+
 ## Deployment Steps
 
 1. **Configure Environment Variables**

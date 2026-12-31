@@ -1008,8 +1008,9 @@ Portal_Identity row (`dda-portal-user-roles`, `usecase_id='global'`). A Cognito
 `Registry denial: user <sub> has no enabled Portal_Identity …` and the audit
 entry records `identity_source=absent`.
 
-**Fix**: provision the account in the portal's **User Manager**, or re-run
-`backfill_portal_registry.py --apply`. Full procedure, including how to read the
+**Fix**: provision the account in the portal's **User Manager**, or run
+`backfill_portal_registry.py` again: review the role of each account in its
+plan, then `--apply`. Full procedure, including how to read the
 row and how to turn enforcement off again:
 [Portal Users and Privilege](#portal-users-and-privilege-portal_identity-registry).
 
@@ -1402,6 +1403,17 @@ Valid role values: `PortalAdmin`, `UseCaseAdmin`, `DataScientist`, `Operator`, `
 > the audit trail and never used as a privilege source. An account whose only
 > "role" is a `custom:role` attribute is denied every route with HTTP 403.
 
+The user pool's two app clients, `dda-portal-client` and
+`dda-portal-mcp-client`, name the attributes they can write: `email`,
+`given_name` and `family_name`. A signed-in user can change these three on
+their own account, and the sign-in page sends the two names with a first
+password when the account lacks them. `custom:role` and `custom:groups` are
+written by the User Manager, with the portal's AWS credentials. On a deployment
+with SSO the two clients also list `custom:role` and `custom:groups`, because
+Amazon Cognito sets the attributes that the SAML provider maps through the
+client when a user signs in through the provider (see
+[SSO_SETUP.md](infrastructure/SSO_SETUP.md)).
+
 ---
 
 ## Portal Users and Privilege (Portal_Identity Registry)
@@ -1529,8 +1541,12 @@ processed, 2 = usage error.
 
 What to check in the plan before applying:
 
-- Every account you expect is listed, and the `role=` column matches the access
-  that account should keep. `claim=<none>` accounts are backfilled as `Viewer`.
+- Every account you expect is listed, and the `role=` column names the role
+  that account is meant to have. The backfill copies each account's
+  `custom:role` attribute as it is, and with enforcement on the portal takes
+  the role from the row, so review every role here before you apply. Change a
+  role that is not the intended one in the User Manager, then run the dry run
+  again. `claim=<none>` accounts are backfilled as `Viewer`.
 - `exists` lines say the row was left unchanged; a
   `(differs from claim …)` note means the registry and the attribute disagree —
   the registry wins, which is the point, but it is worth a look.
@@ -1542,20 +1558,26 @@ What to check in the plan before applying:
 ### The enforcement flag
 
 `PORTAL_REGISTRY_ENFORCED` is the single switch (design Decision 4). It is a
-Lambda environment variable on every portal handler that resolves roles, and a
-fresh install starts with it **off**.
+Lambda environment variable on every portal handler that resolves roles. A new
+install starts with it **on**. A portal that was deployed with it off keeps it
+off until its operator turns it on.
 
 | Flag | Behaviour |
 |------|-----------|
-| off (fresh-install default, `false`) | Legacy resolution — the `custom:role` claim still grants — **plus** a `would_deny` WARNING naming every request enforcement would have denied. A dry run against real traffic. |
-| on (`true`) | The registry is authoritative, per [The registry is the authority](#the-registry-is-the-authority). |
+| off (`false`) | Legacy resolution — the `custom:role` claim still grants — **plus** a `would_deny` WARNING naming every request enforcement would have denied. A dry run against real traffic. |
+| on (`true`, what a new install deploys with) | The registry is authoritative, per [The registry is the authority](#the-registry-is-the-authority). |
 
-Deploy with it on (only after the backfill):
+Turn it on for a portal that runs with it off (only after the backfill):
 
 ```bash
 cd edge-cv-portal
 PORTAL_REGISTRY_ENFORCED=true ./deploy-infrastructure.sh
 ```
+
+From then on each account has the role of its registry row. The backfill writes
+that row from the account's `custom:role` attribute as it is, so review the role
+of every account in the backfill's plan before you apply it
+([what to check in the plan](#backfilling-the-registry-before-enforcement)).
 
 **Production posture.** Production deployments run with enforcement **on**:
 `PORTAL_REGISTRY_ENFORCED=true ./deploy-infrastructure.sh`, after
@@ -1580,26 +1602,36 @@ deploy instead of deploying enforcement off. To turn it back off, deploy with
 `deploy-infrastructure.sh`, `deploy-frontend.sh` (its ComputeStack redeploy),
 `infrastructure/deploy_portal_fixes.sh` and `infrastructure/deploy-auth.sh`
 read the value the deployed `EdgeCVPortal*` handlers carry and pass that, so a
-routine deploy never changes enforcement. A mixed state resolves to on. With no
-portal handler deployed yet (a fresh install) they pass
-`-c allowLegacyRoles=true`, the acknowledgement the app requires to deploy the
-CDK default, off; `cdk.json` deliberately carries neither key. If the deployed
-value cannot be read (credentials, `lambda:ListFunctions` permission), the
-deploy stops and asks for an explicit `PORTAL_REGISTRY_ENFORCED=true` or
-`=false`. The logic lives in `scripts/portal-registry-enforcement.sh`. Each
-script logs the effective value and where it came from —
-`Portal_Identity enforcement: <value> (requested)`, `(kept from deployed)`, or
-`CDK default (off), acknowledged (fresh install)` — and `deploy-portal.sh`
-keeps that line in its Deployment_Log. `deploy-auth.sh` passes the value
-although the Auth stack never reads it, because the CDK CLI synthesizes the
-whole app before it deploys one stack.
+routine deploy never changes enforcement. A mixed state resolves to on. A
+portal whose handlers carry no value, one deployed before the flag existed,
+keeps enforcement off: the scripts pass `false` for it. If the deployed state
+cannot be read (credentials, the `lambda:ListFunctions` permission or, where no
+handler carries a value, `cloudformation:DescribeStacks` on
+`EdgeCVPortalComputeStack`), the deploy stops and asks for an explicit
+`PORTAL_REGISTRY_ENFORCED=true` or `=false`. The logic lives in
+`scripts/portal-registry-enforcement.sh`. Each script logs the effective value
+and where it came from — `Portal_Identity enforcement: <value> (requested)`,
+`(kept from deployed)` or `(new install)` — and `deploy-portal.sh` keeps that
+line in its Deployment_Log. `deploy-auth.sh` passes the value although the Auth
+stack never reads it, because the CDK CLI synthesizes the whole app before it
+deploys one stack. `cdk.json` deliberately carries no enforcement key.
+
+**A new install starts with enforcement on.** In a region that has no portal
+yet (`EdgeCVPortalComputeStack` does not exist there, or its first create never
+completed), the same scripts pass `-c portalRegistryEnforced=true`. Nothing has
+to be backfilled on a new install: the first PortalAdmin is created with its
+registry row ([Create Admin User](#create-admin-user)), and the User Manager
+writes the row of every account it creates. An account that exists in Cognito
+alone can sign in and is refused every route. To install with enforcement off,
+set `PORTAL_REGISTRY_ENFORCED=false` for the install.
 
 A bare `npx cdk deploy`, `cdk synth` or `cdk diff` in `infrastructure/`
 (including `npm run deploy` and `npm run synth`) runs none of the scripts, so
 the app asks for the value itself: it refuses to synthesize until you pass
 `-c portalRegistryEnforced=true` or `-c portalRegistryEnforced=false` (or
-another accepted spelling above), or, on a fresh install,
-`-c allowLegacyRoles=true` to deploy with enforcement off. An unrecognized
+another accepted spelling above), or the acknowledgement
+`-c allowLegacyRoles=true`, which deploys with enforcement off. For a new
+install pass `-c portalRegistryEnforced=true`, as the scripts do. An unrecognized
 value is refused the same way, and the message names it. With the npm scripts,
 pass the flag after `--`, for example
 `npm run deploy -- -c portalRegistryEnforced=true`.
@@ -1637,10 +1669,14 @@ coverage.)
 
 ### Rollout order
 
-1. Deploy with the flag **off** (the default on a fresh install, otherwise
-   `PORTAL_REGISTRY_ENFORCED=false`) and confirm every portal handler shows
-   `PORTAL_REGISTRY_ENFORCED=false`.
-2. Backfill: dry run → review → `--apply` → dry run again (all `exists`).
+This is the order for a portal that runs with enforcement off. A new install
+starts with it on and needs none of these steps.
+
+1. Deploy with the flag **off** (an unset variable keeps it off on such a
+   portal, and `PORTAL_REGISTRY_ENFORCED=false` states it) and confirm every
+   portal handler shows `PORTAL_REGISTRY_ENFORCED=false`.
+2. Backfill: dry run → review the role of every account in the plan →
+   `--apply` → dry run again (all `exists`).
 3. Watch the `would_deny` WARNINGs until they stop for real users.
 4. Verify each known account resolves the role you expect (below).
 5. Redeploy with `PORTAL_REGISTRY_ENFORCED=true`.
@@ -1653,7 +1689,8 @@ coverage.)
    denial's audit row still names its username and email.
 
 If enforcement locks someone out, the fastest fix is to add their global row
-(User Manager, or the backfill script re-run for a newly created account).
+(User Manager, or the backfill script run again for a newly created account,
+its plan reviewed first).
 Redeploying with `PORTAL_REGISTRY_ENFORCED=false` restores the previous
 behaviour wholesale (an unset variable now keeps enforcement on).
 
