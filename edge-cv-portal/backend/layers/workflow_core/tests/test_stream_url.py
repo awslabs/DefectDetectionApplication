@@ -284,6 +284,46 @@ def test_redaction_is_total():
 @pytest.mark.parametrize(
     "text,expected",
     [
+        # An empty 'password=' takes the next word as its value. The word
+        # ends with a parameter name, whose own value lies past the word:
+        # after a '=' with spaces around it,
+        (
+            "password= rtsp://gate-camera.example/live?api_key = made-up-key-0000",
+            "password= *** = ***",
+        ),
+        # after a '=' that a space follows,
+        (
+            "password= rtsp://gate-camera.example/live?api_key= made-up-key-0000",
+            "password= *** ***",
+        ),
+        # or quoted, right after the '='.
+        (
+            'password= rtsp://gate-camera.example/live?api_key="made-up-key-0000"',
+            'password= ***"***"',
+        ),
+        # The value past the word can end with a parameter name in turn.
+        ("password= key = token = made-up-key-0000", "password= *** = *** = ***"),
+        # A word that ends with no parameter name, or with a name that no
+        # value follows, is masked as before.
+        ("password= rtsp://gate-camera.example/live?keyframe = 30", "password= *** = 30"),
+        ("password= rtsp://gate-camera.example/live?api_key = ", "password= *** = "),
+    ],
+)
+def test_redaction_masks_the_value_of_a_name_that_ends_another_value(text, expected):
+    """A value that ends with a parameter name does not hide that name's value.
+
+    ``password= rtsp://gate-camera.example/live?api_key = v`` reads two
+    ways: ``password`` with the value
+    ``rtsp://gate-camera.example/live?api_key``, or an empty ``password=``
+    and a URL whose ``api_key`` is ``v``. Both values are masked.
+    """
+    assert redact(text) == expected
+    assert redact(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
         # A scheme begins at the first letter of its run of scheme characters;
         # digits, '+', '.' and '-' before that letter stay as they are.
         ("1rtsp://user:pw@host/live", "1rtsp://***@host/live"),
