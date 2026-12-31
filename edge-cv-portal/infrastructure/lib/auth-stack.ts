@@ -133,9 +133,9 @@ export class AuthStack extends cdk.Stack {
       preventUserExistenceErrors: true,
       // The attributes this client can write
       // (lib/user-pool-client-attributes.ts): email, given_name and
-      // family_name, plus custom:groups and custom:role only when the client
-      // signs users in through the SAML provider above, whose attribute
-      // mapping Cognito applies through the client.
+      // family_name. When the client signs users in through the SAML
+      // provider above it gets no list, so Cognito can apply that provider's
+      // attribute mapping through the client.
       writeAttributes: appClientWriteAttributes(this.identityProvider !== undefined),
       supportedIdentityProviders: props?.ssoEnabled && this.identityProvider ? [
         cognito.UserPoolClientIdentityProvider.COGNITO,

@@ -21,8 +21,8 @@ import { AuthStack, AuthStackProps } from '../lib/auth-stack';
 
 /** The pool's required attributes, as CloudFormation names them. */
 const REQUIRED = ['email', 'family_name', 'given_name'];
-/** With the SAML provider: plus the two custom attributes its mapping sets. */
-const FEDERATED = ['custom:groups', 'custom:role', ...REQUIRED];
+/** What the SAML provider's mapping sets, as a client's list names it. */
+const MAPPED = ['custom:groups', 'custom:role', ...REQUIRED];
 
 const SSO_PROPS: AuthStackProps = {
   ssoEnabled: true,
@@ -102,8 +102,10 @@ describe('the portal app client of a default deploy', () => {
 describe('the portal app client of an SSO-enabled deploy', () => {
   const template = authTemplate(SSO_PROPS);
 
-  test('names the attributes it can write: the required three and the two custom attributes', () => {
-    expect(writeAttributes(template)).toEqual(FEDERATED);
+  test('has no list of the attributes it can write; without the provider the same client names the three', () => {
+    expect(onlyResource(template, 'AWS::Cognito::UserPoolClient').Properties).not.toHaveProperty('WriteAttributes');
+    // The provider is the only difference to a default deploy.
+    expect(writeAttributes(authTemplate())).toEqual(REQUIRED);
   });
 
   test('the SAML provider and its attribute mapping are unchanged', () => {
@@ -126,7 +128,7 @@ describe('the portal app client of an SSO-enabled deploy', () => {
     const mapped = Object.keys(provider.Properties.AttributeMapping).map((name) =>
       custom.includes(name) ? `custom:${name}` : name,
     );
-    expect(mapped.sort()).toEqual(FEDERATED);
+    expect(mapped.sort()).toEqual(MAPPED);
     for (const attribute of mapped) {
       expect(canWrite(template, attribute)).toBe(true);
     }

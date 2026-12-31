@@ -276,8 +276,8 @@ export class McpStack extends cdk.Stack {
       refreshTokenValidity: cdk.Duration.days(30),
       supportedIdentityProviders,
       // The attributes this client can write, the list of the portal client
-      // (lib/user-pool-client-attributes.ts): the two custom attributes only
-      // when the client signs users in through the SAML provider.
+      // (lib/user-pool-client-attributes.ts): no list when the client signs
+      // users in through the SAML provider.
       writeAttributes: appClientWriteAttributes(Boolean(props.ssoIdentityProviderName)),
     });
     this.userPoolClient = userPoolClient;
