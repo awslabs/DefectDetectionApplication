@@ -2425,6 +2425,28 @@ affected. This rests on the code and its tests, and on the checks under
   container check showed the part that a LocalServer restart shares: a new
   backend process, then each model component's Startup.
 
+**A LocalServer with the text-generation bridge answers a workflow's
+VLM/LLM Inference node with any sign-in setting.** The node, and a score
+run of [Workflow Tuning](docs/user-guide/09-workflow-tuning.md) that
+executes on the device, ask the backend for a generation and hold no
+credential. With local login, with token authentication and with both, the
+backend of such a LocalServer hands each of these requests to the function
+of the device API's generate route inside its own process. The request
+passes the route's own checks, and no listener serves it. With neither
+sign-in the node posts its request to the device API at `localhost:5000`,
+as before. The device API's generate route,
+`POST /text-generation/<model-name>/generate`, still asks for a credential
+while a sign-in is on. For each generation that it hands over, the
+backend's log holds one line,
+`text generation for the workflow engine: model '<name>' answered <status> in <n> ms`.
+A backend that could not set the bridge up logs
+`[TEXT GENERATION BRIDGE SETUP FAILED]` and posts every request, as an
+earlier LocalServer does. On an earlier LocalServer the run records an
+error for the node where its answer would be:
+`Text_Generation_API returned 401` with local login, and a refused
+connection to `localhost:5000` with token authentication. This rests on
+the code and its tests.
+
 **A LocalServer without the listener,** a version from before it or one
 whose listener could not start, works as LocalServers did before it: the
 model components' scripts send their requests to the device API at
