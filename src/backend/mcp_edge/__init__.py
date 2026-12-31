@@ -26,8 +26,8 @@ This module is imported by both, so it holds constants and one entry point,
 """
 
 # Semver of the edge catalog; serverInfo.version is "<this>+<component>".
-# Bumped on catalog changes: 1.0.1 extends the edge_system_restart_dda text.
-__version__ = "1.0.1"
+# Bumped on catalog changes: 1.0.2 rewrites the edge_system_restart_dda text.
+__version__ = "1.0.2"
 
 # The only phase gate: an edge catalog spec whose phase is not listed here is
 # neither listed nor accepted.
