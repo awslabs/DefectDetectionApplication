@@ -26,13 +26,17 @@ OAuth.
 > `403 mcp_loopback_only`; connect through a port-forward
 > ([Connect to the device](#connect-to-the-device)).
 
-> **Known limitation: on a device with a sign-in, vision models are not loaded
-> when their components start.** With local login enabled or
-> Existing_Token_Auth configured, each vision model reads `UNKNOWN` after a
-> LocalServer restart or update, a reboot or the model's first deployment,
-> until its load is requested. A caller who may use the mutating tools
-> requests it with `edge_model_start`. The cause, and what else loads a
-> model, are in the README under
+> **Vision models on a device with a sign-in.** A LocalServer with the
+> model-control listener loads each vision model when its component starts,
+> also with local login enabled or Existing_Token_Auth configured: on record
+> on two devices with local login, and shown with Existing_Token_Auth in a
+> container check alone. The listener, on `127.0.0.1:8903`, serves the
+> model components' own requests and not this server's. On a LocalServer
+> without it, each vision model reads `UNKNOWN` after a LocalServer restart
+> or update, a reboot or the model's first deployment, until its load is
+> requested; a caller who may use the mutating tools requests it with
+> `edge_model_start`. How to tell the two apart, where it was shown, the
+> cause, and what else loads a model, are in the README under
 > [Model Loading with Local Login or Token Authentication](../README.md#model-loading-with-local-login-or-token-authentication).
 
 ## Enable it on a device
@@ -187,7 +191,7 @@ record.
 ```json
 {"enabled": true, "mutatingToolsEnabled": false, "listening": true, "endpoint": "/mcp",
  "transport": "streamable-http", "protocolRevisions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"],
- "serverVersion": "1.0.1", "deliveredPhases": [1, 2, 3], "componentVersion": "<component version>",
+ "serverVersion": "1.0.2", "deliveredPhases": [1, 2, 3], "componentVersion": "<component version>",
  "features": ["vllm"], "restartCount": 0, "lastExitCode": null, "lastError": null}
 ```
 
@@ -296,7 +300,7 @@ accepted only while `McpMutatingToolsEnabled` is true.
 | `edge_registration_continuous_resume` | 3 | MUTATING, DESTRUCTIVE — requires confirm=registration_id. | - |
 | `edge_registration_trigger` | 3 | MUTATING. | - |
 | `edge_result_delete` | 3 | MUTATING, DESTRUCTIVE — requires confirm=capture_id. | - |
-| `edge_system_restart_dda` | 3 | MUTATING, DESTRUCTIVE — requires confirm='restart-dda'. | after the restart the vision models come back in state UNKNOWN until each is started again with `edge_model_start`, because a vision model component's own start request goes to port 5000 without a credential ([Model Loading with Local Login or Token Authentication](../README.md#model-loading-with-local-login-or-token-authentication)) |
+| `edge_system_restart_dda` | 3 | MUTATING, DESTRUCTIVE — requires confirm='restart-dda'. | after the restart each vision model's component loads its model again, which can take some minutes, and a model that still reads UNKNOWN after that can be started with `edge_model_start` ([Model Loading with Local Login or Token Authentication](../README.md#model-loading-with-local-login-or-token-authentication)) |
 | `edge_workflow_create` | 3 | MUTATING. | - |
 | `edge_workflow_delete` | 3 | MUTATING, DESTRUCTIVE — requires confirm=workflow_id. | - |
 | `edge_workflow_retry` | 3 | MUTATING, DESTRUCTIVE — requires confirm=workflow_id. | - |

@@ -264,17 +264,18 @@ def test_the_uploader_build_publishes_the_next_minor_version(checkout, count):
 
 
 def _published_version_fallback():
-    """portal-build.sh's second read of the list, with the line behind it that
-    turns ``None`` into no version."""
+    """portal-build.sh's second read of the list: the ``if`` that makes the
+    read, down to its ``fi``. It takes the answer for the version when the
+    answer is one, and leaves the version empty when the answer is ``None``."""
     lines = _read(PORTAL_BUILD).split("\n")
     starts = [index for index, line in enumerate(lines)
-              if line.strip().startswith("PUBLISHED_VERSION=$(aws greengrassv2 list-component-versions")]
+              if line.strip().startswith("if LATEST_VERSION=$(aws greengrassv2 list-component-versions")]
     assert len(starts) == 1, starts
-    end = starts[0]
-    while lines[end].rstrip().endswith("\\"):
-        end += 1
-    assert lines[end + 1].strip() == '[ "$PUBLISHED_VERSION" = "None" ] && PUBLISHED_VERSION=""'
-    return textwrap.dedent("\n".join(lines[starts[0]:end + 2]))
+    indent = lines[starts[0]][:len(lines[starts[0]]) - len(lines[starts[0]].lstrip())]
+    end = lines.index(indent + "fi", starts[0])
+    block = lines[starts[0]:end + 1]
+    assert 'PUBLISHED_VERSION="$LATEST_VERSION"' in [line.strip() for line in block], block
+    return textwrap.dedent("\n".join(block))
 
 
 @pytest.mark.parametrize("count", COUNTS, ids=_count_id)

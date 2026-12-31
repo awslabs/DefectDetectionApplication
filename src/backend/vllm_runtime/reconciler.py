@@ -131,6 +131,18 @@ def _extract_load_failure_reason(body_text):
     return body_text.strip()
 
 
+def post_to_runtime(url, timeout):
+    """POST ``url`` with no body and return the answer.
+
+    The request goes to the runtime server of this backend, on the
+    loopback address, so it is sent without the proxy settings of the
+    environment: a session with ``trust_env`` off reads none of them.
+    """
+    with requests.Session() as session:
+        session.trust_env = False
+        return session.post(url, timeout=timeout)
+
+
 class VllmReconciler:
     """Re-drives the load of every staged, desired vLLM model after a
     backend restart (spec: vllm-model-reload-after-backend-restart,
@@ -171,7 +183,7 @@ class VllmReconciler:
         self._manager = manager
         self._port = int(port)
         self._backoff = tuple(backoff)
-        self._request_fn = request_fn if request_fn is not None else requests.post
+        self._request_fn = request_fn if request_fn is not None else post_to_runtime
         self._lifecycle_grace = lifecycle_grace
 
     # --- lifecycle ---------------------------------------------------------
@@ -246,8 +258,11 @@ class VllmReconciler:
     def _reconcile_one(self, model_name):
         """Drive one model's reload: bounded retries over the backoff
         schedule, the validated KV-OOM single unload→reload recovery per
-        attempt, exhaustion → one prominent ERROR with the retained
-        reason (state stays FAILED — truthful, Requirement 2.3)."""
+        attempt, exhaustion → one prominent ERROR that says what the
+        runtime reports for the model: FAILED with the retained reason
+        (truthful, Requirement 2.3), or the state the model is in when
+        no load of this pass took effect there, as when no load request
+        reached the runtime."""
         attempts = len(self._backoff) + 1
         for attempt in range(1, attempts + 1):
             # Re-check right before the POST: the component Startup may
@@ -303,13 +318,25 @@ class VllmReconciler:
                     model_name, delay, attempts - attempt,
                 )
                 time.sleep(delay)
-        retained = self._manager.state(model_name).reason
+        status = self._manager.state(model_name)
+        if status.state is ModelState.FAILED:
+            logger.error(
+                "vLLM reconciler: model '%s' FAILED to reload after %d "
+                "attempts — automatic retries are exhausted; retained "
+                "reason: %s. The model stays FAILED until an explicit load "
+                "or a component restart re-drives it.",
+                model_name, attempts, status.reason,
+            )
+            return
         logger.error(
-            "vLLM reconciler: model '%s' FAILED to reload after %d "
-            "attempts — automatic retries are exhausted; retained "
-            "reason: %s. The model stays FAILED until an explicit load "
-            "or a component restart re-drives it.",
-            model_name, attempts, retained,
+            "vLLM reconciler: model '%s' was NOT reloaded after %d "
+            "attempts — automatic retries are exhausted. No load of this "
+            "pass took effect in the runtime: the model is %s, not FAILED, "
+            "and the runtime retains no failure reason for it (the errors "
+            "above say where each load request ended). A STAGED model is "
+            "still reported as loading although no load is on the way. An "
+            "explicit load or a component restart re-drives it.",
+            model_name, attempts, status.state.value,
         )
 
     # --- model-control requests ----------------------------------------------

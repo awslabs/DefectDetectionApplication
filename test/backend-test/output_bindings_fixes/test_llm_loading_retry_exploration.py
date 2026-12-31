@@ -35,16 +35,16 @@ The SAME test is re-run in task 3.4 against the fixed invoker (409-loading
 re-POSTed every LLM_LOADING_POLL_INTERVAL_SEC within LLM_LOADING_BUDGET_SEC;
 first 200 wins), where it must PASS.
 
-The HTTP boundary is faked in ``sys.modules`` (the invoker imports
-``requests`` lazily) and ``time.sleep`` is stubbed so no poll interval
-really elapses.
+The HTTP boundary is faked (the invoker's sender,
+``post_to_text_generation_api``, is replaced) and ``time.sleep`` is
+stubbed so no poll interval really elapses.
 
 Validates: Requirements 1.4 (expected behavior 2.3)
 """
-import sys
 import types
 from unittest.mock import patch
 
+from workflow_engine import output_bindings
 from workflow_engine.output_bindings import _default_llm_invoker
 
 MODEL = "opt125m-smoke"
@@ -65,8 +65,8 @@ class _Response:
 
 
 def _fake_requests(responses):
-    """A fake ``requests`` module returning ``responses`` in order and
-    recording each POST."""
+    """A fake sender whose ``post`` returns ``responses`` in order and
+    records each POST."""
     queue = list(responses)
     posts = []
     module = types.ModuleType("requests")
@@ -104,7 +104,8 @@ def test_409_loading_is_retried_until_the_model_is_ready():
 
     # Stub the poll sleep so the loading window costs no wall clock; the
     # unfixed invoker never sleeps (it raises first), the fixed one polls.
-    with patch.dict(sys.modules, {"requests": fake}), \
+    with patch.object(
+            output_bindings, "post_to_text_generation_api", fake.post), \
             patch("time.sleep", lambda seconds: None):
         result = _default_llm_invoker(
             MODEL, "Describe the inspection result", {"max_tokens": 64})

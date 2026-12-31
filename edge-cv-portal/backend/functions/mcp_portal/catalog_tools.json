@@ -765,6 +765,27 @@
   {
     "classification": "mutating",
     "destructive": false,
+    "name": "portal_models_llamacpp_engine_configuration_set",
+    "phase": 2,
+    "status_tool": "portal_models_get"
+  },
+  {
+    "classification": "read_only",
+    "destructive": false,
+    "name": "portal_models_llamacpp_engine_spec_get",
+    "phase": 1,
+    "status_tool": null
+  },
+  {
+    "classification": "mutating",
+    "destructive": false,
+    "name": "portal_models_llamacpp_import",
+    "phase": 2,
+    "status_tool": "portal_models_get"
+  },
+  {
+    "classification": "mutating",
+    "destructive": false,
     "name": "portal_models_manifest_transform",
     "phase": 2,
     "status_tool": "portal_models_training_list"

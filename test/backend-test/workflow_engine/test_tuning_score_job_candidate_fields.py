@@ -42,9 +42,10 @@ delivers. Each case runs twice:
 Each job runs through the real ``JobRunner`` on a device that has the
 workflow registered with OTHER values: a ``WorkflowRegistration`` row in
 a sqlite database and a ``workflow.json`` on disk. The request goes
-through the executor's own transport with ``requests.post`` replaced by
-a recorder, so every assertion reads the JSON body a Text_Generation_API
-would receive. No AWS call, no device, no network.
+through the executor's own transport with its sender,
+``post_to_text_generation_api``, replaced by a recorder, so every
+assertion reads the JSON body a Text_Generation_API would receive. No
+AWS call, no device, no network.
 
 At b639f66d the three cases of an older Portal's manifest fail: the
 request carries the registered system prompt.
@@ -57,9 +58,9 @@ import json
 import os
 
 import pytest
-import requests
 
 import workflow_engine_test_utils  # noqa: F401 - sets COMPONENT_WORK_PATH
+from workflow_engine import output_bindings
 from workflow_engine.models import WorkflowRegistration
 from workflow_engine.output_bindings import TEXT_GENERATION_URL
 from workflow_engine.tuning.job_runner import (
@@ -241,7 +242,8 @@ def run_job(tmp_path, monkeypatch, members):
         posted.append({"url": url, "body": json})
         return _Response()
 
-    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(
+        output_bindings, "post_to_text_generation_api", fake_post)
     runner = JobRunner(
         ExportConfig(bucket=BUCKET, prefix=PREFIX),
         shadow_accessor=None, s3_factory=lambda: s3, thing_name=THING_NAME,
