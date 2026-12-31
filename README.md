@@ -2372,7 +2372,8 @@ use the listener, and their sign-in does not change. So with local login,
 with token authentication and with neither, a vision model is loaded when
 its model component starts: after a LocalServer restart or update, a reboot
 of the device and the model's first deployment. The load of an LLM is not
-affected. This rests on the code and its tests.
+affected. This rests on the code and its tests, and on the checks under
+**Where it was shown** below.
 
 - **How to tell that a device has it.** After each start of the backend,
   its log holds `model-control listener listening on 127.0.0.1:8903`. A
@@ -2389,17 +2390,49 @@ affected. This rests on the code and its tests.
 - **A new version of a model component** replaces the loaded model: the
   Shutdown of the old version unloads it through the listener before it
   removes the model's files, and the Startup of the new version loads the
-  new files. This rests on the code and its tests.
+  new files. This rests on the code and its tests, and a container check
+  showed it with each setting for a change to a higher version: the model
+  was READY again, with new Triton processes on the new version's files. A
+  change to a lower version did not end READY. On a Jetson AGX Orin with
+  JetPack 6 with local login on, Triton loaded the lower version, but the
+  backend kept reporting the model `UNAVAILABLE`, and after the change back
+  it did not load the model until a LocalServer restart. A reproduction in
+  containers showed the same on a LocalServer without the listener, with
+  sign-in off. The cause is in the model list of the SDK that the backend
+  uses, which the listener does not change
+  ([docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first)).
 - **The first model on a device that has never had one** still needs one
   restart, with any setting, as
   [ARM64 NVIDIA Devices](#77-arm64-nvidia-devices) describes.
+- **Where it was shown.** Two devices ran it with local login on: an
+  x86-64 workstation with NVIDIA GPUs and a Jetson AGX Orin with
+  JetPack 6. On each, the update to a LocalServer with the listener ended
+  with every vision model READY, about 12 seconds after the Startups began
+  on the workstation and about two minutes on the Jetson. A LocalServer
+  restart, restarts of a model component with its model loaded and with it
+  unloaded, and a model component removed from the deployment and added
+  again each ended READY too, and so did a LocalServer restart and a model
+  component restart after local login was turned off again. Each model
+  component's log named the listener, and no Startup sent a request to the
+  device API. With the listener running, the device API still answered a
+  request without a credential 401 on the workstation. A container check
+  showed a backend start, a first deployment and restarts of a model
+  component ending READY through the listener with neither setting, with
+  local login, with token authentication (with a stand-in identity
+  provider) and with both. Not shown on a device: token authentication, a
+  reboot, a change of a model component to a higher version, and any
+  LocalServer variant but `amd64Nvidia` and `arm64JP6`. Of a reboot, the
+  container check showed the part that a LocalServer restart shares: a new
+  backend process, then each model component's Startup.
 
 **A LocalServer without the listener,** a version from before it or one
 whose listener could not start, works as LocalServers did before it: the
 model components' scripts send their requests to the device API at
-`localhost:5000`, where the listener could not start after a wait of up to
-45 seconds for its port. On a device with local login or token authentication a vision model is
-then not loaded when its model component starts. After a LocalServer
+`localhost:5000`. Where the listener could not start, a script first waits
+up to 45 seconds for its port, and so does a model component's Shutdown at
+a change back to a version without it. A container check showed both
+cases. On a device with local login or token authentication a vision model
+is then not loaded when its model component starts. After a LocalServer
 restart or update, a reboot of the device, or the model's first
 deployment, the model reads `UNKNOWN`, which means not loaded, in
 `GET /feature-configurations` and on the device's **Deployed models** page
@@ -2428,11 +2461,15 @@ neither the component nor the deployment reports a failure.
 On record on devices, for a LocalServer without the listener, is the
 outcome with local login: on a JetPack 5 device and a JetPack 6 device, the
 models read `UNKNOWN` after a LocalServer restart and were READY again
-after `edge_model_start`. Not on record on a device: the 401 itself, a
-device with token authentication, and with either setting a LocalServer
-update, a reboot, a first deployment, a workflow's load request, a new
-version of a model component and the load of an LLM. The code paths and
-the record are in
+after `edge_model_start`. The 401 itself is on record on an x86-64
+workstation with NVIDIA GPUs and on a Jetson AGX Orin with JetPack 6: after
+a LocalServer restart with local login on, each model component's Startup
+had its start requests answered 401, recorded `last start answer HTTP 401`
+as its load outcome, and left the model not loaded. Not on record on a
+device: a device with token authentication, and with either setting a
+LocalServer update, a reboot, a first deployment, a workflow's load
+request, a new version of a model component and the load of an LLM. The
+code paths and the record are in
 [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
 
 ### GStreamer / Triton Inference Pipeline

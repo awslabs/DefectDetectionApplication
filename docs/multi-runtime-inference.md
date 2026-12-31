@@ -1030,7 +1030,79 @@ reason. A model component's log names the endpoint:
 `StartModel: not using the model-control listener at localhost:8903 (<reason>); using the device API at localhost:5000`.
 A new version of a model component replaces the loaded model there:
 the Shutdown unloads the old version through the listener before it
-removes the repository entries. This rests on the code and its tests.
+removes the repository entries. This rests on the code and its tests,
+and on the checks that follow.
+
+- **In a container check,** in a container of the JetPack 6 backend
+  image on an arm64 host, with a stand-in for Greengrass and the
+  repository's test model, under four settings: neither local login
+  nor token authentication, local login, token authentication with a
+  stand-in identity provider, and both. After a new backend process,
+  which a LocalServer restart and a reboot both start, each model
+  component's Startup loaded its model READY. A first deployment of a
+  second model, a restart of a model component with its model not
+  loaded and with it READY (an unload and a load, each answered 200),
+  and a change of a model component to a higher version, with new
+  Triton processes on the new version's files, each ended READY. In
+  all of these every request of the scripts went to the listener with
+  the header and none to port 5000, while the device API answered a
+  request without a credential 401 under each sign-in setting. The
+  listener's model list and the device API's named the same models
+  with the same states, a request without the header was answered 403,
+  and the device API's start route, called with a credential, still
+  loaded a model. An update from a LocalServer without the listener,
+  whose Shutdown still used port 5000, ended READY through the
+  listener with neither setting and with local login.
+- **On devices, with local login on,** on 2026-12-30 and 2026-12-31: an
+  x86-64 workstation with NVIDIA GPUs and four vision models, and a
+  Jetson AGX Orin with JetPack 6 and three. Each first showed the fault
+  on its earlier LocalServer (the 401 below). One deployment then
+  updated LocalServer to a build with the listener, with local login
+  still on. The backend logged
+  `model-control listener listening on 127.0.0.1:8903`, each Startup
+  logged `StartModel: using the model-control listener at localhost:8903`
+  and sent no request to the device API, the listener answered each
+  load 200, and every model was READY, 12 s after the Startups began on
+  the workstation and 2 min 14 s on the Jetson. With local login on, a
+  LocalServer restart, an unload through the listener's stop route
+  followed by a restart of the model's component, a restart of a model
+  component with its model READY (an unload and a load answered 200),
+  and a model component removed by one deployment and added by the next
+  each ended with the model READY through the listener. With local
+  login turned off again, a LocalServer restart and a model component
+  restart ended the same way, and the device API listed every model
+  READY.
+- **A change of a model component to a lower version and back,** on the
+  Jetson with local login on, did not end READY. Triton loaded the
+  lower version with new processes, but the backend kept reporting the
+  model `UNAVAILABLE`, and after the change back it did not load the
+  model until a LocalServer restart. A reproduction in containers showed
+  the same on a LocalServer without the listener with sign-in off, and
+  on one with it with sign-in off and on. The cause is in code that the
+  listener does not change. Triton's model index lists each version of
+  a model separately, and the SDK's model list (`ListModels` in
+  `src/edgemlsdk/src/src/mlops/triton/triton_server.cpp`) keeps one
+  state per model name, taken from the last of its versions in the
+  index: after a change to a lower version, the higher version just
+  unloaded. So the model reads `UNAVAILABLE`, the Shutdown before the
+  change back skips the unload, and the next load request finds the
+  model still marked as loaded (`LoadModel`) and requests nothing. A
+  change to a higher version is not affected.
+- **After an unload, a Startup can log that its model is not READY**
+  while the load goes on: its state read right after its load request
+  still sees the `UNAVAILABLE` that the unload left. On the workstation
+  it logged `entered terminal state UNAVAILABLE`, and its next attempt
+  found the model READY. On the Jetson the load took longer than the
+  Startup's three attempts over 10 s, so the Startup also wrote the
+  load outcome
+  `load failed (UNAVAILABLE): no failure reason was reported` and
+  exited 0, and the backend removed the outcome when the model was
+  READY, 20 to 60 s later. The container check showed the same retry
+  with and without the listener.
+- **Not shown on a device:** token authentication, with a stand-in or a
+  real identity provider; a reboot; a change of a model component to a
+  higher version; and any LocalServer variant but `amd64Nvidia` and
+  `arm64JP6`.
 
 On a LocalServer without the listener, an earlier version or one
 whose listener could not start (its backend logs
@@ -1082,11 +1154,27 @@ the device API's authorization
   not load on their own. Started with `edge_model_start`, they were
   READY again 591 s and 268 s after the restart call. The record holds
   no log of a Startup, so it shows the outcome and not the 401.
-- **Not on record on a device:** the 401, a device with token
-  authentication, and with either setting a LocalServer update, a
-  reboot, a first deployment, a run's or a continuous workflow's load
-  request, a new version of a model component, and the load of a vLLM
-  model.
+- **The 401 itself** was recorded on 2026-12-30 on the workstation and
+  the Jetson above, each on its earlier LocalServer with local login
+  turned on. After a LocalServer restart each vision model's
+  Startup had its start requests answered 401, gave up after three
+  attempts and recorded `last start answer HTTP 401`, the backend's
+  access log held the 401 answers, and no model was loaded.
+- **In the container check,** with another program on port 8903 when
+  the backend started, the backend logged
+  `[MODEL CONTROL SERVER STARTUP FAILED]` and served the device API,
+  and the Startup logged its WARNING with the reason
+  `the service there did not answer as the listener` and used port
+  5000. At a change back to a LocalServer without the listener, a model
+  component's Shutdown waited 45 s for the listener's port, logged its
+  WARNING with the reason `the port is closed` and used port 5000. In
+  both cases the model ended as on a LocalServer without the listener:
+  READY with neither setting, and `UNKNOWN` with local login and the
+  reason `last start answer HTTP 401`.
+- **Not on record on a device:** a device with token authentication,
+  and with either setting a LocalServer update, a reboot, a first
+  deployment, a run's or a continuous workflow's load request, a new
+  version of a model component, and the load of a vLLM model.
 
 The steps for an operator are in the README, under
 [LLMs and LocalServer restarts](../README.md#llms-and-localserver-restarts)
