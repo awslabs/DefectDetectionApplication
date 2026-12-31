@@ -99,7 +99,7 @@ What follows the report differs from try to try, because from then on each proce
 
 `run-scenarios.sh <image> unfixed` counts each of these outcomes as the fault, and its time limit ends a scenario that hangs. The built image showed one outcome in every try (`verification-notes.md`).
 
-Since 2026-12-27 the scripts have a third kind, `run-scenarios.sh <image> reload`, for the backend's reload of a model ("Loading a model again"), and `harness.py` asks for the model's state before each call, as the backend's GStreamer element does. Two of the four scenarios of `reload` run an ensemble of two Python backend models, `models/model-a`, which is the form of a model component on a device. What `fixed` and `unfixed` ask of the eight scenarios did not change.
+Since 2026-12-27 the scripts have a third kind, `run-scenarios.sh <image> reload`, for the backend's reload of a model ("Loading a model again"), and `harness.py` asks for the model's state before each call, as the backend's GStreamer element does. Three of the five scenarios of `reload` run an ensemble of two Python backend models, `models/model-a`, which is the form of a model component on a device. What `fixed` and `unfixed` ask of the eight scenarios did not change.
 
 ## The fix
 
