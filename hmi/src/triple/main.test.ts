@@ -427,6 +427,48 @@ describe("startTripleApp sign-out", () => {
     expect(requestsTo(logoutUrl())).toHaveLength(0);
   });
 
+  it("shows no Sign out control for an expired session stored before local login was disabled", async () => {
+    saveSession({ token: "expired", expiresAt: expiredAt });
+    script.status = { localLoginEnabled: false };
+    const { app: started, root } = start();
+    await started.ready;
+    await settle();
+
+    // The status probe decided it, and the app is entered without a form.
+    expect(urls()[0]).toBe(LOCAL_AUTH_STATUS_URL);
+    expect(started.getState().auth.screen).toBe("app");
+    expect(visible(one(root, ".triple-kiosk"))).toBe(true);
+    expect(visible(signOutButton(root))).toBe(false);
+    expect(requestsTo(logoutUrl())).toHaveLength(0);
+  });
+
+  it("shows Sign out for an unexpired session stored before local login was disabled, until it expires", async () => {
+    // Unexpired at the page load, expired 3 seconds later.
+    saveSession({
+      token: "stored-token",
+      expiresAt: Math.floor(Date.now() / 1000) + 3,
+    });
+    script.status = { localLoginEnabled: false };
+    const { app: started, root } = start();
+    await started.ready;
+    await settle();
+
+    // The page resumed from the stored session without asking the status,
+    // so it does not know that local login is disabled.
+    expect(urls()).not.toContain(LOCAL_AUTH_STATUS_URL);
+    expect(started.getState().auth.screen).toBe("app");
+    expect(visible(signOutButton(root))).toBe(true);
+
+    // The first render after the session's expiry hides the control, and
+    // the app stays as it is.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(visible(signOutButton(root))).toBe(false);
+    expect(started.getState().auth.screen).toBe("app");
+    expect(visible(one(root, ".triple-kiosk"))).toBe(true);
+    expect(visible(one(root, ".login-screen"))).toBe(false);
+    expect(requestsTo(logoutUrl())).toHaveLength(0);
+  });
+
   it("ends the session on the LocalServer and returns to the login form", async () => {
     const { app: started, root } = await startSignedIn();
     expect(visible(signOutButton(root))).toBe(true);

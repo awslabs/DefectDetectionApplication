@@ -12,8 +12,8 @@
  * the empty states — no runs recorded (2.6), no terminal runs (3.7), zero
  * history (7.6) — the historical indicator, return control and tile selection
  * (7.3), the historical fetch failure (7.7), the header contents (6.3), and
- * the header's Sign out control, which shows while a session is stored for
- * the LocalServer in use.
+ * the header's Sign out control, which shows while an unexpired session is
+ * stored for the LocalServer in use.
  *
  * @vitest-environment jsdom
  */
@@ -502,6 +502,14 @@ describe("createTripleRenderer sign-out control", () => {
   it("is hidden while the stored session belongs to another LocalServer", () => {
     saveSession({ token: TOKEN, expiresAt: 9e9, origin: "http://192.0.2.10:5000" });
     setApiBase("http://192.0.2.20:5000");
+    const { root, renderer } = mountCounting();
+    renderer.render(boundState());
+
+    expect(visible(signOutButton(root))).toBe(false);
+  });
+
+  it("is hidden while the stored session has expired", () => {
+    saveSession({ token: TOKEN, expiresAt: Math.floor(Date.now() / 1000) - 1 });
     const { root, renderer } = mountCounting();
     renderer.render(boundState());
 

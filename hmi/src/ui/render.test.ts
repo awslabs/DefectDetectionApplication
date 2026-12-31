@@ -5,8 +5,8 @@
  * Covered: the login form naming the LocalServer `host:port` the credentials
  * are posted to, the ignored-`?api=` notice, image URLs carrying `token=`
  * only for the origin that issued the stored session, and the header's
- * Sign out control, which shows while a session is stored for the
- * LocalServer in use.
+ * Sign out control, which shows while an unexpired session is stored for
+ * the LocalServer in use.
  *
  * @vitest-environment jsdom
  */
@@ -209,6 +209,14 @@ describe("sign-out control", () => {
   it("is hidden while the stored session belongs to another LocalServer", () => {
     saveSession({ token: "tok-A", expiresAt: 9e9, origin: STATION_A });
     setApiBase(STATION_B);
+    const { root, render } = mountCounting();
+    render(initialState("app"));
+
+    expect(visible(signOutButton(root))).toBe(false);
+  });
+
+  it("is hidden while the stored session has expired", () => {
+    saveSession({ token: "tok", expiresAt: Math.floor(Date.now() / 1000) - 1 });
     const { root, render } = mountCounting();
     render(initialState("app"));
 

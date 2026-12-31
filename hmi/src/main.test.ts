@@ -159,6 +159,42 @@ describe("single-inspection entry: Sign out", () => {
     expect(requestsTo(LOGOUT)).toHaveLength(0);
   });
 
+  it("shows no Sign out control for an expired session stored before local login was disabled", async () => {
+    expiresAt = Math.floor(Date.now() / 1000) - 1;
+    storeSession("expired-token");
+    localLoginEnabled = false;
+    const root = await loadPage();
+
+    // The status probe decided it, and the app is entered without a form.
+    expect(urls()[0]).toBe(STATUS);
+    expect(visible(one(root, ".kiosk"))).toBe(true);
+    expect(visible(one(root, ".login-screen"))).toBe(false);
+    expect(visible(signOutButton(root))).toBe(false);
+    expect(requestsTo(LOGOUT)).toHaveLength(0);
+  });
+
+  it("shows Sign out for an unexpired session stored before local login was disabled, until it expires", async () => {
+    // Unexpired at the page load, expired 3 seconds later.
+    expiresAt = Math.floor(Date.now() / 1000) + 3;
+    storeSession("stored-token");
+    localLoginEnabled = false;
+    const root = await loadPage();
+
+    // The page resumed from the stored session without asking the status,
+    // so it does not know that local login is disabled.
+    expect(urls()).not.toContain(STATUS);
+    expect(visible(one(root, ".kiosk"))).toBe(true);
+    expect(visible(signOutButton(root))).toBe(true);
+
+    // The first render after the session's expiry hides the control, and
+    // the app stays as it is.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(visible(signOutButton(root))).toBe(false);
+    expect(visible(one(root, ".kiosk"))).toBe(true);
+    expect(visible(one(root, ".login-screen"))).toBe(false);
+    expect(requestsTo(LOGOUT)).toHaveLength(0);
+  });
+
   it("ends the session on the LocalServer and returns to the login form", async () => {
     storeSession("stored-token");
     const root = await loadPage();

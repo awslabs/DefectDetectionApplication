@@ -20,8 +20,8 @@
  *    distinct word at the stylesheet's ≥32 px size (5.5, 6.4); the
  *    in-progress indicator (3.4); the connection indicator with the
  *    last-successful-update time (8.1, 8.4); the stale-data indicator
- *    (3.9); and a Sign out control while a session is stored for the
- *    LocalServer in use.
+ *    (3.9); and a Sign out control while an unexpired session is stored
+ *    for the LocalServer in use.
  *  - **Three Inspection_Slots** (5.1, 5.2, 5.3, 5.4): all three rendered
  *    simultaneously, each with its slot identifier, its own per-Inspection
  *    verdict, and the labeled ANNOTATED and ORIGINAL panels side by side —
@@ -51,7 +51,7 @@
  */
 
 import { getApiAddress, getApiBaseNotice } from "../api/base";
-import { loadSession } from "../auth/session";
+import { startupScreen } from "../auth/session";
 import { formatDateTime, formatTime } from "../logic/format";
 import { createPanelImageLoader } from "./images";
 import type { HistoryEntry } from "./history";
@@ -410,7 +410,8 @@ export function createTripleRenderer(
   const connectionLastUpdate = el("span", "connection-last-update");
   const staleBadge = el("span", "stale-badge hidden", TRIPLE_MESSAGES.stale);
   connectionBadge.append(connectionWord, connectionLastUpdate, staleBadge);
-  // Shown while a session is stored for the LocalServer in use (renderHeader).
+  // Shown while an unexpired session is stored for the LocalServer in use
+  // (renderHeader).
   const signOutButton = el("button", "sign-out hidden", TRIPLE_MESSAGES.signOut);
   signOutButton.type = "button";
   signOutButton.addEventListener("click", () => {
@@ -655,9 +656,12 @@ export function createTripleRenderer(
         : "";
     toggleHidden(staleBadge, !isStaleData(state)); // 3.9
 
-    // A device with local login disabled stores no session, so it shows no
-    // Sign out control.
-    toggleHidden(signOutButton, loadSession() === null);
+    // Sign out shows while the stored session is one a page load resumes
+    // from: stored for the LocalServer in use and unexpired. A device with
+    // local login disabled issues no session, so a kiosk that never signed in
+    // shows no control. A kiosk that signed in before local login was
+    // disabled shows it until that session expires.
+    toggleHidden(signOutButton, startupScreen() !== "app");
   }
 
   /** Run-level indications that accompany, rather than replace, the run. */

@@ -15,7 +15,8 @@
  *    ignored (`api/base.ts`).
  *  - Header: workflow name + displayed run's start time (6.3), connection
  *    badge with last-update time (8.1), in-progress indicator (3.3), and a
- *    Sign out control while a session is stored for the LocalServer in use.
+ *    Sign out control while an unexpired session is stored for the
+ *    LocalServer in use.
  *  - Verdict panel: icon + word (never color alone, 4.2) at ≥ 48 px via
  *    clamp (6.2), confidence (4.3), truncated generated text with indicator
  *    (4.4), finished time (4.6), failed-run and no-verdict states (4.5, 4.7,
@@ -34,7 +35,7 @@
  * `RenderCallbacks` and derives everything else from `AppState`.
  */
 
-import { loadSession } from "../auth/session";
+import { loadSession, startupScreen } from "../auth/session";
 import { getApiAddress, getApiBaseNotice } from "../api/base";
 import { nodeImageUrl, outputImageUrl } from "../api/routes";
 import type { ResultImage } from "../api/types";
@@ -388,7 +389,8 @@ export function createRenderer(root: HTMLElement, callbacks: RenderCallbacks): R
   const connectionWord = el("span", undefined, "\u25CF CONNECTED");
   const connectionLastUpdate = el("span", "connection-last-update");
   connectionBadge.append(connectionWord, connectionLastUpdate);
-  // Shown while a session is stored for the LocalServer in use (see render).
+  // Shown while an unexpired session is stored for the LocalServer in use
+  // (see render).
   const signOutButton = el("button", "sign-out hidden", "Sign out");
   signOutButton.type = "button";
   signOutButton.addEventListener("click", () => {
@@ -608,9 +610,12 @@ export function createRenderer(root: HTMLElement, callbacks: RenderCallbacks): R
     loginScreen.classList.toggle("hidden", !onLogin);
     kiosk.classList.toggle("hidden", onLogin);
     renderApiTarget(onLogin);
-    // A device with local login disabled stores no session, so it shows no
-    // Sign out control.
-    signOutButton.classList.toggle("hidden", loadSession() === null);
+    // Sign out shows while the stored session is one a page load resumes
+    // from: stored for the LocalServer in use and unexpired. A device with
+    // local login disabled issues no session, so a kiosk that never signed in
+    // shows no control. A kiosk that signed in before local login was
+    // disabled shows it until that session expires.
+    signOutButton.classList.toggle("hidden", startupScreen() !== "app");
     if (onLogin) {
       loginError.textContent =
         state.auth.loginError === "disabled"
