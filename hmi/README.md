@@ -237,6 +237,14 @@ disabled. The layout targets 1920x1080 full screen; it also stays usable at
 - After updating to the origin-bound session, each kiosk shows the login form
   once: a session stored by an earlier bundle does not record its LocalServer,
   so it is ignored. Devices with local login disabled are not affected.
+- While a session is stored for the LocalServer in use, the header shows a
+  **Sign out** button. It asks the LocalServer to end the session
+  (`POST /local-auth/logout` with the session's token), forgets the
+  credentials kept in memory for the automatic re-login, discards the stored
+  session and shows the login form. The kiosk signs out whatever the
+  LocalServer answers: a LocalServer from before the route answers 404, and
+  for one that does not answer the request gives up after 10 seconds. A
+  device with local login disabled stores no session, so it shows no button.
 - The app polls run state every 2 seconds and refreshes the registration
   list about every 30 seconds to pick up newly deployed workflows.
 
@@ -256,6 +264,24 @@ disabled. The layout targets 1920x1080 full screen; it also stays usable at
 ## Changelog
 
 ### [Unreleased]
+
+#### Added - Sign out (2026-12-31)
+
+- Both pages show a **Sign out** button at the right end of the header while
+  a session is stored for the LocalServer in use. It sends
+  `POST /local-auth/logout` with the session's token, forgets the credentials
+  kept in memory for the automatic re-login, discards the stored session and
+  shows the login form. The LocalServer refuses that session's token from
+  then on; other sessions of the same account go on.
+- The kiosk signs out whatever the LocalServer answers. With a LocalServer
+  from before the route, which answers 404, the kiosk is signed out and the
+  session's token stays valid on that LocalServer until it expires.
+- After the sign-out the page asks `GET /local-auth/status` as at a load: the
+  login form stays while local login is enabled, and a device whose local
+  login was disabled meanwhile is entered without a form.
+- Devices with local login disabled are not affected: they store no session,
+  so no button shows. The route comes with the LocalServer of the same
+  release.
 
 #### Changed - `?api=` host check and origin-bound sessions (2026-10-14)
 
