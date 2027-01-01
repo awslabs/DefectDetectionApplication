@@ -1,1 +1,9 @@
 Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+src/backend/rainier_engine_env/patches/mamba_ssm/utils/generation.py.v2.3.0
+is an unchanged copy of the file mamba_ssm/utils/generation.py of Mamba
+(https://github.com/state-spaces/mamba) at tag v2.3.0, commit
+f1493ff6e9335160eb134eb67e59f8e4d9adefd6.
+Copyright (c) 2023, Albert Gu, Tri Dao.
+Licensed under the Apache License, Version 2.0. The file LICENSE holds a
+copy of that License.
