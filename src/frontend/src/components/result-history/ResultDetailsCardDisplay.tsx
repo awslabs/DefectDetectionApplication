@@ -36,7 +36,7 @@ import {
 import { useState } from "react";
 import RefreshDisplayActions from "components/live-result/RefreshDisplayActions";
 import { HistoryResultPageType, InferenceResultHistory } from "./types";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 import FeedbackRequiredAlert from "components/live-result/FeedbackRequiredAlert";
 import { isInferenceResultPage } from "./utils";
 
@@ -58,7 +58,7 @@ export default function ResultDetailsCardDisplay({
     queryKey: ["getResultWorkflow", workflowId],
     queryFn: () => getWorkflow(workflowId),
   });
-  const { token, authEnabled } = useAuth();
+  const mediaToken = useMediaToken();
 
   const isInferenceResultPageType = isInferenceResultPage(historyResultPageType);
 
@@ -74,7 +74,7 @@ export default function ResultDetailsCardDisplay({
     .replace("{workflow_id}", workflowId)
     .replace("{capture_id}", captureId);
   const getImageSrc = (): string => {
-    return `${getCaptureAPI}/${captureImageType.INPUT_IMAGE}${authEnabled ? `?token=${encodeURIComponent(token)}` : ""}`;
+    return `${getCaptureAPI}/${captureImageType.INPUT_IMAGE}${mediaToken !== undefined ? `?token=${encodeURIComponent(mediaToken)}` : ""}`;
   };
   const imageSrc = getImageSrc();
   const backgroundColorProp = getMaskBackgroundColor(

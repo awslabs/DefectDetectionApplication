@@ -31,7 +31,7 @@ import { useNavigate } from "react-router-dom";
 import { listWorkflowResults } from "api/InferenceResultAPI";
 import { APIList } from "config/Interface";
 import { captureImageType } from "components/live-result/types";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 import { deleteWorkflowResult } from "api/WorkflowAPI";
 import { CAPTURED_IMAGE_LIST_TOTAL, CAPTURED_IMAGE_REFETCH_INTERVAL } from "./constants";
 
@@ -45,7 +45,7 @@ export default function CapturedCards({
   workflowId,
 }: CapturedCardsProps): JSX.Element {
   const queryClient = useQueryClient();
-  const { token, authEnabled } = useAuth();
+  const mediaToken = useMediaToken();
 
   const { data: workflowResults, isLoading: isLoadingLastCapturedImages } = useQuery({
     queryKey: ["getLastCaptureImages", workflowId],
@@ -155,7 +155,7 @@ export default function CapturedCards({
                 .replace("{capture_id}", captureId);
               return (
                 <img
-                  src={`${getCaptureAPI}/${captureImageType.INPUT_IMAGE}${authEnabled ? `?token=${encodeURIComponent(token)}` : ""}`}
+                  src={`${getCaptureAPI}/${captureImageType.INPUT_IMAGE}${mediaToken !== undefined ? `?token=${encodeURIComponent(mediaToken)}` : ""}`}
                   alt={inputImageFilePath || ""}
                   style={{ width: "100%", height: "100%" }}
                 />
