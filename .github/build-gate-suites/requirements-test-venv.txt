@@ -2,11 +2,12 @@
 # (.github/workflows/build-gate-suites.yml), for the job's virtual
 # environment: the packages of requirements-test.txt and the ones below. The
 # steps "llama.cpp runtime suites", "Access log status test", "Workflow clip
-# suites", "vLLM model reload suites", "JP6 vLLM KV cache OOM suites" and
-# "dda_triton suites" run in it, because their tests import the backend's
-# FastAPI, uvicorn and httpx. The job's interpreter does not get these
-# packages, so that no other step gains one that would make its skipped
-# tests run.
+# suites", "vLLM model reload suites", "JP6 vLLM KV cache OOM suites",
+# "dda_triton suites", "Text template rule suites", "Sign-in model control
+# suites" and "Text-generation handler suites" run in it, because their
+# tests import the backend's packages, such as FastAPI, uvicorn and httpx.
+# The job's interpreter does not get these packages, so that no other step
+# gains one that would make its skipped tests run.
 #
 # The rules of requirements-test.txt apply here too: one `name==version` line
 # for every package, dependencies included, installed as wheels with

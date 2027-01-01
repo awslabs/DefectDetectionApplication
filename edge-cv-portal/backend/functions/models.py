@@ -25,6 +25,9 @@ from compilation_status import (
     classify_poll_kind, is_terminal_status, derive_compilation_status,
     POLL_KIND_NONE, POLL_KIND_TRAINING, POLL_KIND_COMPILATION
 )
+# The fit check of a llama.cpp record, evaluated from what the record stores
+# (llamacpp-engine-support). The module imports the standard library alone.
+import llamacpp_fit_check
 
 # Configure logging
 logger = logging.getLogger()
@@ -202,6 +205,47 @@ def list_models(event: Dict, context: Any) -> Dict:
     except Exception as e:
         logger.error(f"Error listing models: {str(e)}")
         return create_response(500, {'error': 'Internal server error'})
+
+
+def llamacpp_record_fit_check(item: Dict) -> Dict:
+    """The fit check of a llama.cpp record, from the engine configuration
+    and the summary of the GGUF headers that the record stores
+    (llamacpp-engine-support, Requirements 10.9, 11.3).
+
+    It is evaluated when the record is read, so that the Portal holds the
+    sizing formula once and a change of its constants shows on records that
+    were registered before. No network call is made. A record without a
+    summary is 'unverified', and so is one whose evaluation raises, which
+    is logged as a warning and never fails the request.
+    """
+    try:
+        summary = item.get('gguf_summary')
+        files = None
+        if summary:
+            # The model files whose headers the summary was read from
+            model_source = item.get('model_source')
+            listed = (model_source.get('files')
+                      if isinstance(model_source, dict) else None)
+            files = [entry.get('path') for entry in listed or []
+                     if isinstance(entry, dict)
+                     and entry.get('role') == 'model']
+        return llamacpp_fit_check.evaluate_llamacpp_fit(
+            item.get('engine_configuration'), summary, files=files)
+    except Exception as e:  # noqa: BLE001 — the detail never fails on it
+        logger.warning(
+            f"llama.cpp fit check failed, reporting unverified: {str(e)}")
+        return {
+            'status': llamacpp_fit_check.STATUS_UNVERIFIED,
+            'estimate': {
+                'total_bytes': None,
+                'method': llamacpp_fit_check.ESTIMATE_METHOD,
+                'detail': 'No GGUF header was read: the fit check could '
+                          'not be evaluated'
+            },
+            'findings': [],
+            'message': 'The fit of the model could not be verified: the '
+                       'fit check could not be evaluated.'
+        }
 
 
 def get_model(event: Dict, context: Any) -> Dict:
@@ -386,6 +430,17 @@ def get_model(event: Dict, context: Any) -> Dict:
         if source == 'vllm' or item.get('model_type') == 'vllm':
             model['engine_configuration'] = item.get('engine_configuration')
         
+        # A llama.cpp record carries its stored engine configuration, its
+        # resolved source and the summary of its GGUF headers, with the fit
+        # check evaluated from them (llamacpp-engine-support, Requirements
+        # 10.9, 11.3). `gguf_summary` is None for a record whose headers
+        # were not read.
+        if source == 'llamacpp' or item.get('model_type') == 'llamacpp':
+            model['engine_configuration'] = item.get('engine_configuration')
+            model['model_source'] = item.get('model_source')
+            model['gguf_summary'] = item.get('gguf_summary')
+            model['fit_check'] = llamacpp_record_fit_check(item)
+
         return create_response(200, {'model': model})
         
     except Exception as e:

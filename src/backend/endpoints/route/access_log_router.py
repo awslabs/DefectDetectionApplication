@@ -90,9 +90,9 @@ def exception_status_code(request: Request, exc: Exception) -> int:
 
         - An HTTPException carries the status of its answer.
         - A request that fails FastAPI's validation raises RequestValidationError, which is
-          answered with 400. request_validation_exception_handler cuts what it logs and
-          echoes of a body at a fixed depth (_body_for_log), so it answers a body however
-          deeply it is nested.
+          answered with 400. request_validation_exception_handler makes its answer and its
+          log record from each error's type, place and message and copies nothing of a body,
+          so it answers a body however deeply it is nested.
         - An exception of a type the application has a handler for (ValidationException,
           PipelineExecutionException, GrpcException, ...) carries, as status_code, the status
           that handler answers. The handler is the one Starlette picks: that of the first of

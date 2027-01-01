@@ -21,9 +21,10 @@ body, and timeout, and returns the same generated text.
 **Validates: Requirements 3.3**
 
 Observation-first, OBSERVED on the current (unfixed) tree by driving
-``_default_llm_invoker`` with a fake ``requests`` module:
+``_default_llm_invoker`` with a fake in place of its sender (today the
+module's ``post_to_text_generation_api``):
 
-* exactly ONE ``requests.post`` per invocation;
+* exactly ONE POST per invocation;
 * URL ``http://localhost:5000/text-generation/{model_name}/generate``;
 * JSON body ``{'prompt': prompt}`` plus ONLY the generation parameters
   ``max_tokens``/``temperature``/``top_p`` that are present AND non-None
@@ -42,13 +43,13 @@ Runs with the hypothesis profiles registered in ``test/backend-test/
 conftest.py`` (``fast`` = 25 examples locally, ``HYPOTHESIS_PROFILE=ci``
 = 100).
 """
-import sys
 import types
 from unittest.mock import patch
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from workflow_engine import output_bindings
 from workflow_engine.output_bindings import (
     LLM_GENERATION_TIMEOUT_SEC,
     TEXT_GENERATION_URL,
@@ -57,7 +58,7 @@ from workflow_engine.output_bindings import (
 
 
 # ---------------------------------------------------------------------------
-# Fake HTTP boundary (the invoker imports ``requests`` lazily)
+# Fake HTTP boundary (stands in for ``post_to_text_generation_api``)
 # ---------------------------------------------------------------------------
 
 class _Response:
@@ -87,7 +88,8 @@ def _fake_requests(responses):
 
 def _invoke(model_name, prompt, parameters, payload):
     fake = _fake_requests([_Response(200, payload)])
-    with patch.dict(sys.modules, {"requests": fake}):
+    with patch.object(
+            output_bindings, "post_to_text_generation_api", fake.post):
         result = _default_llm_invoker(model_name, prompt, dict(parameters))
     return result, fake.calls
 

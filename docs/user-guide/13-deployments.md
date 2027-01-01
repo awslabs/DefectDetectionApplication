@@ -56,7 +56,7 @@ Click **Create Deployment**. The deployment's detail page opens. Verify on **Dev
 
 ## 13.3 What the Portal adds for you
 
-When a deployment contains LocalServer or a model component the Portal also includes `aws.greengrass.Nucleus` (pinned to the version the device runs), `aws.greengrass.LogManager` (uploads logs to CloudWatch every 5 minutes), `aws.greengrass.ShadowManager` (syncs the camera registry, camera bindings and model status with IoT Core) and, when the use case enables it, `aws.edgeml.dda.InferenceUploader`. These are not shown in the component list, and they are not listed in the **Components will be removed** dialog either. `aws.greengrass.SecureTunneling` (Remote Access) is also not listed there: if a deployment leaves it out, enable Remote Access again on the device afterwards.
+When a deployment contains LocalServer or a model component the Portal also includes `aws.greengrass.Nucleus` (pinned to the version the device runs), `aws.greengrass.LogManager` (uploads logs to CloudWatch every 5 minutes), `aws.greengrass.ShadowManager` (syncs the camera registry, camera bindings, model status and workflow tuning score jobs with IoT Core) and, when the use case enables it, `aws.edgeml.dda.InferenceUploader`. These are not shown in the component list, and they are not listed in the **Components will be removed** dialog either. `aws.greengrass.SecureTunneling` (Remote Access) is also not listed there: if a deployment leaves it out, enable Remote Access again on the device afterwards.
 
 ## 13.4 Revise a deployment
 

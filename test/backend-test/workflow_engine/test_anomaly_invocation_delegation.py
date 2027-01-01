@@ -44,7 +44,8 @@ Harness follows the suite's existing processor tests
 injectable recording invokers, a minimal compiled document, temp work
 dirs. ``boto3`` is not installed in the device test venv, so the Bedrock
 transport test injects a stub module the way the security-preservation
-suite does; the LLM transport test patches ``requests.post``.
+suite does; the LLM transport test patches the invoker's sender,
+``output_bindings.post_to_text_generation_api``.
 """
 import base64
 import copy
@@ -745,8 +746,6 @@ class TestDefaultTransportsSendTheInvocationRequest:
         assert "system" not in stub_boto3["client"].kwargs
 
     def test_llm_transport_posts_the_request_body(self, monkeypatch):
-        import requests
-
         posted = {}
 
         class _Response:
@@ -760,7 +759,8 @@ class TestDefaultTransportsSendTheInvocationRequest:
             posted.update(url=url, body=json, timeout=timeout)
             return _Response()
 
-        monkeypatch.setattr(requests, "post", fake_post)
+        monkeypatch.setattr(
+            output_bindings, "post_to_text_generation_api", fake_post)
         parameters = {"max_tokens": 128, "temperature": 0.7, "top_p": 0.9}
         image_b64 = base64.b64encode(INPUT_JPEG).decode("ascii")
         reference_b64 = base64.b64encode(REFERENCE_JPEG).decode("ascii")
@@ -787,8 +787,6 @@ class TestDefaultTransportsSendTheInvocationRequest:
             "reference_image", "system_prompt"]
 
     def test_llm_transport_body_is_json_serializable(self, monkeypatch):
-        import requests
-
         posted = {}
 
         class _Response:
@@ -799,7 +797,7 @@ class TestDefaultTransportsSendTheInvocationRequest:
                 return {"generated_text": ""}
 
         monkeypatch.setattr(
-            requests, "post",
+            output_bindings, "post_to_text_generation_api",
             lambda url, json=None, timeout=None: (
                 posted.update(body=json) or _Response()))
 

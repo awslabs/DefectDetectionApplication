@@ -414,6 +414,15 @@ _USER_INFO_RE = re.compile(
     r"(?<![A-Za-z0-9+.\-])([0-9+.\-]*[A-Za-z][A-Za-z0-9+.\-]*://)([^\s/?#]+@)"
 )
 
+#: The Secret_Query_Parameter names as one alternation, longest first, for
+#: the two patterns below.
+_SECRET_NAMES_ALTERNATION = "|".join(
+    sorted(
+        (re.escape(name) for name in SECRET_QUERY_PARAMETERS),
+        key=lambda name: (-len(name), name),
+    )
+)
+
 #: ``<secret-name>=<value>``: the assignment form a Secret_Query_Parameter
 #: takes, in a URL query or in a log line that quotes one. The name must
 #: be a whole token (so ``stream_key`` is not matched as ``key``), matches
@@ -422,24 +431,80 @@ _USER_INFO_RE = re.compile(
 #: quoted value keeps its quotes, which makes the rule idempotent.
 _SECRET_VALUE_RE = re.compile(
     r"(?<![A-Za-z0-9_])({0})(\s*=\s*)(\"[^\"]*\"|'[^']*'|[^\s&;,)\"'\]}}]+)".format(
-        "|".join(
-            sorted(
-                (re.escape(name) for name in SECRET_QUERY_PARAMETERS),
-                key=lambda name: (-len(name), name),
-            )
-        )
+        _SECRET_NAMES_ALTERNATION
     ),
     re.IGNORECASE,
 )
 
+#: A Secret_Query_Parameter name at the end of a value that
+#: ``_SECRET_VALUE_RE`` matched. The ``\s*`` after an empty ``password=``
+#: reaches the next word, so in ``password= rtsp://host/live?api_key = v``
+#: that word, ``rtsp://host/live?api_key``, is the value of ``password``,
+#: and the assignment of ``api_key`` goes on past it. An unquoted value
+#: ends with the name, alone or with its ``=``. A quoted value ends with
+#: the name, its ``=`` and the closing quote, which then opens the name's
+#: own quoted value: ``password= "see api_key="v"``.
+_TRAILING_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:{0})(?:=?|\s*=\s*[\"'])\Z".format(_SECRET_NAMES_ALTERNATION),
+    re.IGNORECASE,
+)
 
-def _mask_secret_value(match: "re.Match") -> str:
-    value = match.group(3)
+
+def _mask_secret_value(value: str) -> str:
     if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
-        masked = value[0] + _MASK + value[0]
-    else:
-        masked = _MASK
-    return match.group(1) + match.group(2) + masked
+        return value[0] + _MASK + value[0]
+    return _MASK
+
+
+def _assignment_past_value(text: str, match: "re.Match") -> Optional["re.Match"]:
+    """The assignment of the name that ends ``match``'s value, if it goes on past it.
+
+    ``None`` when the value ends with no Secret_Query_Parameter name, or
+    when the text after the value does not complete the name's
+    assignment. The name ends the value, so the value of its assignment
+    begins at the end of ``match``'s value or later, or, after a quoted
+    value, at its closing quote.
+    """
+    trailing = _TRAILING_NAME_RE.search(match.group(3))
+    if trailing is None:
+        return None
+    return _SECRET_VALUE_RE.match(text, match.start(3) + trailing.start())
+
+
+def _mask_secret_values(text: str) -> str:
+    """Mask the value of every Secret_Query_Parameter assignment in ``text``.
+
+    The assignments are found from left to right without overlapping, as
+    ``_SECRET_VALUE_RE.sub`` would find them, and one more is followed:
+    when a value ends with a name whose assignment goes on past the
+    value, the value of that assignment is masked as well, and so on
+    along the chain. ``password= rtsp://host/live?api_key = v`` reads two
+    ways: the value of ``password`` is ``rtsp://host/live?api_key``, or
+    ``password=`` is empty and ``api_key`` is ``v`` in the URL's query.
+    Both values are masked: ``password= *** = ***``. When the closing
+    quote of a quoted value opens the next value, the two are masked as
+    one: ``password= "see api_key="v"`` becomes ``password= "***"``.
+    """
+    pieces: List[str] = []
+    position = 0
+    match = _SECRET_VALUE_RE.search(text)
+    while match is not None:
+        start = match.start(3)
+        if start < position:
+            # The value opens with the quote that closes the value masked
+            # last, so the two are masked as one. Both open and close with
+            # that quote, so the mask of this value alone stands for the
+            # two. A mask made from the text of the two would copy the
+            # whole chain again at each of its links, and the time would
+            # grow with the square of the chain's length.
+            pieces.pop()
+        else:
+            pieces.append(text[position:start])
+        pieces.append(_mask_secret_value(match.group(3)))
+        position = match.end(3)
+        match = _assignment_past_value(text, match) or _SECRET_VALUE_RE.search(text, position)
+    pieces.append(text[position:])
+    return "".join(pieces)
 
 
 #: How many times the three rules are applied before giving up on a fixed
@@ -461,7 +526,7 @@ def _redact_once(text: str, literals: List[str]) -> str:
     information in place.
     """
     redacted = _USER_INFO_RE.sub(lambda m: m.group(1) + _MASK + "@", text)
-    redacted = _SECRET_VALUE_RE.sub(_mask_secret_value, redacted)
+    redacted = _mask_secret_values(redacted)
     for literal in literals:
         redacted = redacted.replace(literal, _MASK)
     return redacted
@@ -476,8 +541,9 @@ def redact(text: Any, secrets: Iterable[str] = ()) -> str:
       ``scheme://***@host``,
     - the value of a Secret_Query_Parameter in its ``name=value`` form
       (``password=hunter2`` becomes ``password=***``), whether it sits in
-      a URL query or in surrounding prose; an empty value is left alone
-      and a quoted value keeps its quotes,
+      a URL query or in surrounding prose; an empty value is left alone,
+      a quoted value keeps its quotes, and a value that ends with another
+      parameter's name does not hide that parameter's value,
     - every literal in ``secrets`` of length 4 or more, longest first.
 
     ``redact`` is idempotent, preserves secret-free text, and is total:

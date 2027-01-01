@@ -23,6 +23,10 @@
 # PYTHON_BACKEND_DIR, when set, names a directory with a libtriton_python.so
 # and a triton_python_backend_stub that replace the image's own for this run.
 #
+# BACKEND_SRC, when set, names a LocalServer backend source tree (src/backend
+# of a checkout). It is mounted read-only, and a run with AUTO_RELOAD=1 takes
+# the backend from it and not from the image.
+#
 # The container has no network, writes no core file and is removed at the end.
 # It is also removed when the time limit ends the run (LIMIT_S seconds,
 # default 300): an image without the fix can hang instead of ending, with the
@@ -42,6 +46,11 @@ if [ -n "${PYTHON_BACKEND_DIR:-}" ]; then
 fi
 envs=()
 for pair in "$@"; do envs+=(-e "$pair"); done
+if [ -n "${BACKEND_SRC:-}" ]; then
+    [ -f "$BACKEND_SRC/dda_triton/triton_edge_client.py" ] || { echo "run-scenario.sh: $BACKEND_SRC is no backend source tree" >&2; exit 64; }
+    mounts+=(-v "$BACKEND_SRC":/backend-src:ro)
+    envs+=(-e BACKEND_DIR=/backend-src)
+fi
 # The limit is enforced with SIGKILL on the docker client: SIGTERM would be
 # passed on to the container's first process, which does not act on it. The
 # container outlives the client, so it is removed by its name afterwards.

@@ -2,6 +2,13 @@
  * Type definitions for Edge CV Portal
  */
 
+// Type-only: the llama.cpp types live beside the vLLM ones in the API client.
+import type {
+  LlamaCppFitCheckResult,
+  LlamaCppGgufSummary,
+  LlamaCppModelSource,
+} from '../services/api';
+
 export interface User {
   user_id: string;
   email: string;
@@ -188,6 +195,12 @@ export interface Model {
   created_at: number;
   promoted_at?: number;
   promoted_by?: string;
+  // Present for llama.cpp records only (llamacpp-engine-support): the
+  // resolved source, the summary of the GGUF headers (null when they were
+  // not read) and the Fit_Check evaluated from them.
+  model_source?: LlamaCppModelSource | null;
+  gguf_summary?: LlamaCppGgufSummary | null;
+  fit_check?: LlamaCppFitCheckResult;
 }
 
 export interface CompilationJob {
