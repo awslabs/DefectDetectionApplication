@@ -228,15 +228,15 @@ The group makes the work ready to start: the owner's word, the branches, the bas
 8. The record is written, the documents of stage 1 are in, and the stage changed nothing under `src/backend/alembic/`.
 9. The work branch is merged into the integration branch with its statement.
 
-- [ ] 2. The package and the probes
-  - [ ] 2.1 The package in every backend image
+- [x] 2. The package and the probes
+  - [x] 2.1 The package in every backend image
     - Add `src/backend/rainier_runtime/__init__.py`, which imports no submodule, so that each module of the package can be imported alone.
     - Add `COPY rainier_runtime ./rainier_runtime` to the five backend Dockerfiles, `src/backend/Dockerfile`, `Dockerfile.jp5`, `Dockerfile.jp6`, `Dockerfile.jp7` and `Dockerfile.x86_64_nvidia`, beside the copy of `llamacpp_runtime`. Nothing imports the package on an image yet.
     - Update the baselines of the five Dockerfiles in the same commit, as `builds.md` words it for each ("Pinned Python packages", the rule on an edit of a backend Dockerfile), and name them in the commit.
     - Design: §3 "Every backend Dockerfile", "What changes with the images".
     - Check: `DEVICE_PYTEST` on `test/backend-test/stream_ingest/test_backend_image_package_coverage.py` and on `test/backend-test/preservation/test_preservation_distro_python.py`, which holds lines of `Dockerfile.jp5` and of `Dockerfile.jp6` that the new line leaves as they are, `DOCKERFILE_BASELINES`, `GUARD_SUITE` and `PRESERVATION` pass.
     - _Requirements: 20.1, 21.2_
-  - [ ] 2.2 The two probes
+  - [x] 2.2 The two probes
     - In `src/backend/utils/text_generation_engines.py`, with the standard library alone: the constant `RAINIER_ENGINE_ENV_RECORD`, `/opt/dda/rainier/ENGINE_ENV.json`, which is the one definition of the Engine_Environment_Record's path; `rainier_target(environ)`, the value of `DDA_RAINIER_TARGET` when it is `arm64_jp6` or `arm64_jp7` and None otherwise; and `rainier_engine_available(exists, environ)`, true where the file at that path exists and is a JSON object whose `target` is a string equal to `rainier_target(environ)`.
     - Where `rainier_target(environ)` is None, `rainier_engine_available` gives false without asking `exists` or reading a file. It raises nothing: an exception of `exists`, of the read or of the parse gives false, because `app.py` calls it at import, where no `try` contains an exception.
     - Design: §1 "`utils/text_generation_engines.py`"; "Testing" (the two probes).
@@ -2486,7 +2486,7 @@ Task 1.1 confirms with the owner each row of "What the owner has to bring" that 
 | A browser that reaches the API of each device of a check | The round of stage 1 | The message does not name it among what the owner brings. Not confirmed |
 | The validating Portal, with its Build Fleet and a use case that holds the devices | The round of stage 1 | Asked: which Portal it is, which is no production Portal, with its Build Fleet and a use case that holds the seven devices. Named by the owner on the same day and not confirmed in full, as the paragraph below has it |
 | Build servers | The round of stage 1 | Asked with the validating Portal, as its Build Fleet. The message does not name the kind of its build servers, dedicated or ephemeral. Not confirmed |
-| A backend image for `PRESERVATION` on the machine where a session works | Task 2.1 | Not asked of the owner. The machine where the session works holds an image `flask-app:latest`. Whether it is of a build of `main` is not established, and task 2.1 puts on record which image the suite ran against |
+| A backend image for `PRESERVATION` on the machine where a session works | Task 2.1 | Not asked of the owner. The machine where the session works holds an image `flask-app:latest`, and task 2.1 ran the suite in it, at the base and with its change. It is a JetPack 6 backend image whose copy of the backend is that of `main` at `5b66bbbb`. From which checkout it was built is not established. The record has the image and the run (`verification-notes.md`, "The runs at the base", "What was not run") |
 | An arm64 machine with Docker for the generic ARM64 build | The round of stage 1 | Asked: the machine for that build. The message does not name the right to publish from it. Not confirmed |
 | The pip reports that the two Bundle_Validations kept | Task 3.1 | Not asked of the owner. Both reports are on the machine where the session works, outside the repository, and task 3.1 takes the hashes from them |
 
