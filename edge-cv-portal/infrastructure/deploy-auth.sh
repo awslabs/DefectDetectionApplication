@@ -125,12 +125,12 @@ npm run build
 # so the app synthesizes, because the CDK CLI synthesizes the whole app
 # (bin/app.ts) even for this one stack, and so does `cdk bootstrap` run from
 # this directory (it reads the app's environments). The app refuses without a
-# recognized value or, on a fresh install (no portal handler deployed yet), the
-# allowLegacyRoles=true acknowledgement. The value is resolved like the other
-# deploy scripts do (scripts/portal-registry-enforcement.sh): unset keeps the
-# deployed value, PORTAL_REGISTRY_ENFORCED=true|false is passed as requested,
-# and a failed lookup stops the deploy. The bootstrap and the deploy below
-# both pass this one ENFORCEMENT_CONTEXT.
+# recognized value. The value is resolved like the other deploy scripts do
+# (scripts/portal-registry-enforcement.sh): unset keeps the deployed value,
+# PORTAL_REGISTRY_ENFORCED=true|false is passed as requested, a new install
+# (no portal in the region yet) gets true, and a failed lookup stops the
+# deploy. The bootstrap and the deploy below both pass this one
+# ENFORCEMENT_CONTEXT.
 . "$SCRIPT_DIR/../scripts/portal-registry-enforcement.sh"
 if ! ENFORCED=$(portal_registry_enforced_for_deploy "$REGION"); then
   exit 1
@@ -143,8 +143,9 @@ if [[ -n "$ENFORCED" ]]; then
     echo "Portal_Identity enforcement: $ENFORCED (kept from deployed)"
   fi
 else
-  ENFORCEMENT_CONTEXT=(-c "allowLegacyRoles=true")
-  echo "Portal_Identity enforcement: CDK default (off), acknowledged (fresh install)"
+  ENFORCED=true
+  ENFORCEMENT_CONTEXT=(-c "portalRegistryEnforced=$ENFORCED")
+  echo "Portal_Identity enforcement: $ENFORCED (new install)"
 fi
 
 # Bootstrap CDK if needed (only for first-time deployment)
@@ -203,9 +204,9 @@ if [[ "$SSO_ENABLED" == "true" ]]; then
   echo "4. Deploy the remaining infrastructure stacks"
 else
   echo "Next steps:"
-  echo "1. Create test users in the Cognito User Pool"
-  echo "2. Deploy the remaining infrastructure stacks"
-  echo "3. Configure user roles and use case assignments"
+  echo "1. Deploy the remaining infrastructure stacks"
+  echo "2. Create the first PortalAdmin: its account and its row in the dda-portal-user-roles table (README.md, 3.2 Create Portal Admin User)"
+  echo "3. Create every other account, and assign roles and use cases, in the portal's User Manager"
 fi
 
 echo ""

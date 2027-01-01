@@ -180,8 +180,9 @@ complete `run.log` stays on the device.
 
 ## Registry enforcement: the two switches
 
-`PORTAL_REGISTRY_ENFORCED` is a Portal deployment switch. While it is **off**
-(the default until the identity registry has been backfilled), every signed-in
+`PORTAL_REGISTRY_ENFORCED` is a Portal deployment switch. A new install starts
+with it on. While it is **off** (a portal deployed with it off stays so until
+its identity registry has been backfilled and it is turned on), every signed-in
 user resolves to at least Viewer on every use case and therefore holds
 `VIEW_DEVICE_LOGS` everywhere, exactly as the existing device-logs feature
 already allows.
@@ -194,8 +195,13 @@ already allows.
 | Console deep link | PortalAdmin | PortalAdmin |
 
 The frontend learns the switch from its deployed `config.json`
-(`registryEnforced`, absent means off, the same default as the backend). The
-server decides regardless of what the page shows.
+(`registryEnforced`, absent means off, the same default as the backend). No
+deploy script writes the key. On a portal that runs with enforcement on, as a
+new install does, add `"registryEnforced": true` to
+`edge-cv-portal/frontend/public/config.json`, the file that
+`./deploy-frontend.sh` writes, and run `./deploy-frontend.sh` again: it keeps
+the keys the file already has. The server decides regardless of what the page
+shows.
 
 ## The `amd64Nvidia` variant
 

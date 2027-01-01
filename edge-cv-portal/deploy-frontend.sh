@@ -238,9 +238,10 @@ export AWS_REGION="$CDK_REGION"
 if ! ENFORCED=$(portal_registry_enforced_for_deploy "$CDK_REGION"); then
   exit 1
 fi
-# bin/app.ts refuses to synthesize without a recognized portalRegistryEnforced
-# unless allowLegacyRoles=true acknowledges a fresh install (no portal handler
-# deployed yet); the effective value and its provenance go to the deploy log
+# bin/app.ts refuses to synthesize without a recognized portalRegistryEnforced,
+# so a value is always passed. The helper prints none where the region has no
+# portal yet, a new install, which deploys with enforcement on. The effective
+# value and its provenance go to the deploy log
 # (portal-authorization-and-iam-scoping, D7-A).
 if [ -n "$ENFORCED" ]; then
   ENFORCED_ARGS=(-c "portalRegistryEnforced=$ENFORCED")
@@ -250,8 +251,9 @@ if [ -n "$ENFORCED" ]; then
     echo "Portal_Identity enforcement: $ENFORCED (kept from deployed)"
   fi
 else
-  ENFORCED_ARGS=(-c "allowLegacyRoles=true")
-  echo "Portal_Identity enforcement: CDK default (off), acknowledged (fresh install)"
+  ENFORCED=true
+  ENFORCED_ARGS=(-c "portalRegistryEnforced=$ENFORCED")
+  echo "Portal_Identity enforcement: $ENFORCED (new install)"
 fi
 
 # The DDA permissions boundary the account was bootstrapped with: every role

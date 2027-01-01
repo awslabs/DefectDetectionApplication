@@ -12,7 +12,7 @@
 #   2. DEPLOY_MCP_SERVER=false ./deploy-infrastructure.sh
 #
 # `cdk destroy` synthesizes the whole app first, and bin/app.ts refuses to
-# synthesize without portalRegistryEnforced (or, on a fresh install,
+# synthesize without portalRegistryEnforced (or the acknowledgement
 # allowLegacyRoles=true). The destroy deploys no template, so the value only
 # satisfies that check. The guard therefore prints step 1 with the region and
 # the CDK context this deploy already resolved (CDK_CONTEXT_ARGS).
