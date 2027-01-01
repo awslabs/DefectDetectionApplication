@@ -118,11 +118,12 @@ let authSsoTemplate: Template;
  * Synthesizes all four role-resolving stacks in one app, so the expensive
  * asset staging happens once per mode rather than once per stack.
  *
- * `contextValue === undefined` models a plain `cdk deploy` (no
- * `-c portalRegistryEnforced=...`), which is what the deploy scripts run
- * when `PORTAL_REGISTRY_ENFORCED` is unset and no portal handler is deployed
- * yet (otherwise they pass the deployed value; see
- * scripts/portal-registry-enforcement.sh and tests/registry_enforcement.bats).
+ * `contextValue === undefined` models a synth without
+ * `-c portalRegistryEnforced=...`, which the stacks resolve to 'false'.
+ * bin/app.ts allows it only with the `allowLegacyRoles` acknowledgement, and
+ * the deploy scripts always pass a value: the deployed one, the requested one
+ * or, for a new install, 'true' (see scripts/portal-registry-enforcement.sh
+ * and tests/registry_enforcement.bats).
  */
 function synthesizeStacks(
   mode: 'off' | 'on',

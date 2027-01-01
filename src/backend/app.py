@@ -582,6 +582,16 @@ if __name__ == "__main__":  # pragma: no cover
     # loop must stop when the server is done so the process can exit inside
     # the compose stop_grace_period instead of being SIGKILLed (exit 137).
     loop = asyncio.get_event_loop()
+    # Give the text-generation bridge the loop that serves the device API. On
+    # it the bridge runs the generate route's function for the workflow engine
+    # while the station's local login or token authentication is on.
+    try:
+        from endpoints import text_generation_bridge
+        text_generation_bridge.set_api_loop(loop)
+    except Exception:
+        logger.error("[TEXT GENERATION BRIDGE SETUP FAILED] the workflow engine sends its "
+                     "text-generation requests to the device API")
+        logger.error(traceback.format_exc())
     exit_code = 0
     try:
         loop.run_until_complete(main())
