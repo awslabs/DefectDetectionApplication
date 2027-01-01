@@ -28,9 +28,15 @@ What is pinned:
   names it on every command. The Edge_MCP_Server venv's install is the one
   exception: it keeps its own lock and must not carry the variable. No ``ENV``
   or ``ARG`` sets the variable;
-* an image whose vLLM layer a script builds (JetPack 7) has three lists: its
-  pip commands name ``py311-before-vllm.constraints`` before the ``RUN`` that
-  runs the script, ``py311-vllm-layer.constraints`` in that ``RUN``, and
+* an image that holds the venv of the Rainier-VL engine (JetPack 7) has a
+  list of what that venv holds, ``requirements-rainier-engine-py312.txt``. A
+  command of the venv (``/opt/dda/rainier/venv/bin/``) is a command of an
+  interpreter of its own: it names that list and no other, wherever its
+  ``RUN`` stands, and no other command names it;
+* an image whose vLLM layer a script builds (JetPack 7) has three lists for
+  its interpreter: its other pip commands name
+  ``py311-before-vllm.constraints`` before the ``RUN`` that runs the script,
+  ``py311-vllm-layer.constraints`` in that ``RUN``, and
   ``requirements-py311.txt`` after it. The first two differ from the third
   only in the packages that their headers name, which the vLLM layer or a
   later step replaces;
@@ -43,7 +49,9 @@ What is pinned:
 * the names of the lists. The list that says what the finished image holds is
   named ``requirements*.txt``, which GitHub's dependency graph, and with it
   Dependabot, reads, so that an alert can name a pinned version that has a
-  known vulnerability;
+  known vulnerability. The list of the engine's venv has such a name as well:
+  it says what a finished environment holds. A list for steps whose packages
+  a later step replaces must not have one;
 * each list has the sha256 that the image's record holds,
   ``baselines/src_backend_pip_constraints_<image>.sha256.txt``, and every
   directory of lists has such a record. A list changes together with a build
@@ -53,7 +61,9 @@ What is pinned:
 * the lists are copied before the first pip step, and after the last one the
   ``RUN`` that checks the system packages also runs
   ``check_pip_constraints.py`` with the list of the finished image, which
-  stops the image build when the image holds anything else;
+  stops the image build when the image holds anything else. In an image with
+  the engine's venv the same ``RUN`` runs it a second time, under the venv's
+  interpreter and with the venv's list, without an option;
 * no step of a build changes a list. ``src/backend/Dockerfile`` is the one
   exception: it also builds the generic arm64 component, which the lists of
   the amd64 image do not describe. In a build for another architecture or
@@ -87,6 +97,8 @@ from _pip_constraints_support import (
     DAY,
     DAY_OPTION,
     MCP_VENV,
+    RAINIER_VENV,
+    RAINIER_VENV_BIN,
     VARIABLE,
     VARIANTS,
     check_command_words,
@@ -104,7 +116,8 @@ from _pip_constraints_support import (
 from _save_support import REPO_ROOT
 
 NAMES = sorted(VARIANTS)
-#: The images whose vLLM layer a script builds: they have three lists.
+#: The images whose vLLM layer a script builds: they have three lists for
+#: their interpreter.
 WITH_A_VLLM_SCRIPT = [name for name in NAMES if VARIANTS[name].vllm_script]
 #: The images whose Dockerfile also builds an image that the lists do not
 #: describe, and the images whose Dockerfile builds nothing else.
@@ -139,6 +152,8 @@ STEPS = {
         ("/install_vllm_gpu.sh", "vllm_layer"),
         ("pip install --no-cache-dir meson ninja", "final"),
         ("pip install --no-cache-dir py-spy", "final"),
+        ("/engine-native.lock", "rainier_venv"),
+        ("/engine-pypi.lock", "rainier_venv"),
         ("/install_edgemlsdk.sh", "final"),
     ),
     "amd64": (
@@ -253,6 +268,9 @@ class TestEveryPipStepNamesItsList:
             assert hits[0].constraint == in_image(variant, getattr(VARIANTS[variant], which)), (
                 hits[0])
         assert len([step for step in steps if step.interpreter == MCP_VENV]) == 1
+        # The engine's venv installs from two locks, in an image that holds it.
+        assert len([step for step in steps if step.interpreter == RAINIER_VENV]) == (
+            2 if VARIANTS[variant].rainier_venv else 0)
         assert not any("install_aravis.sh" in step.text for step in steps), (
             "install_aravis.sh holds no pip call and is not a pip step")
         # Each list is used: the rule that chooses a list has a step on every side of it.
@@ -495,17 +513,25 @@ class TestTheLists:
             record, "\n  ".join(differences), how)
 
     def test_the_list_of_the_finished_image_has_a_name_that_dependabot_reads(self, variant):
-        name = VARIANTS[variant].final
-        assert re.fullmatch(r"requirements[A-Za-z0-9._-]*\.txt", name), (
-            "%s: the list that says what the finished image holds is named requirements*.txt, "
-            "because GitHub's dependency graph, and with it Dependabot, lists files of that "
-            "name. Under another name nothing reports a pinned version that has a known "
-            "vulnerability" % name)
+        """The list of the Rainier-VL engine's venv is held to such a name as
+        well: it says what a finished environment holds."""
+        finished = [VARIANTS[variant].final]
+        if VARIANTS[variant].rainier_venv:
+            finished.append(VARIANTS[variant].rainier_venv)
+        for name in finished:
+            assert re.fullmatch(r"requirements[A-Za-z0-9._-]*\.txt", name), (
+                "%s: the list that says what the finished image holds, and the list that says "
+                "what the finished venv of the Rainier-VL engine holds, are named "
+                "requirements*.txt, because GitHub's dependency graph, and with it Dependabot, "
+                "lists files of that name. Under another name nothing reports a pinned version "
+                "that has a known vulnerability" % name)
 
     def test_a_list_for_steps_that_a_later_step_overrides_has_a_name_that_dependabot_skips(
             self, variant):
+        # The list of the engine's venv is left out as the list of the
+        # finished image is: no later step replaces a version of it.
         for name in lists_of(VARIANTS[variant]):
-            if name == VARIANTS[variant].final:
+            if name in (VARIANTS[variant].final, VARIANTS[variant].rainier_venv):
                 continue
             assert "requirements" not in name and not name.endswith((".txt", ".in")), (
                 "%s: a list for steps whose packages a later step replaces must not be named "
@@ -561,8 +587,11 @@ class TestTheBuildChecksTheImage:
         text = read(variant)
         checks = check_command_words(text)
         final = in_image(variant, VARIANTS[variant].final)
-        assert len(checks) == 1, (
-            "one command runs %s, with the list of the finished image: %s" % (CHECK_SCRIPT, checks))
+        venv_list = VARIANTS[variant].rainier_venv
+        assert len(checks) == (2 if venv_list else 1), (
+            "one command runs %s, with the list of the finished image, and in an image with the "
+            "venv of the Rainier-VL engine a second runs it, with the venv's list: %s"
+            % (CHECK_SCRIPT, checks))
         check_run, check_line, words = checks[0]
         assert words[0] in ("python${PYTHON_VERSION}", "python3.11"), words
         assert words[1:3] == [CHECK_SCRIPT, final], (
@@ -579,6 +608,17 @@ class TestTheBuildChecksTheImage:
             "so that one build reports every difference: %s" % body)
         assert 'echo "check_pip_constraints: skipped' in body, (
             "a build whose switches change the set of packages skips the check and says so")
+        if venv_list:
+            venv_run, _, venv_words = checks[1]
+            assert venv_words == [
+                RAINIER_VENV_BIN + "python", CHECK_SCRIPT, in_image(variant, venv_list)], (
+                "the second check runs under the interpreter of the engine's venv, so that it "
+                "compares what that venv holds, with the venv's list and no option: %s"
+                % venv_words)
+            assert venv_run == check_run, (
+                "every check runs in one RUN, so that one build reports every difference")
+            assert "%s || rc=1;" % " ".join(venv_words) in body, (
+                "the venv's check sets rc=1 as the other checks do: %s" % body)
         assert DPKG_CHECK_SCRIPT in body, (
             "the check of the Python packages and the check of the system packages run in one "
             "RUN, so that one build reports every difference of both")

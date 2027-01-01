@@ -396,7 +396,10 @@ directory of their own, and ARM64_NVIDIA takes the lists of JP7:
 - `jp7/`: `requirements-py311.txt` says what the finished image holds,
   `py311-before-vllm.constraints` what the pip steps before the vLLM layer
   install, and `py311-vllm-layer.constraints` what the image holds at the end
-  of the vLLM layer.
+  of the vLLM layer. `requirements-rainier-engine-py312.txt` says what the
+  Engine venv holds, as its counterpart does in `jp6/`: here the venv is
+  made from Ubuntu's Python 3.12 and installs from the two hash locks of
+  `src/backend/rainier_engine_env/jp7/`.
 - ARM64_NVIDIA (`aws.edgeml.dda.LocalServer.arm64Nvidia`) has no directory.
   `Dockerfile.jp7` builds that image as well, so it takes the `jp7/` lists,
   the two `jp7/` files of "Pinned system packages" below, and both checks.
@@ -411,8 +414,10 @@ The rules:
   `/opt/dda/rainier/venv/bin/`, names `requirements-rainier-engine-py310.txt`
   and no other; any other names `py310-before-vllm.constraints` before the
   vLLM layer and `requirements-py310.txt` from that layer on. In
-  `Dockerfile.jp7` a command names `py311-before-vllm.constraints` before the
-  vLLM layer, `py311-vllm-layer.constraints` on the vLLM layer and
+  `Dockerfile.jp7` a command of the Engine venv names
+  `requirements-rainier-engine-py312.txt` and no other; any other names
+  `py311-before-vllm.constraints` before the vLLM layer,
+  `py311-vllm-layer.constraints` on the vLLM layer and
   `requirements-py311.txt` after it. A script that calls pip gets the
   variable on the command that runs it. The MCP venv's install names none: it
   has its own lock. Do not set the variable with `ENV` or `ARG`, and add no
@@ -432,11 +437,13 @@ The rules:
 - **The build's last Python step, `check_pip_constraints.py`, fails the image
   build** when the image holds anything other than what its
   `requirements-py310.txt` or `requirements-py311.txt` lists. In
-  `Dockerfile.jp6` the step runs it once more for the Engine venv, under the
-  venv's interpreter, `/opt/dda/rainier/venv/bin/python`, against
-  `requirements-rainier-engine-py310.txt`. Each line it prints names one
-  package. Correct the lists or the step that installed the package. Do NOT
-  weaken or skip the check.
+  `Dockerfile.jp6` and `Dockerfile.jp7` the step runs it once more for the
+  Engine venv, under the venv's interpreter,
+  `/opt/dda/rainier/venv/bin/python`, against the venv's list,
+  `requirements-rainier-engine-py310.txt` in the first and
+  `requirements-rainier-engine-py312.txt` in the second, without an option.
+  Each line it prints names one package. Correct the lists or the step that
+  installed the package. Do NOT weaken or skip the check.
 - **The JP7 lists name `vllm` without the local label of its version, and
   only `Dockerfile.jp7` gives the check the option `--day-not-compared`.**
   The JP7 build compiles vLLM, and the label of the wheel's version holds
@@ -448,8 +455,10 @@ The rules:
   list: pip then refuses the wheel of any other day, at the end of the vLLM
   layer, about two hours into the build. Do not give the option to another
   package or in another Dockerfile. A change of the vLLM source or of
-  `TORCH_SPEC` changes the option and the line of `vllm` in all three lists
-  together (README.md, section 4.8, "The version of vLLM in the JP7 image").
+  `TORCH_SPEC` changes the option and the line of `vllm` in the three lists
+  of the image's interpreter together (README.md, section 4.8, "The version
+  of vLLM in the JP7 image"). The list of the Engine venv does not name
+  `vllm`.
 - **`Dockerfile.jp7` builds two images under one set of lists: JP7 and
   ARM64_NVIDIA.** `build-custom.sh` gives the ARM64_NVIDIA build four build
   arguments of its own. They name the GPUs that ONNX Runtime and vLLM are

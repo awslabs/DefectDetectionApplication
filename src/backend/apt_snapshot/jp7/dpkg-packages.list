@@ -12,6 +12,20 @@
 # timestamps of the file `snapshots` beside this one, from NVIDIA's repository
 # at the versions that Dockerfile.jp7 names, and from the SDK builder.
 #
+# Eleven lines are not of that image. The layer of the Rainier-VL engine's
+# environment (Dockerfile.jp7, "Python environment of the Rainier-VL engine")
+# installs python3.12-venv and libpython3.12-dev at the timestamp of the group
+# `main`. The two bring python3-pip-whl and python3-setuptools-whl, and they
+# raise seven packages that the image holds to the versions of that
+# timestamp: libpython3.12-minimal, libpython3.12-stdlib, libpython3.12t64,
+# python3.12 and python3.12-minimal, which that image held at
+# 3.12.3-1ubuntu0.15, and libexpat1 and libexpat1-dev, which it held at
+# 2.6.1-2ubuntu0.4. These eleven lines are what that apt step printed, and
+# what dpkg's status file held after it, in a container of an image that held
+# the packages of this file as it was before, with the apt sources at the
+# timestamp of the group `main`. No build of the image had run the layer when
+# they were written.
+#
 # A version * is not compared. Two packages carry it:
 #   panorama    the product's own package. Its version is the day of the
 #               build.
@@ -304,8 +318,8 @@ libepoxy0:arm64	1.5.10-1build1	install ok installed
 liberror-perl:all	0.17029-2	install ok installed
 libevent-2.1-7t64:arm64	2.1.12-stable-9ubuntu2.3	install ok installed
 libexif12:arm64	0.6.24-1ubuntu0.24.04.1	install ok installed
-libexpat1-dev:arm64	2.6.1-2ubuntu0.4	install ok installed
-libexpat1:arm64	2.6.1-2ubuntu0.4	install ok installed
+libexpat1-dev:arm64	2.6.1-2ubuntu0.9	install ok installed
+libexpat1:arm64	2.6.1-2ubuntu0.9	install ok installed
 libext2fs2t64:arm64	1.47.0-2.4~exp1ubuntu4.1	install ok installed
 libfaad2:arm64	2.11.1-1build1	install ok installed
 libfdisk1:arm64	2.39.3-9ubuntu6.7	install ok installed
@@ -552,9 +566,10 @@ libpython3.11-dev:arm64	3.11.18-1+noble1	install ok installed
 libpython3.11-minimal:arm64	3.11.18-1+noble1	install ok installed
 libpython3.11-stdlib:arm64	3.11.18-1+noble1	install ok installed
 libpython3.11:arm64	3.11.18-1+noble1	install ok installed
-libpython3.12-minimal:arm64	3.12.3-1ubuntu0.15	install ok installed
-libpython3.12-stdlib:arm64	3.12.3-1ubuntu0.15	install ok installed
-libpython3.12t64:arm64	3.12.3-1ubuntu0.15	install ok installed
+libpython3.12-dev:arm64	3.12.3-1ubuntu0.18	install ok installed
+libpython3.12-minimal:arm64	3.12.3-1ubuntu0.18	install ok installed
+libpython3.12-stdlib:arm64	3.12.3-1ubuntu0.18	install ok installed
+libpython3.12t64:arm64	3.12.3-1ubuntu0.18	install ok installed
 libqrencode4:arm64	4.1.1-1build2	install ok installed
 librabbitmq4:arm64	0.11.0-1ubuntu0.2	install ok installed
 libraptor2-0:arm64	2.0.16-3ubuntu0.1	install ok installed
@@ -805,9 +820,11 @@ python3-markupsafe:arm64	2.1.5-1build2	install ok installed
 python3-minimal:arm64	3.12.3-0ubuntu2.1	install ok installed
 python3-oauthlib:all	3.2.2-1	install ok installed
 python3-packaging:all	24.0-1	install ok installed
+python3-pip-whl:all	24.0+dfsg-1ubuntu1.3	install ok installed
 python3-pkg-resources:all	68.1.2-2ubuntu1.2	install ok installed
 python3-pygments:all	2.17.2+dfsg-1	install ok installed
 python3-pyparsing:all	3.1.1-1	install ok installed
+python3-setuptools-whl:all	68.1.2-2ubuntu1.2	install ok installed
 python3-setuptools:all	68.1.2-2ubuntu1.2	install ok installed
 python3-six:all	1.16.0-4	install ok installed
 python3-software-properties:all	0.99.49.4	install ok installed
@@ -818,8 +835,9 @@ python3.11-lib2to3:all	3.11.18-1+noble1	install ok installed
 python3.11-minimal:arm64	3.11.18-1+noble1	install ok installed
 python3.11-venv:arm64	3.11.18-1+noble1	install ok installed
 python3.11:arm64	3.11.18-1+noble1	install ok installed
-python3.12-minimal:arm64	3.12.3-1ubuntu0.15	install ok installed
-python3.12:arm64	3.12.3-1ubuntu0.15	install ok installed
+python3.12-minimal:arm64	3.12.3-1ubuntu0.18	install ok installed
+python3.12-venv:arm64	3.12.3-1ubuntu0.18	install ok installed
+python3.12:arm64	3.12.3-1ubuntu0.18	install ok installed
 python3:arm64	3.12.3-0ubuntu2.1	install ok installed
 readline-common:all	8.2-4build1	install ok installed
 rpcsvc-proto:arm64	1.4.2-0ubuntu7	install ok installed

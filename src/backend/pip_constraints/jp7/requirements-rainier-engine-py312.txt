@@ -1,0 +1,91 @@
+# Pinned Python packages of the JetPack 7 LocalServer backend image, for the
+# virtual environment of its Rainier-VL engine (/opt/dda/rainier/venv,
+# Python 3.12).
+#
+# One `name==version` line for every package that the finished environment
+# holds, and nothing else. Dockerfile.jp7 gives this file to pip
+# (PIP_CONSTRAINT) on every pip step of that environment. After the last pip
+# step of the image, check_pip_constraints.py runs under the environment's
+# interpreter and stops the image build when the environment holds a package
+# at another version, holds a package that this file does not list, or lacks
+# a listed one. The file describes the image with the layer of that
+# environment (RAINIER_ENGINE=1).
+#
+# The environment installs from two hash locks,
+# src/backend/rainier_engine_env/jp7/engine-native.lock and engine-pypi.lock,
+# without dependency resolution. They name each package of this file at the
+# version of this file, with the SHA-256 of its wheel, and no other package.
+# A lock writes a name as its project does. This file writes it as pip
+# normalizes it. test/backend-test/build_save_pkgs/test_rainier_engine_locks.py
+# fails while the locks and this file differ, so a version changes in a lock
+# and here together.
+#
+# Not listed: what pip installs for the image's interpreter, Python 3.11,
+# which the lists beside this one hold. The environment does not see those
+# packages. This file does not name vllm, and the check of the environment
+# takes no option.
+#
+# The arm64 NVIDIA image, which Dockerfile.jp7 builds as well, holds the
+# same environment under this file.
+#
+# The versions are those that the second session of the engine's test on a
+# JetPack 7 device installed (rainier-vl-engine-support).
+#
+# The file's name is one that GitHub's dependency graph, and with it
+# Dependabot, reads: it says what a finished environment holds. A version
+# changes here only together with a build of the image. How the lists
+# change: README.md, section 4.8.
+accelerate==1.16.0
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+causal-conv1d==1.5.3
+certifi==2026.11.20
+click==8.5.1
+einops==0.8.2
+fastapi==0.168.5
+filelock==4.7.0
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.2
+httpcore==1.0.9
+httpx==0.29.0
+huggingface-hub==1.33.0
+idna==3.22
+jinja2==3.1.6
+mamba-ssm==2.2.6.post2
+markdown-it-py==4.4.0
+markupsafe==3.0.4
+mdurl==0.1.2
+mpmath==1.3.0
+networkx==3.7
+ninja==1.13.2
+numpy==2.5.5
+opentelemetry-api==1.46.2
+packaging==26.4
+pillow==13.0.0
+pip==26.3.1
+protobuf==7.37.1
+psutil==7.2.2
+pydantic==2.14.4
+pydantic-core==2.50.5
+pygments==2.21.1
+pyyaml==6.0.5
+regex==2026.12.25
+rich==15.0.0
+safetensors==0.8.0
+scipy==1.18.1
+sentencepiece==0.2.3
+setuptools==84.2.1
+shellingham==1.5.4
+starlette==1.11.2
+sympy==1.14.0
+tokenizers==0.22.2
+torch==2.10.0
+tqdm==4.70.2
+transformers==5.5.4
+triton==3.6.0
+typer==0.29.5
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+uvicorn==0.58.0

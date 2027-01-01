@@ -63,7 +63,13 @@ The rules for an image with one interpreter (``VARIANTS``,
 image: its Dockerfile, the directory of its lists, where the Dockerfile puts
 them in the image, their record, and which list a command names:
 
-* the venv's pip names none, as above;
+* the Edge_MCP_Server venv's pip names none, as above;
+* in an image that holds the Rainier-VL engine's venv (``rainier_venv``: the
+  JetPack 7 image) a command of that venv, under
+  ``/opt/dda/rainier/venv/bin/``, names the list of what the venv holds and
+  no other, wherever its ``RUN`` stands, as above. That list says what a
+  finished environment holds, as ``final`` says what the finished image
+  holds, and no later step replaces a version of it;
 * in an image with one list (``final``) every other command names it;
 * in an image whose vLLM layer is built by a script (``vllm_script``) a
   command names ``before_vllm`` when its ``RUN`` stands before the ``RUN``
@@ -133,7 +139,7 @@ VLLM_SPEC = "${VLLM_SPEC}"
 Variant = namedtuple(
     "Variant",
     "name dockerfile_rel lists_rel image_lists record_rel final before_vllm vllm_layer "
-    "vllm_script day_not_compared only_where",
+    "vllm_script day_not_compared only_where rainier_venv",
 )
 #: The option of ``check_pip_constraints.py`` for a package that the image
 #: build compiles, and the letters that stand for the day in its value.
@@ -142,7 +148,7 @@ DAY = "YYYYMMDD"
 
 
 def _variant(name, dockerfile, final, before_vllm=None, vllm_layer=None, vllm_script=None,
-             day_not_compared=(), only_where=None):
+             day_not_compared=(), only_where=None, rainier_venv=None):
     return Variant(
         name=name,
         dockerfile_rel=os.path.join("src", "backend", dockerfile),
@@ -167,6 +173,13 @@ def _variant(name, dockerfile, final, before_vllm=None, vllm_layer=None, vllm_sc
         # which build the lists are for. None when the Dockerfile builds one
         # image.
         only_where=only_where,
+        # The list of what the virtual environment of the Rainier-VL engine
+        # holds, which every pip command of that environment names. None for
+        # an image without that environment. It is a field of its own and
+        # not one of the lists above: it says what a finished environment
+        # holds, as `final` does for the image, and no step replaces a
+        # version of it.
+        rainier_venv=rainier_venv,
     )
 
 
@@ -183,6 +196,7 @@ VARIANTS = {
             vllm_layer="py311-vllm-layer.constraints",
             vllm_script="install_vllm_gpu.sh",
             day_not_compared=("vllm",),
+            rainier_venv="requirements-rainier-engine-py312.txt",
         ),
         # src/backend/Dockerfile also builds the generic arm64 component,
         # whose installs hold no version.
@@ -495,9 +509,13 @@ def violations(text, context=BACKEND):
 
 def lists_of(variant):
     """The names of the variant's lists, in the order in which its Dockerfile
-    uses them."""
+    uses them first: the lists of the image's interpreter, and then the list
+    of the Rainier-VL engine's venv where the image holds one."""
     return tuple(
-        name for name in (variant.before_vllm, variant.vllm_layer, variant.final) if name)
+        name
+        for name in (
+            variant.before_vllm, variant.vllm_layer, variant.final, variant.rainier_venv)
+        if name)
 
 
 def vllm_layer_run(variant, steps):
@@ -515,9 +533,11 @@ def vllm_layer_run(variant, steps):
 def required_list_of(variant, step, layer_run):
     """The list that a pip step of the variant's Dockerfile must name, and the
     words that say where the step stands: ``(name, words)``. The name is None
-    for the venv, which keeps its own lock."""
+    for the Edge_MCP_Server venv, which keeps its own lock."""
     if step.interpreter == MCP_VENV:
         return None, ""
+    if step.interpreter == RAINIER_VENV and variant.rainier_venv:
+        return variant.rainier_venv, " for %s" % RAINIER_VENV
     if variant.vllm_script is None:
         return variant.final, ""
     if step.run < layer_run:
