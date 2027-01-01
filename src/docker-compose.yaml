@@ -313,9 +313,12 @@ services:
     # Basic liveness probe of the nginx-served app on the container port
     # (edge-deploy-reliability, Defect B). The react-webapp image is
     # nginx:stable-alpine — busybox wget is available, curl is not, so the
-    # probe uses wget (exit non-zero unless nginx answers).
+    # probe uses wget (exit non-zero unless nginx answers). `-Y off` switches
+    # wget's proxy off: busybox wget sends a request for 127.0.0.1 to the
+    # proxy that `http_proxy` names and knows no exemption, and a Docker client
+    # configuration with `proxies` gives every container that variable.
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/"]
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:80/"]
       interval: 30s
       timeout: 5s
       retries: 3

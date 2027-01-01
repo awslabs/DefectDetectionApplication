@@ -41,7 +41,8 @@ three call paths by construction.
 
 **Validates: Requirements 6.1, 6.2, 6.3, 6.4**
 
-Nothing here talks to a model: ``requests.post`` is replaced for the
+Nothing here talks to a model: the executor's sender,
+``output_bindings.post_to_text_generation_api``, is replaced for the
 duration of a call and ``boto3``/``botocore.config`` are replaced by
 stubs in ``sys.modules`` (neither client is ever constructed against
 AWS).
@@ -162,21 +163,20 @@ class _Response:
 
 @contextmanager
 def intercepted_text_generation(answer):
-    """Replace ``requests.post`` and collect ``(url, body)`` per call."""
-    import requests
-
+    """Replace the executor's sender and collect ``(url, body)`` per
+    call."""
     posted = []
-    original = requests.post
+    original = output_bindings.post_to_text_generation_api
 
     def fake_post(url, json=None, timeout=None):
         posted.append({"url": url, "body": json, "timeout": timeout})
         return _Response({"generated_text": answer})
 
-    requests.post = fake_post
+    output_bindings.post_to_text_generation_api = fake_post
     try:
         yield posted
     finally:
-        requests.post = original
+        output_bindings.post_to_text_generation_api = original
 
 
 class _StubConverseClient:

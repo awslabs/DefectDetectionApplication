@@ -18,11 +18,13 @@ identifier (Requirement 4.6).
 |       | output ports                                                |             |
 
 Model-reference resolution (vllm-triton-inference Requirements 6.5,
-6.12): when the caller supplies a ``model_registry`` snapshot (a mapping
-of model name to registry record), every ``model_ref`` parameter value is
-resolved against it. The record's ``model_type`` must match the node
-family: ``llm_inference`` nodes require a ``vllm``-typed record, every
-other node family (``model_inference``) requires a non-``vllm`` record.
+6.12; llamacpp-engine-support Requirement 10.14): when the caller
+supplies a ``model_registry`` snapshot (a mapping of model name to
+registry record), every ``model_ref`` parameter value is resolved against
+it. The record's ``model_type`` must match the node family:
+``llm_inference`` nodes require a ``vllm``-typed record, every other node
+family (``model_inference``) requires a record that is not of an LLM
+type, so neither a ``vllm`` nor a ``llamacpp`` record.
 An unresolvable reference (missing record or model-type mismatch)
 produces an error finding identifying the node and the model reference.
 Callers without a registry snapshot (the vendored device copy, existing
@@ -384,17 +386,26 @@ CODE_BEDROCK_TEXT_ONLY_INPUTS = "BEDROCK_TEXT_ONLY_INPUTS"
 CODE_TEXT_TEMPLATE_UNRENDERABLE = "TEXT_TEMPLATE_UNRENDERABLE"
 
 # Model-reference resolution against a registry snapshot
-# (vllm-triton-inference Requirements 6.5, 6.12): the reference names no
-# record in the snapshot, or the record's model type does not match the
-# node family (llm_inference requires ``vllm``, model_inference and every
-# other family requires non-``vllm``).
+# (vllm-triton-inference Requirements 6.5, 6.12; llamacpp-engine-support
+# Requirement 10.14): the reference names no record in the snapshot, or
+# the record's model type does not match the node family (llm_inference
+# requires ``vllm``; model_inference and every other family requires a
+# type that is not an LLM type, so neither ``vllm`` nor ``llamacpp``).
 CODE_MODEL_REF_UNRESOLVED = "MODEL_REF_UNRESOLVED"
 
 #: Model_Registry record ``model_type`` value of vLLM_Model_Records.
 MODEL_TYPE_VLLM = "vllm"
 
+#: Model_Registry record ``model_type`` value of LlamaCpp_Model_Records.
+MODEL_TYPE_LLAMACPP = "llamacpp"
+
+#: The ``model_type`` values of LLM records. A node type other than
+#: ``llm_inference`` accepts a record of none of them.
+LLM_MODEL_TYPES = (MODEL_TYPE_VLLM, MODEL_TYPE_LLAMACPP)
+
 #: Node type whose ``model_ref`` parameters must resolve to a
-#: ``vllm``-typed record; every other node family requires non-``vllm``.
+#: ``vllm``-typed record; every other node family requires a record
+#: whose type is not in ``LLM_MODEL_TYPES``.
 TYPE_LLM_INFERENCE = "llm_inference"
 
 #: Output node type that publishes over MQTT; V6 requires it to declare a
@@ -598,10 +609,11 @@ def validate(
 
     ``model_registry`` is an optional Model_Registry snapshot — a mapping
     of model name to registry record (each record a mapping whose
-    ``model_type`` key discriminates ``vllm`` records from vision
-    records). When supplied, every ``model_ref`` parameter value is
-    resolved against it with the model-type/node-family rule
-    (vllm-triton-inference Requirements 6.5, 6.12); when omitted (the
+    ``model_type`` key discriminates LLM records, ``vllm`` and
+    ``llamacpp``, from vision records). When supplied, every
+    ``model_ref`` parameter value is resolved against it with the
+    model-type/node-family rule (vllm-triton-inference Requirements 6.5,
+    6.12; llamacpp-engine-support Requirement 10.14); when omitted (the
     default) the resolution check is skipped and behavior is unchanged.
 
     ``reference_uploads`` is the set of uploaded reference file names
@@ -958,9 +970,12 @@ def _check_model_references(
 ) -> List[ValidationFinding]:
     """Resolve every ``model_ref`` parameter value against the registry
     snapshot with the model-type/node-family rule: ``llm_inference``
-    requires a ``vllm``-typed record (Requirement 6.12), every other node
-    family (``model_inference``) requires a non-``vllm`` record. Missing
-    or blank values are V4's concern and are skipped here."""
+    requires a ``vllm``-typed record (Requirement 6.12), so it refuses a
+    ``llamacpp`` record as it refuses a vision record; every other node
+    family (``model_inference``) refuses a record whose type is in
+    ``LLM_MODEL_TYPES`` (llamacpp-engine-support Requirement 10.14), and
+    the finding names the record's own type. Missing or blank values are
+    V4's concern and are skipped here."""
     findings = []
     for node in graph.nodes:
         descriptor = typed_nodes.get(node.id)
@@ -992,6 +1007,7 @@ def _check_model_references(
 
             model_type = _record_model_type(model_registry[reference])
             is_vllm = model_type == MODEL_TYPE_VLLM
+            is_llm = model_type in LLM_MODEL_TYPES
             if requires_vllm and not is_vllm:
                 findings.append(ValidationFinding(
                     SEVERITY_ERROR,
@@ -1004,7 +1020,7 @@ def _check_model_references(
                     ),
                     node_id=node.id,
                 ))
-            elif not requires_vllm and is_vllm:
+            elif not requires_vllm and is_llm:
                 findings.append(ValidationFinding(
                     SEVERITY_ERROR,
                     CODE_MODEL_REF_UNRESOLVED,
@@ -1012,7 +1028,7 @@ def _check_model_references(
                     "resolves to a '{3}'-typed record, but node type "
                     "'{4}' requires a non-'{3}' model".format(
                         node.id, reference, parameter.name,
-                        MODEL_TYPE_VLLM, node.type
+                        model_type, node.type
                     ),
                     node_id=node.id,
                 ))

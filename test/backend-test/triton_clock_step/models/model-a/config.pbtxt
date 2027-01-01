@@ -1,0 +1,25 @@
+name: "model-a"
+platform: "ensemble"
+max_batch_size: 0
+input [
+  { name: "INPUT0" data_type: TYPE_FP32 dims: [ 1, 1024 ] }
+]
+output [
+  { name: "OUTPUT0" data_type: TYPE_FP32 dims: [ 1, 1024 ] }
+]
+ensemble_scheduling {
+  step [
+    {
+      model_name: "base_model-a"
+      model_version: -1
+      input_map { key: "INPUT0" value: "INPUT0" }
+      output_map { key: "OUTPUT0" value: "doubled" }
+    },
+    {
+      model_name: "marshal_model-a"
+      model_version: -1
+      input_map { key: "INPUT0" value: "doubled" }
+      output_map { key: "OUTPUT0" value: "OUTPUT0" }
+    }
+  ]
+}

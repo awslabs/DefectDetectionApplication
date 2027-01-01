@@ -31,15 +31,15 @@ Validates the plumbing of Requirements 1.2 and 1.5:
 The run-log emission property (task 5.4) and the concrete line format
 (task 5.5) are covered by their own test files.
 
-Harness follows ``test_llm_system_prompt.py`` (fake ``requests`` module
-via ``patch.dict(sys.modules, ...)``, recording invokers).
+Harness follows ``test_llm_system_prompt.py`` (a fake in place of the
+default invoker's ``post_to_text_generation_api``, recording invokers).
 """
-import sys
 import types
 from unittest.mock import patch
 
 from workflow_engine_test_utils import DEVICE_ARCH
 
+from workflow_engine import output_bindings
 from workflow_engine.output_bindings import (
     LlmInferenceProcessor,
     _default_llm_invoker,
@@ -112,7 +112,8 @@ def _fake_requests(responses):
 
 def _invoke_default(body, **kwargs):
     fake = _fake_requests([_Response(200, body)])
-    with patch.dict(sys.modules, {"requests": fake}):
+    with patch.object(
+            output_bindings, "post_to_text_generation_api", fake.post):
         result = _default_llm_invoker(
             "opt-125m", "prompt", {"max_tokens": 128}, **kwargs)
     return result

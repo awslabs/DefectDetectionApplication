@@ -416,8 +416,29 @@ def test_staging_propagates_engine_args_verbatim(tmp_path, monkeypatch):
 #: endpoint, the re-check before each request, the ``(30, 120, 480)``
 #: backoff, the KV-OOM recovery, the containment and the no-op line (the
 #: test below this one still pins the backoff, that line and the wiring).
+#:
+#: RE-RECORDED 2026-12-27, from
+#: ``21ef4e7ddb2338c73c27a77b4a70c4e0acf2e985ebc20e427cfc348ec8e4228e`` (the
+#: value of 2026-12-14), by the fix that sends the reconciler's requests
+#: without the proxy variables. Reason: a Docker client configuration with
+#: ``proxies`` gives the backend's container proxy variables, and the load
+#: and unload requests, which go to the runtime server on the loopback
+#: address, followed them to the proxy. What changed in the module: the
+#: function ``post_to_runtime`` and the constructor's default sender, which
+#: is that function where it was ``requests.post``. What did not: the URLs,
+#: the limits, the retries, the recovery, every log line and the
+#: ``request_fn`` parameter.
+#:
+#: RE-RECORDED 2026-12-27, a second time, from
+#: ``78f6c6bb661d28d7daf84c4cccb671824df92510bb7f91a0ab2864c530281206`` (the
+#: value of the note above), by the correction of the reconciler's last
+#: log line. Reason: when no load request had reached the runtime, the
+#: model was still STAGED and the line said that it stays FAILED. What
+#: changed in the module: the last statement of ``_reconcile_one`` and
+#: that method's docstring. What did not: the line for a model that is
+#: FAILED, the level, and everything else.
 RECONCILER_SOURCE_SHA256 = (
-    "21ef4e7ddb2338c73c27a77b4a70c4e0acf2e985ebc20e427cfc348ec8e4228e")
+    "27df92f3a2ed9bd5b2cef2cff8be34678de6004ac3a1c5e47422c71f9bfd1715")
 
 #: The reconciler's no-op line, verbatim from the clean-system 1.0.61
 #: evidence (bugfix.md: the line that ruled the reconciler race OUT as this

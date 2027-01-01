@@ -77,7 +77,7 @@ DDA provides real-time defect detection capabilities for manufacturing quality c
 | **Devices** | Register devices with a one-line setup command (Add Device) and monitor IoT Greengrass devices |
 | **Settings** | Portal configuration, Data Accounts, Build Infrastructure and Assistant settings (PortalAdmin only) |
 | **Assistant** | Chat panel on every page: answers from the User Guide, looks things up and proposes changes that the user confirms, as the signed-in user |
-| **MCP Server** | Model Context Protocol endpoint for MCP clients such as Kiro: 187 tools, of which the 98 mutating ones are offered only after an administrator turns them on |
+| **MCP Server** | Model Context Protocol endpoint for MCP clients such as Kiro: 190 tools, of which the 100 mutating ones are offered only after an administrator turns them on |
 
 ## Agentic Operations
 
@@ -89,7 +89,7 @@ DDA can be operated by AI agents as well as through its web pages. The Portal ha
 |---|---|---|---|
 | **What it is** | A chat panel on every Portal page, for every role except DataLabeler-only accounts | An MCP endpoint of the Portal: one URL for every tool, and one per view (data, models, devices, workflows, admin) | An MCP endpoint (`POST /mcp`) of the LocalServer on an edge device |
 | **How you use it** | Open the panel and ask; it answers with the Bedrock model chosen under Settings → Bedrock Configuration | Connect an MCP client and sign in with your Portal account through the Portal's Cognito user pool (remote OAuth; no stdio package) | Connect an MCP client through a port forward, which works on every device, or, if the device has token authentication (TLS on port 5443), over the device's network ([Connect to the device](docs/edge-mcp-server.md#connect-to-the-device)) |
-| **Tools** | The Portal MCP server's tool catalog, called inside the Portal as you, plus the User Guide (answers cite the section used) and the next step on the end-to-end path | 187: 89 read-only and 98 mutating (they create, change or delete something), 31 of them destructive | 73: 47 read-only and 26 mutating, 14 of them destructive |
+| **Tools** | The Portal MCP server's tool catalog, called inside the Portal as you, plus the User Guide (answers cite the section used) and the next step on the end-to-end path | 190: 90 read-only and 100 mutating (they create, change or delete something), 31 of them destructive | 73: 47 read-only and 26 mutating, 14 of them destructive |
 | **Changes** | Non-destructive changes only, each shown as a card you confirm before it runs; destructive tools (deletions, cancellations, deployments and the like) are never proposed | Mutating tools are listed and accepted only while an administrator has `mcpMutatingToolsEnabled` on; a destructive one also needs its target repeated in `confirm` | Mutating tools are listed and accepted only while `McpMutatingToolsEnabled` is on, and accepted only for a local sign-in with the Operator, UseCaseAdmin or PortalAdmin role; a destructive one also needs `confirm` |
 | **By default** | On, with its actions on | Deployed with the Portal, mutating tools off | Off on every device |
 | **Recorded in** | Portal Audit Logs, channel **Assistant** | Portal Audit Logs, channel **MCP** | The device's LocalServer log (`mcp.access` records) |
@@ -1209,7 +1209,7 @@ Models, workflows, and LLMs:
 - DLR-only (Neo-compiled) models are not supported, as on JP7. Use ONNX models instead ([Using ONNX Models](#using-onnx-models)).
 - **The first model on a new device needs one restart.** On a device that has never had a model, the first model does not load: the model component's log ends with `the load request was not accepted (last state unknown, last start answer HTTP 500)`. Restart the application once, with **Restart application** in the device web UI or with `curl -X POST http://localhost:5000/restart-dda` on the device. The model then loads, and later models need no restart. This holds for every LocalServer variant, not only this one, and a fix is in a separate change.
 - A workflow with a stream camera (RTSP or RTMP) or scene analytics node can be packaged for `arm64_nvidia`. The device needs LocalServer 1.0.0 or later. A workflow with an RF-DETR-Seg model cannot be packaged for it yet (`RFDETR_SEG_UNSUPPORTED_ARCH`): that feature is turned on for this target once a build has run it on a device.
-- **A step of the wall clock during a model call no longer restarts the backend, in a build with the fix.** A build of `aws.edgeml.dda.LocalServer.arm64Nvidia` from a tree with `src/edgemlsdk/patches/edgeml-triton-python-backend-r25.11.diff` keeps its backend running when the device's wall clock is stepped while a model call is in flight. To tell whether a device's build has the fix: `docker exec <backend container> grep -a -c "It was ended when it stopped answering" /opt/tritonserver/backends/python/libtriton_python.so` prints 1 with the fix and 0 without. A build of this target from before the fix does this: when the wall clock is set forward by a second or more during a model call, Triton reports `Stub process ... is not healthy`, the runs that follow fail, and seconds later the backend container crashes and Docker starts it again. Under WSL2 each crash also writes two crash dumps, about 4.6 GB together, into `AppData\Local\Temp\wsl-crashes` of the Windows user. Every workflow with a model makes that call. The distribution's journal has a `systemd-resolved` line `Clock change detected` for each step, and `sudo journalctl -u systemd-resolved --since "10 minutes ago" | grep -c "Clock change detected"` counts the steps of the last ten minutes. On the reference device the clock is stepped about every 33 seconds while `systemd-timesyncd` runs, and with a build without the fix a continuous workflow at 2 runs a second crashed the backend twice in 11 minutes. There, `systemctl disable --now systemd-timesyncd` stops the steps (`systemctl enable --now systemd-timesyncd` undoes it). What was checked: on 2026-12-27 a build with the fix ran that continuous workflow on the reference device for 45 minutes with the time service on. The clock took 78 forward steps of 1.0 to 1.3 seconds, 5,448 runs completed, none failed, and the backend container did not restart. 21 of the steps fell into a model call, after the workflow had been paused briefly to place its runs on the steps, and each of those runs completed. The reference device was then put back on the build it ran before, which has no fix. Later on 2026-12-27 it got a build of `main` with the fix, and since 2026-12-28 its time service is enabled and on again: before that, in 52 minutes of that continuous workflow with the service on, the clock took 64 forward steps of 1.0 to 1.2 seconds, 6,237 runs completed and none failed, 19 of them with a step in their model call (again after brief pauses that placed the runs on the steps), and in the 61 minutes after the service was enabled the clock took 111 more steps; the backend container did not restart. The clock after the laptop sleeps or the distribution restarts with the service off is **not tested**. With the fix, a stub process that really stops answering is ended: the runs of its model then fail with `Stub process ... is not healthy. It was ended when it stopped answering; the model has to be loaded again.` until the model is stopped and started. `aws.edgeml.dda.LocalServer.arm64JP7` is built from the same file and takes the fix at its next build; that is **not tested** on a JetPack 7 device. The components with Triton 2.45.0 (`arm64JP5`, `arm64JP6`, `amd64`, `amd64Nvidia`, `arm64`) do not have the fix. The spec is [`.kiro/specs/triton-python-stub-clock-step-crash/bugfix.md`](.kiro/specs/triton-python-stub-clock-step-crash/bugfix.md), and `verification-notes.md` beside it has the check.
+- **A step of the wall clock during a model call no longer restarts the backend, in a build with the fix.** A build of `aws.edgeml.dda.LocalServer.arm64Nvidia` from a tree with `src/edgemlsdk/patches/edgeml-triton-python-backend-r25.11.diff` keeps its backend running when the device's wall clock is stepped while a model call is in flight. To tell whether a device's build has the fix: `docker exec <backend container> grep -a -c "It was ended when it stopped answering" /opt/tritonserver/backends/python/libtriton_python.so` prints 1 with the fix and 0 without. A build of this target from before the fix does this: when the wall clock is set forward by a second or more during a model call, Triton reports `Stub process ... is not healthy`, the runs that follow fail, and seconds later the backend container crashes and Docker starts it again. Under WSL2 each crash also writes two crash dumps, about 4.6 GB together, into `AppData\Local\Temp\wsl-crashes` of the Windows user. Every workflow with a model makes that call. The distribution's journal has a `systemd-resolved` line `Clock change detected` for each step, and `sudo journalctl -u systemd-resolved --since "10 minutes ago" | grep -c "Clock change detected"` counts the steps of the last ten minutes. On the reference device the clock is stepped about every 33 seconds while `systemd-timesyncd` runs, and with a build without the fix a continuous workflow at 2 runs a second crashed the backend twice in 11 minutes. There, `systemctl disable --now systemd-timesyncd` stops the steps (`systemctl enable --now systemd-timesyncd` undoes it). What was checked: on 2026-12-27 a build with the fix ran that continuous workflow on the reference device for 45 minutes with the time service on. The clock took 78 forward steps of 1.0 to 1.3 seconds, 5,448 runs completed, none failed, and the backend container did not restart. 21 of the steps fell into a model call, after the workflow had been paused briefly to place its runs on the steps, and each of those runs completed. The reference device was then put back on the build it ran before, which has no fix. Later on 2026-12-27 it got a build of `main` with the fix, and since 2026-12-28 its time service is enabled and on again: before that, in 52 minutes of that continuous workflow with the service on, the clock took 64 forward steps of 1.0 to 1.2 seconds, 6,237 runs completed and none failed, 19 of them with a step in their model call (again after brief pauses that placed the runs on the steps), and in the 61 minutes after the service was enabled the clock took 111 more steps; the backend container did not restart. The clock after the laptop sleeps or the distribution restarts with the service off is **not tested**. With the fix, a stub process that really stops answering is ended, and the runs of its model fail with `Stub process ... is not healthy. It was ended when it stopped answering; the model has to be loaded again.` A build that also has the reload then loads the model again by itself, at most three times in an hour for a model: the backend's log has a WARNING with `Loading the model again: automatic reload <n> of at most 3 in an hour` and then `Triton model <name> is READY again <t>s after its stub was ended`, and the runs after it complete. A triggered run that arrives while the model is being loaded again can be refused with HTTP 503, with `state UNLOADING` or with `state UNAVAILABLE. The model failed to load; redeploy or restart its model component.`: no load has failed then, and nothing has to be redeployed or restarted, because the model is `READY` again seconds later. `docker exec <backend container> test -f /dda_triton/stub_reload.py` succeeds on a build with the reload. A build with the fix and without the reload, which the reference device's build is, leaves the model down until it is stopped and started. `aws.edgeml.dda.LocalServer.arm64JP7` is built from the same file. A build of it with the fix and the reload passed the reproduction of `test/backend-test/triton_clock_step/` in a container on 2026-12-30; on a JetPack 7 device it is **not tested**. The components with Triton 2.45.0 (`arm64JP5`, `arm64JP6`, `amd64`, `amd64Nvidia`, `arm64`) had the fault in a harsher form: the backend process ended in the run in which a stub was reported, also when a stub really stalled or ended. They have a fix of their own, `src/edgemlsdk/patches/edgeml-triton-python-backend-r24.04-clock-step.diff`, and the `grep` above tells a build with it too. What was checked: builds of `amd64Nvidia` and `arm64JP6` with the fix and the reload ran on an x86-64 workstation with NVIDIA GPUs on 2026-12-30 and on a Jetson AGX Orin with JetPack 6 on 2026-12-31. On each, the wall clock was set 1.5 seconds forward and back, 252 times each in 42 minutes, while a workflow ran twice a second: 5,280 runs completed, none failed, and the backend container did not restart. Then the stub of the workflow's model was stopped for 2.5 seconds and, in a second pass, killed: each time the run in flight failed, the model was `READY` again 4 to 5 seconds later without anyone acting, and the runs after it completed. Both devices were then put back on the version they ran before. Builds of `arm64JP5` and `amd64` passed the reproduction in a container and are **not tested** on a device, and `arm64` was not built. The spec is [`.kiro/specs/triton-python-stub-clock-step-crash/bugfix.md`](.kiro/specs/triton-python-stub-clock-step-crash/bugfix.md), and `verification-notes.md` beside it has the check.
 - The LocalServer includes vLLM, built for compute capability 12.1 ([Using LLMs (vLLM)](#using-llms-vllm)). Its model components are named `model-vllm-<name>-arm64-cuda`. The portal's memory fit check has no profile for this target, so it neither warns about nor blocks a model for it.
 - **vLLM's memory check under WSL2.** At start, vLLM treats a 12.1 GPU as one that shares the system's memory, and compares `gpu_memory_utilization` times the GPU's memory with the free memory of the WSL distribution. With WSL's default memory (50% of the Windows memory, about 25 GiB on the reference device against 110 GiB that CUDA reports), `gpu_memory_utilization` has to stay below about 0.2 there. The value 0.3 of the smoke test in [Using LLMs (vLLM)](#using-llms-vllm) stops with `Free memory on device ... is less than desired GPU memory utilization`, and 0.15 starts. Raising `[wsl2] memory` in `.wslconfig` should raise that bound: **not tested**. The two values were measured with a vLLM installed by hand into the JetPack 7 image. A deployed vLLM model component with 0.15 loaded on the reference device, beside a loaded ONNX model.
 
@@ -1953,7 +1953,8 @@ or is updated to one.
     the next LocalServer restart, which restarts every model component. Both
     times that restart was a deployment that changed LocalServer's version.
     That device had neither local login nor token authentication. With
-    either, a LocalServer restart does not load the vision models
+    either, a LocalServer restart loads the vision models only on a
+    LocalServer with the model-control listener
     ([Model Loading with Local Login or Token Authentication](#model-loading-with-local-login-or-token-authentication)).
   - A run's load request was seen on a JetPack 7 device, and the start route
     on a JetPack 6 device with no LLM deployed.
@@ -1974,7 +1975,7 @@ or is updated to one.
   On a build without the wait, a LocalServer restart ends with the LLM
   `FAILED` again, so do not use one there to reload the vision models. On a
   device with local login or token authentication, a LocalServer restart
-  does not reload them on any build
+  reloads them only on a LocalServer with the model-control listener
   ([Model Loading with Local Login or Token Authentication](#model-loading-with-local-login-or-token-authentication)).
   The code paths and each observation are in
   [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
@@ -2357,20 +2358,92 @@ GStreamer inference pipeline (commonly with a `SIGSEGV`).
 
 ### Model Loading with Local Login or Token Authentication
 
-**Known limitation, not fixed.** On a device with local login or token
-authentication, a vision model is not loaded when its model component starts.
-After a LocalServer restart or update, a reboot of the device, or the model's
-first deployment, the model reads `UNKNOWN`, which means not loaded, in
-`GET /feature-configurations` and on the device's **Deployed models** page
-until its load is requested. The component's Startup still exits 0, so neither
-the component nor the deployment reports a failure. The load of an LLM is not
-affected.
+**A LocalServer with the model-control listener loads the vision models
+when their components start, with any sign-in setting.** A vision model
+component's Startup and Shutdown run on the device, outside the backend's
+container, and ask the backend to load and to unload the component's model.
+Such a LocalServer serves those requests on its model-control listener at
+`127.0.0.1:8903`, a loopback address that only the device itself reaches,
+for the model components' own requests alone. The listener needs no
+credential. It serves a request only when the request carries the header
+`X-DDA-Model-Control: 1` and no `Origin` header, which a web page cannot
+send it. The device's web UI, the device API and the Edge MCP server do not
+use the listener, and their sign-in does not change. So with local login,
+with token authentication and with neither, a vision model is loaded when
+its model component starts: after a LocalServer restart or update, a reboot
+of the device and the model's first deployment. The load of an LLM is not
+affected. This rests on the code and its tests, and on the checks under
+**Where it was shown** below.
 
-- **Cause.** A vision model component's Startup asks the device API to load
-  the model. It sends that request to `http://localhost:5000` without a
-  credential. With local login and no token authentication the API answers it
-  401. With token authentication the API listens on port 5443 with TLS and not
-  on port 5000, so the Startup finds no listener and sends no request.
+- **How to tell that a device has it.** After each start of the backend,
+  its log holds `model-control listener listening on 127.0.0.1:8903`. A
+  model component's log holds
+  `StartModel: using the model-control listener at localhost:8903`, and
+  for its Shutdown the same line with `StopModel`. A script that used the
+  device API instead logs one WARNING,
+  `StartModel: not using the model-control listener at localhost:8903 (<reason>); using the device API at localhost:5000`,
+  with the reason `the port is closed`, `the service there gave no HTTP
+  answer` or `the service there did not answer as the listener`. A
+  backend whose listener could not start, for example because another
+  program holds the port, logs `[MODEL CONTROL SERVER STARTUP FAILED]` and
+  runs on without it.
+- **A new version of a model component** replaces the loaded model: the
+  Shutdown of the old version unloads it through the listener before it
+  removes the model's files, and the Startup of the new version loads the
+  new files. This rests on the code and its tests, and a container check
+  showed it with each setting for a change to a higher version: the model
+  was READY again, with new Triton processes on the new version's files. A
+  change to a lower version did not end READY. On a Jetson AGX Orin with
+  JetPack 6 with local login on, Triton loaded the lower version, but the
+  backend kept reporting the model `UNAVAILABLE`, and after the change back
+  it did not load the model until a LocalServer restart. A reproduction in
+  containers showed the same on a LocalServer without the listener, with
+  sign-in off. The cause is in the model list of the SDK that the backend
+  uses, which the listener does not change
+  ([docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first)).
+- **The first model on a device that has never had one** still needs one
+  restart, with any setting, as
+  [ARM64 NVIDIA Devices](#77-arm64-nvidia-devices) describes.
+- **Where it was shown.** Two devices ran it with local login on: an
+  x86-64 workstation with NVIDIA GPUs and a Jetson AGX Orin with
+  JetPack 6. On each, the update to a LocalServer with the listener ended
+  with every vision model READY, about 12 seconds after the Startups began
+  on the workstation and about two minutes on the Jetson. A LocalServer
+  restart, restarts of a model component with its model loaded and with it
+  unloaded, and a model component removed from the deployment and added
+  again each ended READY too, and so did a LocalServer restart and a model
+  component restart after local login was turned off again. Each model
+  component's log named the listener, and no Startup sent a request to the
+  device API. With the listener running, the device API still answered a
+  request without a credential 401 on the workstation. A container check
+  showed a backend start, a first deployment and restarts of a model
+  component ending READY through the listener with neither setting, with
+  local login, with token authentication (with a stand-in identity
+  provider) and with both. Not shown on a device: token authentication, a
+  reboot, a change of a model component to a higher version, and any
+  LocalServer variant but `amd64Nvidia` and `arm64JP6`. Of a reboot, the
+  container check showed the part that a LocalServer restart shares: a new
+  backend process, then each model component's Startup.
+
+**A LocalServer without the listener,** a version from before it or one
+whose listener could not start, works as LocalServers did before it: the
+model components' scripts send their requests to the device API at
+`localhost:5000`. Where the listener could not start, a script first waits
+up to 45 seconds for its port, and so does a model component's Shutdown at
+a change back to a version without it. A container check showed both
+cases. On a device with local login or token authentication a vision model
+is then not loaded when its model component starts. After a LocalServer
+restart or update, a reboot of the device, or the model's first
+deployment, the model reads `UNKNOWN`, which means not loaded, in
+`GET /feature-configurations` and on the device's **Deployed models** page
+until its load is requested. The component's Startup still exits 0, so
+neither the component nor the deployment reports a failure.
+
+- **Cause.** The Startup sends its load request to `http://localhost:5000`
+  without a credential. With local login and no token authentication the
+  API answers it 401. With token authentication the API listens on port
+  5443 with TLS and not on port 5000, so the Startup finds no listener and
+  sends no request.
 - **What loads the model.** A workflow run that uses it, a continuous workflow
   that is running, or a call to the device API's start route with a bearer
   token. [LLMs and LocalServer restarts](#llms-and-localserver-restarts)
@@ -2385,13 +2458,18 @@ affected.
   with the start route, each with a credential. That the start then loads the
   new version follows from the code and was not run.
 
-On record on devices is the outcome with local login: on a JetPack 5 device
-and a JetPack 6 device, the models read `UNKNOWN` after a LocalServer restart
-and were READY again after `edge_model_start`. Not on record on a device: the
-401 itself, a device with token authentication, and with either setting a
-LocalServer update, a reboot, a first deployment, a workflow's load request,
-a new version of a model component and the load of an LLM. The code paths and
-the record are in
+On record on devices, for a LocalServer without the listener, is the
+outcome with local login: on a JetPack 5 device and a JetPack 6 device, the
+models read `UNKNOWN` after a LocalServer restart and were READY again
+after `edge_model_start`. The 401 itself is on record on an x86-64
+workstation with NVIDIA GPUs and on a Jetson AGX Orin with JetPack 6: after
+a LocalServer restart with local login on, each model component's Startup
+had its start requests answered 401, recorded `last start answer HTTP 401`
+as its load outcome, and left the model not loaded. Not on record on a
+device: a device with token authentication, and with either setting a
+LocalServer update, a reboot, a first deployment, a workflow's load
+request, a new version of a model component and the load of an LLM. The
+code paths and the record are in
 [docs/multi-runtime-inference.md §23.4](docs/multi-runtime-inference.md#234-localserver-restarts-the-model-components-lifecycle-goes-first).
 
 ### GStreamer / Triton Inference Pipeline
