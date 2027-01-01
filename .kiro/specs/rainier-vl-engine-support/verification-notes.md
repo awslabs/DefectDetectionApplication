@@ -25,7 +25,7 @@ They are those of `tasks.md`, Overview, "What a record and a pull request say", 
 
 ## The start
 
-The commit that adds this file ticks tasks 1.2, 1.3 and 1.4 of the list. It does not tick task 1.1, where the sentence of task 1.4 has it tick tasks 1.1 to 1.4. The owner gave the word to start, and the check of task 1.1 also asks that every row of "What the owner has to bring" that stage 1 needs is confirmed, which waits for the rows that only the round of stage 1 needs. `tasks.md` has the record of the owner's word and of what that box waits for, under "Open decisions of the plan". The commit that writes the two sections of task 1.5 below ticks task 1.5.
+The commit that adds this file ticks tasks 1.2, 1.3 and 1.4 of the list. It does not tick task 1.1, where the sentence of task 1.4 has it tick tasks 1.1 to 1.4. The owner gave the word to start, and the check of task 1.1 also asks that every row of "What the owner has to bring" that stage 1 needs is confirmed, which waits for the rows that only the round of stage 1 needs. `tasks.md` has the record of the owner's word and of what that box waits for, under "Open decisions of the plan". The commit that wrote the two sections of task 1.5 below ticked task 1.5, on the same day.
 
 ## What `main` gained between `4e268624` and the base (task 1.3)
 
@@ -260,11 +260,207 @@ In the order in which `main` took them. Each file that changed between the two c
 
 ## The pins at the base (task 1.5)
 
-Not written yet. Task 1.5 lists here, for each file of `main` that a task changes, what pins it at the base, with the task that brings each pin along.
+Task 1.5 of the list made the search for the pins again on 2027-01-01, at the base, for every file of `main` that a task changes. `tasks.md` has each pin with the way in which it is written anew, or with what the list does for the rule, and with the place where its test runs (Notes, "What pins the files of `main` that the list changes"). This section says how the search was made, what it found, and which pins each file has.
+
+### How the search was made
+
+- **The files.** The bullets of the tasks that say what is made name 95 files of `main` that a task changes: 83 sources, scripts, recipes, configurations and documents, 9 tests of `main` and helpers of tests that follow the design, and 3 files that are themselves a copy or a record that a test holds, `recipe.yaml`, `ROUTE_AUTH.md` and `catalog_baseline.json`. The feature also adds files to directories of `main`, and a test that reads such a directory whole holds the new file as well: `src/backend` with its packages `dda_triton`, `endpoints` and `workflow_engine`, `src/host_scripts`, the two directories of pinned lists of the JetPack images, `test/backend-test/build_save_pkgs`, the Portal's `functions` and its layer, and the source trees of the Portal's frontend, of the device's web UI and of the HMI.
+- **By SHA-256.** The SHA-256 of each of the 7,990 tracked files of the base was computed and looked for in every tracked text. 240 places in 45 files hold the SHA-256 of one of 154 tracked files, and 15 of the 95 files are among those.
+- **By name.** 2,545 files of the test trees were read for the base name of each of the 95 files, with its extension: everything under `test/`, the Portal's backend tests and the tests of its layer, its shell tests, the tests of its infrastructure and of its sandbox, every test file of the two frontends and of the HMI, the tests of the quick setup and those of `.github/scripts`. 73 of the files are named there, by 915 pairs of a file and a holder, 591 of them outside a comment and a docstring. A test that imports a module names it without its extension. It is the module's own test and no pin of its text, and the task that changes the module runs it.
+- **By walk.** The same trees were searched for the calls that read a directory whole and for the tests that ask git which files differ from the commit: 311 lines in 137 files. Those that read a tree of the repository's sources, and not a scratch directory of the test, were read.
+- **By reading.** Each holder that reads one of the files as text or as a parsed structure, and each test that walks a tree in which a task changes or adds a file, was read for the rule that it holds and for whether a line of the feature meets it. For the two recipes, the copy `recipe.yaml`, the compose file and `app.py` the writer of the list had read the tests one by one at `9f9230e5`. `main` changed or added four of those test files since, and they were read again: `test_frontend_healthcheck_proxy_variables.py` of `test/backend-test/deploy_reliability/`, `test_access_log_status.py` of `test/backend-test/api-endpoints/`, `test_preservation_jp6_kv_cache_oom.py` of `test/backend-test/jp6_vllm_kv_cache_oom/` and `test_model_control_wiring.py` of `test/backend-test/sign_in_model_control/`. The others are byte for byte what they were, and were held against the list's tables by their names.
+
+### What it found
+
+1. **Every pin of the list's two tables stands at the base.** Each golden, baseline and test that the tables name is there, and each SHA-256 that they name equals its file.
+2. **No file that a task changes has its SHA-256 in a place that the list did not have.** The 15 files with such a pin are the two recipes and the copy `recipe.yaml`, the compose file, the five backend Dockerfiles, the list of system packages of the JetPack 7 image, `app.py`, `pipeline_executor.py`, the two copies of `catalog/nodes.py`, which are one content, and the Portal's `packaging.py`.
+3. **Two pins of a file's bytes or structure that the first table lacked,** both of the node catalog: a second test that holds the device's copy equal to the Portal's, in the layer's own test tree, and the catalog's descriptors in `catalog_baseline.json`, which the tasks named and the table did not.
+4. **Thirteen rows of rules over a file's lines that the second table lacked.** Three are of tests that follow the design and keep their rule whole, with an entry in a list of their own: the lists of an image's pinned packages, the runs of the build's check at an image's end, and the node types of the catalog. One row holds no line: its tests compare the working tree with the commit. The nine others leave room, and for most of them whether a line meets the rule depends on how the code is written.
+5. **One rule that a commit of the list would have broken,** which open decisions P12 and P13 do not hold. Two tests that the required check runs hold the directory of an image's pinned lists to exactly the lists that the pip steps of its Dockerfile name. Task 3.1 added the two lists of the Engine venv, and tasks 4.1 and 4.2 the layers that name them, so the commit of task 3.1 could not have left the suites green. The orchestrator ruled on 2027-01-01 that each list comes with the layer that names it, the JetPack 6 list in task 4.1 and the JetPack 7 list in task 4.2, and that task 3.1 keeps the locks and a test that covers a target from the commit in which its list exists. `tasks.md` has the three tasks in that order since. No test gives up a part of its rule for it.
+6. **`PIN_SUITES` gained three test files and `PORTAL_GUARDS` nine.** Each holds a rule over a file that a task changes, and no workflow of `main` runs it. All twelve pass at the base.
+7. **For the owner: nothing.** No rule was found for which a test has to give up a part of its rule beyond the three of open decisions P12 and P13.
+
+### The pins of each file
+
+Each file that a task changes, with the tasks that change it. "Hash" is the file's SHA-256 in the file that is named. A rule is named by its subject, and the list's second table has it in full. "(added)" marks what the list's tables lacked before this search.
+
+**The recipes and the compose file**
+
+- `recipe-arm64-jp6.yaml` (tasks 5.2, 6.2, 14.2, 14.4, 37.5). Hash in `test/backend-test/csi_nvargus_optional/goldens/recipe_sha256.json` and in `test/backend-test/vllm_hf_cache/goldens/code_baseline.sha256.golden.json`. Parsed structure in `recipe_arm64_jp6_defect_e_baseline.golden.json` and `recipe_arm64_jp6_structure.golden.json` of `test/backend-test/deploy_reliability/goldens/` and in `recipe_arm64_jp6_full.golden.json` of `test/backend-test/output_bindings_fixes/goldens/`. The copy `recipe.yaml`. Rules: the `up` lines of the Startup (open decision P12); the two override keys behind the key of the self-heal switch; `TRITON_PTXAS_PATH` in no recipe.
+- `recipe-arm64-jp7.yaml` (6.2, 14.2, 14.4, 37.5). Hash in `recipe_sha256.json`. Rules: its configuration equal to that of `recipe-arm64-nvidia.yaml` (open decision P13); the two override keys; `TRITON_PTXAS_PATH`.
+- `recipe.yaml` (5.2, 6.2, 14.2, 14.4, 37.5). Its own hash in `recipe_sha256.json`. Held equal to the JetPack 6 recipe by `test_f2325_recipes_declare_tes.py`, `test_recipes_soft_cli.py` and `test_recipe_override_keys.py`.
+- `src/docker-compose.yaml` (6.2, 14.1, and 16.6, 16.11 and 16.12 where a fallback is taken). Hash in `test/backend-test/security/baselines/docker_baseline_out_of_scope.json`, in `test/backend-test/backend_jammy_pkgs/baselines/docker-compose.yaml.sha256.txt` and in `docker_compose_defect_e_baseline.sha256.golden.txt` of `deploy_reliability/goldens/`. Parsed structure in `docker_compose_structure.golden.json` of that directory and in `test/backend-test/vllm_hf_cache/goldens/hf_home_masked_compose_structure.golden.json`. Rules: the logging caps and the restart policy of every service; `TRITON_PTXAS_PATH`; no proxy variable in a service, and the frontend's service as it is (added).
+
+**The images**
+
+- `src/backend/Dockerfile` (2.1). Hash in `docker_baseline_out_of_scope.json`. Its text without the libssl step in `test/backend-test/backend_jammy_pkgs/baselines/backend_Dockerfile_libssl_masked.txt`.
+- `src/backend/Dockerfile.jp5` (2.1), `src/backend/Dockerfile.jp6` (2.1, 4.1) and `src/backend/Dockerfile.jp7` (2.1, 4.2). For each: hash in `backend_Dockerfile.<image>.sha256.txt` of `backend_jammy_pkgs/baselines/`, and its masked text in `docker_baseline_backend_Dockerfile.<image>_masked.txt` of `test/backend-test/security/baselines/`.
+- `src/backend/Dockerfile.x86_64_nvidia` (2.1). Hash in `backend_Dockerfile.x86_64_nvidia.sha256.txt`.
+- Rules over the lines of the five. Those of `builds.md`, which `BUILD_RULE_SUITES` hold: every pip step names its list, every apt step stands between the snapshot calls, and the checks stand at the image's end. The runs of the build's check in `Dockerfile.jp6` and `Dockerfile.jp7` (added). The `COPY` line of every backend package; no here-document and no name of a process that the Build Fleet looks for; the order of the layers of `Dockerfile.jp7`; `sentry-sdk` outside the vLLM layers; and the interpreter of the introspection scanner in `Dockerfile.jp5` and `Dockerfile.jp6` (added, in one row). `TRITON_PTXAS_PATH`.
+- `src/backend/apt_snapshot/jp7/dpkg-packages.list` (4.2). Hash in `test/backend-test/build_save_pkgs/baselines/src_backend_apt_snapshot_jp7.sha256.txt`, and the rules of `test_apt_snapshot.py` of `BUILD_RULE_SUITES`.
+- `src/backend/pip_constraints/jp6/` and `src/backend/pip_constraints/jp7/`, to which tasks 4.1 and 4.2 add a list. The hash of each list in `src_backend_pip_constraints_<image>.sha256.txt` of the same directory of records. Rule: the directory holds exactly the lists that the Dockerfile's pip steps name (added).
+
+**The device's backend and its host scripts**
+
+- `src/backend/app.py` (6.2 to 6.5, 13.1, 13.3 to 13.5, 25.2, 26.3, 26.4, 37.4). Hash in `test/backend-test/security/baselines/iam_out_of_scope_baseline.json`. Rules over its lines: those of `test_app_wiring.py` and the fork hook at the head of `__main__`, as the list has them; and the three places of the model-control listener, the exception handlers, the two lines of the vLLM reconciler, the exit of the process, and no import of the MCP server's modules (added, in one row).
+- `src/backend/workflow_engine/pipeline_executor.py` (25.2). Hash in `test/backend-test/csi_nvargus_optional/goldens/backend_csi_consumers_sha256.json`.
+- `src/backend/workflow_engine/vendor/workflow_core/catalog/nodes.py` (24.1, 33.1, 38.1). Hash in `backend_csi_consumers_sha256.json`. Held equal to the Portal's file by `test/backend-test/workflow_engine/test_vendored_catalog_mirror.py` and by `test_catalog_content.py` of the layer's tests (added).
+- `validator/checks.py` (24.2) and `compiler/compiler.py` (24.3) of the same copy. Held equal to the Portal's files by `test_vendored_catalog_mirror.py`.
+- `src/backend/workflow_engine/output_bindings.py` (25.2). No pin of its bytes. A test of the Portal's layer imports it, so what it imports at module scope has to import in the layer's test environment (added).
+- `src/host_scripts/setup_dda_users.sh` (9.7). `test/backend-test/llamacpp_runtime/test_setup_script_runtime_directory.py` takes the block of its last loop as text and runs it. The check of task 9.7 runs that test, and the design says which cases it gains.
+- No pin of bytes and no rule over its own lines was found for `utils/text_generation_engines.py` (2.2), `dda_triton/load_watchdog.py` (6.3), `utils/feature_configs_utils.py` (6.4, 13.5), `endpoints/feature_config.py` (6.4), `endpoints/text_generation.py` (6.5, 13.3, 37.4), `utils/constants.py` (9.1), `utils/dda_user_management_utils.py` (9.7), `utils/auth.py` (13.2, 37.1), `workflow_engine/branching.py` (25.2), `workflow_engine/telemetry/debug/recorder.py` (25.3), `workflow_engine/run_artifacts.py` (33.3) and `workflow_engine/vendor/README.md` (11.1). All but the last lie under `src/backend`, which three tests walk whole, as the list has them: the audit for Python 3.10, the rule on module-scope imports of the llama.cpp package, and the walk of the Edge MCP catalog from its route functions.
+
+**The device's web UI and the HMI**
+
+- The two trees are at the base what they were at the commit that the design read, and the list's rows stand. `src/frontend/src/legacySurfacePreservation.test.tsx` renders the application's shell and holds `APIList` of `config/Interface.tsx` (6.6), the side navigation, and the routes of `App.tsx` (27.3). Three test files render `components/model/DeployedModels.tsx` (13.5, 27.3) outside a router.
+- No pin of bytes and no rule over its lines was found for `api/SystemHealthAPI.ts` and `components/layout/Layout.tsx` (6.6), `components/model/helpers.ts` and `components/workflow/types.ts` (13.5), `components/deployed-workflow/results/RunResults.tsx` (27.1, 34.1), `graph/previewModel.ts` (27.2, 34.1) and `graph/RunStatusGraph.tsx` (27.2). The Jest files that import them are their own tests, and `WEBUI_JEST` runs every one of them.
+- The same holds for the five files of the HMI: `hmi/src/api/types.ts` (28.1, 34.2), `hmi/src/logic/verdict.ts`, `hmi/src/triple/verdicts.ts` and `hmi/src/triple/render.ts` (28.1), and `hmi/src/ui/render.ts` (28.1, 34.2), with `HMI_VITEST`.
+
+**The Portal's backend and its layer**
+
+- `edge-cv-portal/backend/functions/packaging.py` (19.5). Hash in `iam_out_of_scope_baseline.json`. `test_preservation_secrets_packaging.py` of the security preservation suite loads it and `functions/model_naming.py` (19.2) by their paths and holds what packaging does with a synthetic identity. It holds no line of either.
+- Rules over the source of the functions. As the list has them: the vocabulary guard, the PortalAdmin gate, and the three honesty tests of the MCP catalog. Over every file of the functions and of the shared layer: the call sites of three helpers, the writers of a use case's bucket attributes, and the text `manifest_validator` (added, in one row). Over single files: the imports and the floor maps of `deployments.py` (19.6), the bare LocalServer name in `greengrass_publish.py` (19.5), and the one derivation of a compilation's status in `models.py` (19.7) (added, in one row). And `workflow_packaging.py` (19.6, 24.4) equal to the commit in the working tree, with its function `model_component_dependencies` (added).
+- No other pin was found for `functions/model_import.py` (19.2, 19.3), `functions/model_naming.py` (19.2) and `functions/devices.py` (39.1). The test files that load one of the functions by its path are its own tests.
+- `catalog/nodes.py` of `edge-cv-portal/backend/layers/workflow_core/python/workflow_core/` (24.1, 33.1, 38.1). Its descriptors in `catalog_baseline.json` of the layer's tests, which eight test files of that directory hold (added). The node types in the lists of two tests (added). The device's copy, above.
+- `validator/checks.py` (24.2) and `compiler/compiler.py` (24.3) of the layer. The device's copies, above, and the table of `edge-cv-portal/backend/tests/test_property_llm_node_model_types.py`, as the list has it.
+
+**The Portal's frontend and its infrastructure**
+
+- `edge-cv-portal/frontend/src/App.tsx` (21.1). Every route behind the login maps to a chapter of the user guide, as the list has it.
+- No pin of bytes and no rule over its lines was found for `types/index.ts` (6.7), `pages/DeviceDetail.tsx` (6.7, 39.1), `pages/Models.tsx` and `pages/ModelDetail.tsx` (21.2), `pages/workflows/NodeConfigPanel.tsx` (21.2, 24.5, 33.1, 38.1), `pages/CreateDeployment.tsx` (21.3), `pages/debug/types.ts` and `components/debug/RunRecordCard.tsx` (29.1). The test files that render them are theirs. The frontend's tree, which the gate of stage 1 and the gates from stage 3 on run whole, holds the rest.
+- `edge-cv-portal/infrastructure/ROUTE_AUTH.md` (20.1). Held equal to the output of its generator.
+- `edge-cv-portal/iam/portal-installer-policy.json` (20.1). The read of every floor parameter (open decision P14), as the list has it. The two shell tests of the policy read the file: one holds what the account script installs equal to it, and the other holds the statement that lets the installer read the boundary's document. A line in the form of the three floor parameters meets neither.
+- `lib/compute-stack.ts`, `lib/api-gateway-stack.ts`, `lib/context-helpers.ts`, `lib/route-auth-inventory.ts` and `bin/app.ts` of the infrastructure (20.1). The limits of the templates and the keys of two Lambdas' environments (added). The route inventory. And the Jest tests that synthesize the stacks, all of which `CDK_TEST` runs in the check of task 20.1. Test files of the Portal's backend read `lib/compute-stack.ts` as text. Those that were read hold the floors of `main` by their names and the handlers of the Lambdas, and `PORTAL_TREES` run them.
+
+**The documents, the required check and the harness**
+
+- `README.md` (4.1, 4.2, 22.1, 35.1, 42.2) and `docs/multi-runtime-inference.md` (7.3, 15.3, 30.1, 40.1). The JSON examples of a manifest, which a test of the Portal's backend holds equal to what the Portal's builder gives (added).
+- `docs/user-guide/07-models.md` (22.1), `08-workflows.md` (30.1, 35.1, 40.1), `13-deployments.md` (22.1, 30.1) and `23-station-hmi.md` (30.1, 35.1). The assistant's tests hold the set of the chapters' file names against the map of the Portal's routes. No test holds their text.
+- No test names `.github/workflows/build-gate-suites.yml` (7.1, 14.5), `.github/build-gate-suites/requirements-test-venv.txt` (32.3) or `.github/dependabot.yml` (32.3), and none holds the text of `edge-cv-portal/CHANGELOG.md` (22.1), of `NOTICE` (3.2) or of `.kiro/steering/builds.md` (4.1, 4.2, 22.1).
+- `test/on-hardware/harness/harnesslib/config.py` and the harness's README (7.2, 15.2). The harness's self tests, which `HARNESS_SELFTEST` runs.
+- The nine tests of `main` that a task changes because they follow the design, and the three files that a task writes anew, stand with their tasks in the list's tables.
+
+**Rules over whole trees**
+
+- The six pattern audits of `test/backend-test/security/` read the repository's sources for lines of a disallowed form. The required check runs them for every pull request, and every build runs them again inside the image. They were not read rule by rule for this list.
+- The working tree equal to the commit (added): three tests of the Portal's backend and one of the station setup suites read `git diff` against the commit that is checked out. They pass at every commit and fail while a change of a file that they name is not committed.
+
+### What the search does not show
+
+- A rule that a test holds over the behaviour of a module that it imports. Such a test is the module's own, and the task that changes the module runs it.
+- A rule in a test of the two frontends or of the HMI beyond those that the list's writer found. Those trees did not change since the commit that the design read, and their test files were not read again. Every Jest file of the web UI runs for every pull request, and `WEBUI_JEST`, `HMI_VITEST` and the Portal's frontend tree run in the tasks and the gates that the list names.
+- A rule in one of the tests of the recipes, of the compose file and of `app.py` that `main` did not change since `9f9230e5` and that the list's tables do not name. They were not read again.
+- A rule in a Jest test of the Portal's infrastructure that was not read: those that hold a limit or a set of keys of the ComputeStack, and those that name the installer policy or a floor's parameter, were. `CDK_TEST` runs the tree whole in the check of task 20.1.
+- What the gates add: `PIN_SUITES`, `PORTAL_GUARDS` and, from stage 3 on, `PORTAL_TREES` run at each candidate commit, so a rule that this search missed shows before a stage's Portal deploy and before its first build.
 
 ## The runs at the base (task 1.5)
 
-Not written yet. Task 1.5 puts here the command of each suite that it ran at the base, with its flags, its interpreter and its `PYTHONPATH`, and each test and each error of a type check that did not pass there.
+Task 1.5 ran the suites that it names on 2027-01-01, in a working tree of the work branch of stage 1 at the base, before any commit of the feature. The runs left no tracked file of that tree changed. What they left there is what git ignores: the packages of the four `npm ci`, the outputs of the two builds and of the infrastructure's compiler, and the example stores of Hypothesis. No build of a LocalServer or of one of its images ran, no device was contacted, and no call reached an AWS account: every command ran without credentials of an account, with the two files of the AWS configuration empty and the instance metadata service switched off.
+
+### The environments
+
+A command below names its interpreter by one of these names. Each is a virtual environment of Python 3.11 that the run made for itself.
+
+| Name | What it holds |
+| --- | --- |
+| The job's interpreter | The packages of `.github/build-gate-suites/requirements-test.txt` and no other, installed as the install step of the required check installs them, with `--no-deps --only-binary :all:` and then `pip check`: pytest 9.2.0 and Hypothesis 6.176.1 among them |
+| The virtual environment | The same with `.github/build-gate-suites/requirements-test-venv.txt`: what the required check calls `$RUNNER_TEMP/venv` |
+| The Portal's test environment | `edge-cv-portal/backend/requirements-dev.txt` (pytest 9.0.3, moto 5.1.22), the requirement lists of the Portal's layers `shared`, `imaging`, `jwt`, `mcp` and `video` (boto3 1.43.101, Pillow 13.0.0, numpy 1.26.4), which are the packages that the Portal's functions have on Lambda, and Hypothesis 6.176.1, which no list of the Portal pins |
+| The Edge MCP server's environment | The lock `src/backend/mcp_edge/requirements.lock.txt`, with pytest 9.2.0 and Hypothesis 6.176.1: the way in which the task list of the MCP servers runs the tests of the child's modules, which import `mcp` |
+
+The other tools: Node 20 with npm 10, and `npm ci` from the lock file in each of the four directories (`npm ci --ignore-scripts --no-audit` in `src/frontend`, as the workflow of the web UI's tests has it); `jq` 1.6, which the install step of the required check installs and 13 tests of the CSI suite need; and bats-core 1.13.0.
+
+### What a run needs of its machine
+
+Four things made a suite fail in a first run for a reason that is the machine's and not the base's. A later run on a machine of the same kind meets them again.
+
+- **bats 1.5.0 or later.** The two shell tests of the installer policy call `bats_require_minimum_version 1.5.0`. With an older bats every test of the two files ends at that line.
+- **A temporary directory that Docker can mount.** The Jest tests of the infrastructure bundle three layers in a container that Docker starts with the staging directory mounted. Where Docker cannot mount a directory under the system's temporary directory, the bundling ends with a denied write, and 371 of the 760 tests fail. With `TMPDIR` set to a directory that Docker can mount, they pass.
+- **A `pip` of Python 3.10 or later on `PATH`.** The build script of the MCP layer calls the `pip` on `PATH`. The `pip` of an older Python refuses the wheels of that layer's lock, and 14 of the 760 tests fail.
+- **The Portal's test environment with the layers' packages.** With `requirements-dev.txt`, boto3 and Hypothesis alone, 53 of the 604 test files of the Portal's backend do not pass, most of them because they import Pillow or numpy. The environment above is the one of the record.
+
+One more holds for every run: the tests that compare the working tree with the commit ("The pins at the base", "Rules over whole trees") pass only on a working tree without a change of the files that they name.
+
+### `PIN_SUITES`
+
+The name stands for these commands. Each runs from the repository's root. The first three are as the step of the required check that runs the suite has them, and the fourth is that step's one file of `deploy_reliability`. The others are run by no workflow of `main`, and each is as it passes at the base: with the conftests a suite needs the virtual environment and `PYTHONPATH=src/backend`, and `test_recipes_soft_cli.py` fails with the conftests, because they set `PYTHONHOME` for the children that the test starts.
+
+| Suite | Command | Result at the base |
+| --- | --- | --- |
+| `test/backend-test/csi_nvargus_optional` | The job's interpreter: `python -m pytest --noconftest -p no:cacheprovider -v test/backend-test/csi_nvargus_optional` | 81 passed, none skipped |
+| `test/backend-test/vllm_hf_cache` | The job's interpreter, `PYTHONPATH=src/backend`: `python -m pytest --noconftest -p no:cacheprovider -v test/backend-test/vllm_hf_cache` | 16 passed |
+| `test_app_wiring.py` and `test_static_rules.py` of `test/backend-test/llamacpp_runtime` | The virtual environment, `PYTHONPATH=src/backend:test/backend-test`: `python -m pytest --noconftest -p no:cacheprovider -v` with the two files | 149 passed |
+| `test/backend-test/deploy_reliability/test_amd64_nvidia_lifecycle_parity.py`, as its step runs it | The job's interpreter: `python -m pytest --noconftest -p no:cacheprovider -v` with the file | 14 passed |
+| `test/backend-test/deploy_reliability` | The virtual environment, `PYTHONPATH=src/backend:test/backend-test`: `python -m pytest --noconftest -p no:cacheprovider -q test/backend-test/deploy_reliability` | 107 passed |
+| `test/backend-test/output_bindings_fixes` | The virtual environment, `PYTHONPATH=src/backend`, with the conftests: `python -m pytest -p no:cacheprovider -q test/backend-test/output_bindings_fixes` | 37 passed |
+| `test/backend-test/triton_cleanup_wedge/test_recipes_soft_cli.py` | The job's interpreter: `python -m pytest --noconftest -p no:cacheprovider -q` with the file | 18 passed |
+| `test/backend-test/workflow_engine/test_recipe_override_keys.py` | The virtual environment, `PYTHONPATH=src/backend:test/backend-test`: `python -m pytest --noconftest -p no:cacheprovider -q` with the file | 18 passed |
+| `test/backend-test/workflow_engine/test_component_log_bounds.py` | The virtual environment, `PYTHONPATH=src/backend`, with the conftests: `python -m pytest -p no:cacheprovider -q` with the file | 31 passed |
+| `test/backend-test/vllm_jp7_engine_lifecycle/test_vjel_exploration_fork_wakeup.py` | The virtual environment, `PYTHONPATH=src/backend:test/backend-test`: `python -m pytest --noconftest -p no:cacheprovider -q` with the file | 7 passed |
+| `test_unit_ptxas_env_and_reclaim.py` and `test_exploration_fork_cuda_init.py` of `test/backend-test/vllm_jp7_engine_cuda_init` | The same, with the two files | 13 passed |
+| `test/backend-test/mcp_edge/test_child_catalog_classification.py` | The same, with the file | 129 passed |
+| `test/backend-test/mcp_edge/test_child_catalog_arguments.py` | The Edge MCP server's environment, `PYTHONPATH=src/backend:test/backend-test`: `python -m pytest --confcutdir test/backend-test/mcp_edge -p no:cacheprovider -q` with the file. The file imports `mcp`, which the virtual environment does not hold | 82 passed |
+| `test/backend-test/test_py310_compat.py` | The job's interpreter: `python -m pytest --noconftest -p no:cacheprovider -q` with the file | 3 passed |
+| `test/backend-test/preservation/test_preservation_distro_python.py`, added by this task | The job's interpreter: `python -m pytest --noconftest -p no:cacheprovider -q` with the file | 4 passed |
+| `test/backend-test/stream_ingest/test_backend_image_package_coverage.py`, added by this task | The same, with the file | 6 passed |
+| `test/backend-test/mcp_edge/test_child_import_boundary.py`, added by this task | The Edge MCP server's environment, as for `test_child_catalog_arguments.py`, with the file | 19 passed |
+
+### `PORTAL_TREES`
+
+| Part | Command | Result at the base |
+| --- | --- | --- |
+| `PORTAL_PYTEST` on every test file under `tests/` | In `edge-cv-portal/backend`, the Portal's test environment: `python -m pytest tests/<file> -q -p no:cacheprovider`, for each of the 604 files `test_*.py` under `tests/`, 37 of them in `tests/mcp/` and 4 in `tests/assistant/`, each in a process of its own | 587 files pass. 17 files do not: below. Over the 604 files 14,836 tests pass |
+| The Portal's vocabulary guard and the other files of `PORTAL_GUARDS` | Among the 604 | Each of the 14 files passes |
+| `LAYER_PYTEST` | In `edge-cv-portal/backend/layers/workflow_core`, the Portal's test environment: `python -m pytest tests -q -p no:cacheprovider` | 2,652 passed, 1 skipped |
+| `CDK_TEST` | In `edge-cv-portal/infrastructure`, after `npm ci`: `npm run build`, then `npx jest`, with `TMPDIR` and `PATH` as "What a run needs of its machine" has them | The build passes. 56 test suites and 760 tests pass |
+| The frontend's tree | In `edge-cv-portal/frontend`, after `npm ci`: `npx vitest run`, then `npx tsc --noEmit -p tsconfig.json` | 296 test files and 3,181 tests pass. The compiler reports no error |
+
+### The two shell tests of the installer policy
+
+`bats edge-cv-portal/tests/setup_account.bats edge-cv-portal/tests/sagemaker_role_buckets.bats`, from the repository's root: 39 of 39 tests pass.
+
+### The device's web UI and the HMI
+
+| Name | Command | Result at the base |
+| --- | --- | --- |
+| `WEBUI_JEST` | `(cd src/frontend && npm ci --ignore-scripts --no-audit)`, then `python3 .github/scripts/run_device_web_ui_tests.py` from the repository's root, then `npx tsc --noEmit -p tsconfig.json` in `src/frontend` | 56 test files and 567 tests pass, none skipped, and no file was run a second time. The compiler reports no error |
+| `WEBUI_BUILD` | In `src/frontend`: `CI=false npm run build` | The build passes, with warnings: 75 of ESLint in 37 source files, 61 of them for a missing return type, 9 for an unused name and 5 for the dependencies of a hook, and warnings for source maps of packages. None is an error, and with `CI=false` none fails the build |
+| `HMI_VITEST` | In `hmi`, after `npm ci`: `npm test`, then `npx tsc --noEmit` | 37 test files and 465 tests pass. The compiler reports no error |
+| `HMI_BUILD` | In `hmi`: `npm ci && npm run build` | The build passes and writes the bundle |
+
+### What did not pass at the base
+
+Nothing of `PIN_SUITES`, of `LAYER_PYTEST`, of `CDK_TEST`, of the frontend's tree, of the two shell tests, of `WEBUI_JEST`, of `WEBUI_BUILD`, of `HMI_VITEST` or of `HMI_BUILD`, and no type check reports an error. 17 of the 604 test files of the Portal's backend do not pass, each alone in its process as well. No workflow of `main` runs them. A later task takes none of these for its own.
+
+| Test file of `edge-cv-portal/backend/tests/` | What does not pass | Why |
+| --- | --- | --- |
+| `test_user_admin_change_role.py`, `test_user_admin_create.py`, `test_user_admin_delete.py`, `test_user_admin_forgot_password.py`, `test_user_admin_set_password.py` | `TestPortalAdminGate::test_non_portal_admin_rejected_403` for each of the four roles below PortalAdmin: 4 tests a file, 20 in all | The test expects that a refused request leaves no entry in the audit log, and the handler records the refusal as `unauthorized_access` |
+| `test_user_admin_disable_enable.py` | The same test for the four roles and the two actions: 8 tests | The same |
+| `test_dda_labeling_rbac_role.py` | `TestRoleAdministrationAcceptsDataLabeler::test_user_admin_portal_roles_include_data_labeler` | The test holds that the handler accepts a request to create a user that names no first name, and the handler refuses it |
+| `test_property_vlm_feeder_capture_sharing.py` | `TestFeederCaptureSharing::test_one_capture_sink_per_feeder_shared_by_all_consumers` | The property holds that `videoconvert` stands before a capture sink of the compiled pipeline, and finds a workflow for which `capsfilter` stands there |
+| `test_property_portal_registry_backfill.py` | `test_backfill_is_idempotent_and_preserves_access` and `test_existing_row_survives_a_blind_read` | moto's stand-in for the user pool imports `joserfc`, which no list of the Portal names |
+| `test_image_preview_extensions.py`, `test_property_image_preview_extensions.py`, `test_property_image_preview_pagination.py`, `test_property_dataset_discovery_none_prefix.py`, `test_property_dataset_discovery_preservation.py` | The file is not collected | The file puts a stand-in for `shared_utils` in its place, which lacks `get_user_from_event`, a name that `functions/datasets.py` imports |
+| `test_camera_shadow_sync_integration.py` | The file is not collected | It imports `camera_sync/agent.py` of the device's backend, which imports `fastapi`, and the Portal's lists name no such package |
+| `test_gsam_mask_offset_exploration.py`, `test_gsam_mask_offset_preservation.py` | No test runs, and pytest ends with status 5 | The file skips itself without `onnxruntime`, which no list of the Portal's layers names |
+
+In all: 32 tests fail in 9 files, 6 files are not collected, and 2 files run no test.
+
+### What this task ran beside the suites that it names
+
+Each passes at the base, so a later task that runs it meets no failure that is the base's.
+
+| Name | Command | Result at the base |
+| --- | --- | --- |
+| `TEXTGEN_SUITES` | The virtual environment, `PYTHONPATH=src/backend:test/backend-test`: `python -m pytest --noconftest -p no:cacheprovider -v test/backend-test/text_generation` | 538 passed |
+| `BUILD_RULE_SUITES` | The job's interpreter: `python -m pytest test/backend-test/build_save_pkgs -p no:cacheprovider --noconftest -q` | 979 passed |
+| `DOCKERFILE_BASELINES` | The job's interpreter: `python -m pytest test/backend-test/security/preservation/test_preservation_docker_masked_bytes.py -p no:cacheprovider --noconftest -q`, and the same with `test/backend-test/backend_jammy_pkgs` | 12 passed, and 51 passed |
+
+### What was not run
+
+- `PRESERVATION` and `GUARD_SUITE`. Task 1.5 does not name them. Task 2.1 runs `PRESERVATION` in a backend image, and its record says which image.
+- `test/backend-test/api-endpoints/test_model_control_backend_operations.py`, which the check of task 6.4 runs. It imports the SDK's Python module, which only a backend image holds, so it runs in such an image, and task 6.4 runs it once before its change.
+- `HARNESS_SELFTEST`, `MIRROR` and `RAINIER_SUITES`. The first two are run by the tasks that name them, and the third has no test before task 2.2.
+- Nothing ran on a device, and no suite ran that needs a built image.
 
 ## Stage 1: the images, the Railgate_Unit and the GPU_Power_Watch
 
