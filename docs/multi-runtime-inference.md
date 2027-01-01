@@ -1181,6 +1181,38 @@ The steps for an operator are in the README, under
 and
 [Model Loading with Local Login or Token Authentication](../README.md#model-loading-with-local-login-or-token-authentication).
 
+**A workflow's VLM/LLM Inference node on a device with local login or
+token authentication.** The node's invoker (`_default_llm_invoker` in
+`src/backend/workflow_engine/output_bindings.py`), which a score run
+of Workflow Tuning on the device uses too, posts to the generate
+route at `http://localhost:5000` without a credential. On a
+LocalServer with the text-generation bridge
+(`src/backend/endpoints/text_generation_bridge.py`) it posts only
+with neither sign-in on. With local login, with token authentication
+and with both, it hands each request to the route's function
+(`generate_text` in `src/backend/endpoints/text_generation.py`), which
+the bridge runs on the event loop that serves the device API
+(`src/backend/app.py` registers the loop). The request passes the
+route's own checks, no listener serves it, and the route on the
+device API still asks for a credential. For each such generation the
+backend logs
+`text generation for the workflow engine: model '<name>' answered <status> in <n> ms`.
+A backend whose registration of the loop failed logs
+`[TEXT GENERATION BRIDGE SETUP FAILED]` and posts every request, as an
+earlier LocalServer does.
+On an earlier LocalServer the run records an error for the node:
+`Text_Generation_API returned 401` with local login, and a refused
+connection with token authentication. This rests on the code and its
+tests, on a container check with neither sign-in, with local login,
+with token authentication (with a stand-in identity provider) and with
+both, and on a check on a Jetson AGX Orin with JetPack 6 with local
+login on, where a run with a vLLM model recorded
+`Text_Generation_API returned 401` on a LocalServer without the bridge
+and the model's answer on one with it. Token authentication, a score
+run and a llama.cpp model are not on record on a device. The README has
+what each check showed, under
+[Model Loading with Local Login or Token Authentication](../README.md#model-loading-with-local-login-or-token-authentication).
+
 ### 23.5 Greengrass network proxy: the model component needs `127.0.0.1` exempted
 
 **A LocalServer with the changed `vllm_model_prep.py` needs no entry.** The

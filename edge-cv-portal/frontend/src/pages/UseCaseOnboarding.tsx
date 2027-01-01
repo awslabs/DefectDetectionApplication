@@ -119,7 +119,15 @@ export default function UseCaseOnboarding() {
     const loadDataAccounts = async () => {
       try {
         const result = await apiService.listDataAccounts();
-        setRegisteredDataAccounts(result.data_accounts || []);
+        // The list returns an account's role ARN and external ID to a
+        // PortalAdmin only, the role that can create a use case. An account
+        // listed without them cannot be auto-filled and is not offered.
+        setRegisteredDataAccounts(
+          (result.data_accounts || []).filter(
+            (account): account is typeof account & { role_arn: string; external_id: string } =>
+              account.role_arn !== undefined && account.external_id !== undefined
+          )
+        );
       } catch (err) {
         console.error('Failed to load data accounts:', err);
       }
