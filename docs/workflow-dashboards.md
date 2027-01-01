@@ -186,7 +186,7 @@ case, so the API refuses the three routes that mint media URLs with
 `registry_enforcement_required` and the Portal shows that refusal as a notice
 in place of the tile it concerns.
 
-| Panel | Enforcement on | Enforcement off (the default) |
+| Panel | Enforcement on (how a new install starts) | Enforcement off |
 |---|---|---|
 | Charts (runs, latency, detections, violations, people) | yes | yes |
 | Now and Health | yes | yes |
@@ -194,8 +194,9 @@ in place of the tile it concerns.
 | Clip gallery | listing and playback | listing only |
 | Live tile | yes | no (`registry_enforcement_required`) |
 
-Plan to turn enforcement on before clip playback and live tiles are expected;
-the checklist's "Registry enforcement" item warns while it is off.
+On a portal that runs with enforcement off, plan to turn it on before clip
+playback and live tiles are expected; the checklist's "Registry enforcement"
+item warns while it is off.
 
 ## Caps, deployment values and cost
 
