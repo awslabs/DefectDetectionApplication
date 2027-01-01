@@ -36,12 +36,13 @@ All mutating routes log an audit event carrying the acting user, the
 device, the camera source, and the timestamp (Reqs 12.2, 12.3).
 
 Authorization follows the existing use-case permission pattern
-(rbac_manager checks against the device's usecase_id — Reqs 1.5, 12.1):
-the Use_Case is resolved from the device's own registry items when they
-exist, so a caller cannot re-scope another tenant's device by query
-parameter; the query parameter is only the fallback for devices the
-registry has never seen. Out-of-scope requests get the standard 403 with
-an ``unauthorized_access`` audit event.
+(rbac_manager checks against the device's usecase_id — Reqs 1.5, 12.1).
+Every route takes the Use_Case from Portal-side records only
+(``resolve_pin_usecase_id``): the devices table first, the device's own
+registry items second. A ``usecase_id`` in the query string or in the
+body is not read. A device with no Portal record is answered 404 before
+any side effect. Out-of-scope requests get the standard 403 with an
+``unauthorized_access`` audit event.
 
 Storage (design "Data Models"): DynamoDB table ``dda-portal-camera-registry``
 with PK ``device_id`` and item-type-prefixed SK — ``CAMERA#{csid}``,
@@ -622,11 +623,12 @@ def conflict_view(item: Dict[str, Any]) -> Dict[str, Any]:
 # Read routes (task 6.1)
 # ---------------------------------------------------------------------------
 
-def get_cameras(device_id: str, user: Dict, event: Dict,
-                query_params: Dict) -> Dict:
+def get_cameras(device_id: str, user: Dict, event: Dict) -> Dict:
     """GET /devices/{id}/cameras (Viewer — Reqs 1.3, 1.6, 4.1, 4.2, 4.4)."""
     items = query_device_items(device_id)
-    usecase_id = device_usecase_id(items) or query_params.get('usecase_id')
+    usecase_id = resolve_pin_usecase_id(device_id, items=items)
+    if not usecase_id:
+        return pin_device_not_registered(device_id)
     error = authorize(user, event, device_id, usecase_id, VIEW_PERMISSION)
     if error:
         return error
@@ -667,11 +669,12 @@ def get_cameras(device_id: str, user: Dict, event: Dict,
     return create_response(200, body)
 
 
-def get_conflicts(device_id: str, user: Dict, event: Dict,
-                  query_params: Dict) -> Dict:
+def get_conflicts(device_id: str, user: Dict, event: Dict) -> Dict:
     """GET /devices/{id}/cameras/conflicts (Viewer — Req 6.3), newest first."""
     items = query_device_items(device_id)
-    usecase_id = device_usecase_id(items) or query_params.get('usecase_id')
+    usecase_id = resolve_pin_usecase_id(device_id, items=items)
+    if not usecase_id:
+        return pin_device_not_registered(device_id)
     error = authorize(user, event, device_id, usecase_id, VIEW_PERMISSION)
     if error:
         return error
@@ -1492,15 +1495,12 @@ def mark_pending(device_id: str, usecase_id: str, csid: str,
     table.put_item(Item={k: v for k, v in item.items() if v is not None})
 
 
-def create_camera(device_id: str, user: Dict, event: Dict,
-                  query_params: Dict, body: Any) -> Dict:
+def create_camera(device_id: str, user: Dict, event: Dict, body: Any) -> Dict:
     """POST /devices/{id}/cameras (Operator — Reqs 5.1, 5.7)."""
     items = query_device_items(device_id)
-    usecase_id = device_usecase_id(items)
-    if not usecase_id and isinstance(body, dict):
-        usecase_id = body.get('usecase_id')
+    usecase_id = resolve_pin_usecase_id(device_id, items=items)
     if not usecase_id:
-        usecase_id = query_params.get('usecase_id')
+        return pin_device_not_registered(device_id)
     error = authorize(user, event, device_id, usecase_id, MUTATE_PERMISSION)
     if error:
         return error
@@ -1576,10 +1576,12 @@ def create_camera(device_id: str, user: Dict, event: Dict,
 
 
 def update_camera(device_id: str, csid: str, user: Dict, event: Dict,
-                  query_params: Dict, body: Any) -> Dict:
+                  body: Any) -> Dict:
     """PUT /devices/{id}/cameras/{csid} (Operator — Reqs 5.1, 5.6, 5.7)."""
     items = query_device_items(device_id)
-    usecase_id = device_usecase_id(items) or query_params.get('usecase_id')
+    usecase_id = resolve_pin_usecase_id(device_id, items=items)
+    if not usecase_id:
+        return pin_device_not_registered(device_id)
     error = authorize(user, event, device_id, usecase_id, MUTATE_PERMISSION)
     if error:
         return error
@@ -1656,11 +1658,12 @@ def update_camera(device_id: str, csid: str, user: Dict, event: Dict,
     })
 
 
-def delete_camera(device_id: str, csid: str, user: Dict, event: Dict,
-                  query_params: Dict) -> Dict:
+def delete_camera(device_id: str, csid: str, user: Dict, event: Dict) -> Dict:
     """DELETE /devices/{id}/cameras/{csid} (Operator) — pending delete."""
     items = query_device_items(device_id)
-    usecase_id = device_usecase_id(items) or query_params.get('usecase_id')
+    usecase_id = resolve_pin_usecase_id(device_id, items=items)
+    if not usecase_id:
+        return pin_device_not_registered(device_id)
     error = authorize(user, event, device_id, usecase_id, MUTATE_PERMISSION)
     if error:
         return error
@@ -1710,8 +1713,8 @@ def delete_camera(device_id: str, csid: str, user: Dict, event: Dict,
 # Conflict re-apply (task 6.2 — Req 6.4)
 # ---------------------------------------------------------------------------
 
-def reapply_conflict(device_id: str, cid: str, user: Dict, event: Dict,
-                     query_params: Dict) -> Dict:
+def reapply_conflict(device_id: str, cid: str, user: Dict,
+                     event: Dict) -> Dict:
     """POST /devices/{id}/cameras/conflicts/{cid}/reapply (Operator).
 
     Re-issues the conflict's overridden portal version as a new pending
@@ -1719,7 +1722,9 @@ def reapply_conflict(device_id: str, cid: str, user: Dict, event: Dict,
     ``reapplied_as`` (Req 6.4).
     """
     items = query_device_items(device_id)
-    usecase_id = device_usecase_id(items) or query_params.get('usecase_id')
+    usecase_id = resolve_pin_usecase_id(device_id, items=items)
+    if not usecase_id:
+        return pin_device_not_registered(device_id)
     error = authorize(user, event, device_id, usecase_id, MUTATE_PERMISSION)
     if error:
         return error
@@ -1809,8 +1814,7 @@ def reapply_conflict(device_id: str, cid: str, user: Dict, event: Dict,
 # On-demand refresh (task 6.2) — GetThingShadow pull through the same reducer
 # ---------------------------------------------------------------------------
 
-def refresh_cameras(device_id: str, user: Dict, event: Dict,
-                    query_params: Dict) -> Dict:
+def refresh_cameras(device_id: str, user: Dict, event: Dict) -> Dict:
     """POST /devices/{id}/cameras/refresh (Viewer).
 
     Pulls the device's dda-camera-registry shadow via get_usecase_client
@@ -1818,7 +1822,9 @@ def refresh_cameras(device_id: str, user: Dict, event: Dict,
     (camera_sync._process_report), then returns the refreshed inventory.
     """
     items = query_device_items(device_id)
-    usecase_id = device_usecase_id(items) or query_params.get('usecase_id')
+    usecase_id = resolve_pin_usecase_id(device_id, items=items)
+    if not usecase_id:
+        return pin_device_not_registered(device_id)
     error = authorize(user, event, device_id, usecase_id, VIEW_PERMISSION)
     if error:
         return error
@@ -1848,7 +1854,7 @@ def refresh_cameras(device_id: str, user: Dict, event: Dict,
                                     usecase_id=usecase_id)
 
     # Return the refreshed inventory in the same shape as the GET route.
-    return get_cameras(device_id, user, event, query_params)
+    return get_cameras(device_id, user, event)
 
 
 # ---------------------------------------------------------------------------
@@ -1895,6 +1901,9 @@ def resolve_pin_usecase_id(device_id: str,
     device's own registry items second. Caller-supplied scoping parameters
     are never consulted. None means the device has no Portal record —
     rejected with 404 before any side effect (Reqs 1.8, 8.7).
+
+    Every route of this module resolves the Use_Case here: the camera,
+    conflict and refresh routes as well as the pin routes.
     """
     devices_table = os.environ.get('DEVICES_TABLE')
     if devices_table:
@@ -2870,7 +2879,6 @@ def handler(event, context):
         http_method = event.get('httpMethod')
         path = event.get('path', '') or ''
         path_parameters = event.get('pathParameters') or {}
-        query_parameters = event.get('queryStringParameters') or {}
 
         logger.info(f"Camera_Registry request: {http_method} {path}")
 
@@ -2935,27 +2943,23 @@ def handler(event, context):
         # Static segments before path params (conflicts/refresh), reads
         # before mutations.
         if http_method == 'GET' and path.endswith('/cameras/conflicts'):
-            return get_conflicts(device_id, user, event, query_parameters)
+            return get_conflicts(device_id, user, event)
         if http_method == 'GET' and path.endswith('/cameras'):
-            return get_cameras(device_id, user, event, query_parameters)
+            return get_cameras(device_id, user, event)
 
         # Mutation / re-apply / refresh routes (task 6.2).
         if http_method == 'POST' and path.endswith('/reapply'):
             if not cid:
                 return create_response(400, {'error': 'conflict id required'})
-            return reapply_conflict(device_id, cid, user, event,
-                                    query_parameters)
+            return reapply_conflict(device_id, cid, user, event)
         if http_method == 'POST' and path.endswith('/cameras/refresh'):
-            return refresh_cameras(device_id, user, event, query_parameters)
+            return refresh_cameras(device_id, user, event)
         if http_method == 'POST' and path.endswith('/cameras'):
-            return create_camera(device_id, user, event, query_parameters,
-                                 body)
+            return create_camera(device_id, user, event, body)
         if csid and http_method == 'PUT':
-            return update_camera(device_id, csid, user, event,
-                                 query_parameters, body)
+            return update_camera(device_id, csid, user, event, body)
         if csid and http_method == 'DELETE':
-            return delete_camera(device_id, csid, user, event,
-                                 query_parameters)
+            return delete_camera(device_id, csid, user, event)
 
         return create_response(404, {'error': 'Not found'})
 
