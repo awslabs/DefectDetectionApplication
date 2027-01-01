@@ -1,0 +1,17 @@
+# The Railgate_Unit of a JetPack 6 station: switches the GPU's Railgating off
+# at every boot, before Docker and the two camera units start.
+# Spec: .kiro/specs/rainier-vl-engine-support (design DD18 and section 4).
+# install_gpu_railgate_service.sh installs and enables it. systemd ignores
+# the order for a unit of the Before= line that a station does not have.
+
+[Unit]
+Description=DDA: switch the GPU's Railgating off
+Before=docker.service nvidia-csi-capture.service nvargus-daemon.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/dda/dda_gpu_railgate.sh
+
+[Install]
+WantedBy=multi-user.target
