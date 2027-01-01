@@ -42,13 +42,19 @@ means that one):
 
 * the Edge_MCP_Server venv's pip, under ``/opt/dda/mcp-venv/bin/``, installs
   from its own lock and must not carry the variable;
+* a command of the Rainier-VL engine's venv, under
+  ``/opt/dda/rainier/venv/bin/``, names
+  ``requirements-rainier-engine-py310.txt``, the list of what that venv
+  holds, and no other, wherever its ``RUN`` stands. The venv installs from
+  hash locks of its own, and the list holds it to their versions
+  (``test_rainier_engine_locks.py``);
 * a command that names ``python3.11`` names ``requirements-py311.txt``;
 * any other command names ``py310-before-vllm.constraints`` when its ``RUN``
   stands before the ``RUN`` that installs ``${VLLM_SPEC}``, and
   ``requirements-py310.txt`` from that ``RUN`` on;
 * the variable stands in front of the command itself, with the list's full
   path in the image. An ``ENV`` or ``ARG`` that sets it would reach every
-  later pip command, the venv's included;
+  later pip command, the Edge_MCP_Server venv's included;
 * every line is an instruction that this module reads. The body of a
   here-document is not, so a pip command there would go unseen.
 
@@ -113,9 +119,15 @@ IMAGE_LISTS = "/pip_constraints/jp6"
 LIST_PY310 = "requirements-py310.txt"
 LIST_PY311 = "requirements-py311.txt"
 LIST_PY310_BEFORE_VLLM = "py310-before-vllm.constraints"
+#: What the virtual environment of the Rainier-VL engine holds.
+LIST_RAINIER_ENGINE_PY310 = "requirements-rainier-engine-py310.txt"
 
 PY310, PY311, MCP_VENV = "Python 3.10", "Python 3.11", "the Edge_MCP_Server venv"
 MCP_VENV_BIN = "/opt/dda/mcp-venv/bin/"
+#: The virtual environment of the Rainier-VL engine: an interpreter of its
+#: own, whose pip commands name the list of that environment.
+RAINIER_VENV = "the Rainier-VL engine's venv"
+RAINIER_VENV_BIN = "/opt/dda/rainier/venv/bin/"
 VLLM_SPEC = "${VLLM_SPEC}"
 
 Variant = namedtuple(
@@ -355,6 +367,8 @@ def _runs_installing_script(words, context):
 def _interpreter(command):
     if any(word.startswith(MCP_VENV_BIN) for word in command.words):
         return MCP_VENV
+    if any(word.startswith(RAINIER_VENV_BIN) for word in command.words):
+        return RAINIER_VENV
     texts = [value for name, value in command.assignments if name != VARIABLE] + command.words
     return PY311 if any("python3.11" in text for text in texts) else PY310
 
@@ -402,10 +416,12 @@ def vllm_run(steps):
 
 
 def required_list(step, first_vllm_run):
-    """The list that a pip step must name, or None for the venv, which keeps
-    its own lock."""
+    """The list that a pip step must name, or None for the Edge_MCP_Server
+    venv, which keeps its own lock."""
     if step.interpreter == MCP_VENV:
         return None
+    if step.interpreter == RAINIER_VENV:
+        return LIST_RAINIER_ENGINE_PY310
     if step.interpreter == PY311:
         return LIST_PY311
     return LIST_PY310_BEFORE_VLLM if step.run < first_vllm_run else LIST_PY310

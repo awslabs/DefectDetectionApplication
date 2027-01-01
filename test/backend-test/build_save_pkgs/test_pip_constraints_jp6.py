@@ -15,8 +15,9 @@
 (``src/backend/Dockerfile.jp6``, ``src/backend/pip_constraints/jp6``;
 README.md, section 4.8).
 
-Three lists fix the version of every Python package that pip installs for the
-image's two interpreters. A list holds a version only when pip is given the
+Four lists fix the version of every Python package that pip installs for the
+image's two interpreters and for the virtual environment of the Rainier-VL
+engine. A list holds a version only when pip is given the
 list, so every pip command of the Dockerfile names one, with
 ``PIP_CONSTRAINT`` in front of the command. A pip command without a list
 installs whatever is newest on the day of the build, which is how an image
@@ -29,20 +30,25 @@ What is pinned:
   its list: ``requirements-py311.txt`` for the 3.11 tooling interpreter,
   ``py310-before-vllm.constraints`` for the DDA interpreter before the vLLM
   layer and ``requirements-py310.txt`` from that layer on. The install
-  scripts that hold pip calls count as such commands. The Edge_MCP_Server
-  venv's install is the one exception: it keeps its own lock and must not
-  carry the variable. No ``ENV`` or ``ARG`` sets the variable;
+  scripts that hold pip calls count as such commands. A command of the
+  Rainier-VL engine's venv (``/opt/dda/rainier/venv/bin/``) is a command of
+  an interpreter of its own: it names
+  ``requirements-rainier-engine-py310.txt`` and no other. The
+  Edge_MCP_Server venv's install is the one exception: it keeps its own lock
+  and must not carry the variable. No ``ENV`` or ``ARG`` sets the variable;
 * a changed Dockerfile is reported with the command: a pip step without a
   list, with another interpreter's list, with the list of the other side of
-  the vLLM layer, a new script with a pip call, the variable on the venv's
-  command;
+  the vLLM layer, a new script with a pip call, the variable on the
+  Edge_MCP_Server venv's command, a command of the engine's venv without its
+  list or with another;
 * the form of the lists: comment lines and ``name==version`` lines only,
   normalized names, no name twice, sorted, and nothing in the directory but
   the lists that the Dockerfile names;
 * the names of the lists. GitHub's dependency graph, and with it Dependabot,
   lists files named ``requirements*.txt``. The two lists that say what the
-  finished image holds carry such a name, so that an alert can name a pinned
-  version that has a known vulnerability. The list for the steps before the
+  finished image holds carry such a name, and so does the list that says
+  what the engine's venv holds, so that an alert can name a pinned version
+  that has a known vulnerability. The list for the steps before the
   vLLM layer must not: every package it names is in ``requirements-py310.txt``
   as well, and ten of its versions are replaced before the image is finished,
   so its alerts would be doubles or would name versions that the image does
@@ -58,6 +64,7 @@ What is pinned:
   merges it unseen;
 * the lists are copied before the first pip step, and after the last one a
   ``RUN`` runs ``check_pip_constraints.py`` for each interpreter with its
+  list, and under the interpreter of the engine's venv with that venv's
   list, which stops the image build when the image holds anything else.
 
 No version of any package is pinned here: a refresh changes the lists and
@@ -83,11 +90,14 @@ from _pip_constraints_support import (
     LIST_PY310,
     LIST_PY310_BEFORE_VLLM,
     LIST_PY311,
+    LIST_RAINIER_ENGINE_PY310,
     LISTS_RECORD_REL,
     LISTS_REL,
     MCP_VENV,
     PY310,
     PY311,
+    RAINIER_VENV,
+    RAINIER_VENV_BIN,
     VARIABLE,
     check_commands,
     header_names,
@@ -101,10 +111,14 @@ from _pip_constraints_support import (
 )
 from _save_support import REPO_ROOT
 
-LISTS = (LIST_PY310_BEFORE_VLLM, LIST_PY310, LIST_PY311)
+LISTS = (LIST_PY310_BEFORE_VLLM, LIST_PY310, LIST_PY311, LIST_RAINIER_ENGINE_PY310)
 BEFORE_VLLM = "%s=%s/%s" % (VARIABLE, IMAGE_LISTS, LIST_PY310_BEFORE_VLLM)
 FINAL_310 = "%s=%s/%s" % (VARIABLE, IMAGE_LISTS, LIST_PY310)
 FINAL_311 = "%s=%s/%s" % (VARIABLE, IMAGE_LISTS, LIST_PY311)
+ENGINE_VENV = "%s=%s/%s" % (VARIABLE, IMAGE_LISTS, LIST_RAINIER_ENGINE_PY310)
+#: The two locks from which the pip commands of the engine's venv install,
+#: in the order of the commands.
+ENGINE_LOCKS = ("engine-native.lock", "engine-pypi.lock")
 ENTRY = re.compile(r"([a-z0-9]+(?:-[a-z0-9]+)*)==([A-Za-z0-9][A-Za-z0-9.!+_-]*)")
 # The paths of the record are written with a slash, as `sha256sum` prints them
 # when it is run from the repository root.
@@ -120,6 +134,21 @@ def changed(old, new):
     assert text.count(old) == 1, "%r is in %s %d times, not once" % (
         old, DOCKERFILE_REL, text.count(old))
     return text.replace(old, new)
+
+
+def engine_venv_command_changed(lock, old, new):
+    """The Dockerfile's text with ``old`` replaced by ``new`` in the pip
+    command of the engine's venv that installs ``lock``: the text from the
+    variable in front of that command to the lock at its end."""
+    text = read_dockerfile()
+    the_lock = '"$build/%s"' % lock
+    assert text.count(the_lock) == 1, "%r is in %s %d times, not once" % (
+        the_lock, DOCKERFILE_REL, text.count(the_lock))
+    end = text.index(the_lock)
+    start = text.rindex(VARIABLE + "=", 0, end)
+    command = text[start:end]
+    assert RAINIER_VENV_BIN + "pip install" in command and command.count(old) == 1, command
+    return text[:start] + command.replace(old, new) + text[end:]
 
 
 def new_violations(text, **kwargs):
@@ -153,7 +182,7 @@ class TestEveryPipStepNamesItsList:
         steps = pip_steps(read_dockerfile())
         by_interpreter = {
             name: [step for step in steps if step.interpreter == name]
-            for name in (PY310, PY311, MCP_VENV)
+            for name in (PY310, PY311, MCP_VENV, RAINIER_VENV)
         }
         get_pip = [step for step in steps if step.words[-1] == "get-pip.py"]
         assert [(step.interpreter, step.constraint) for step in get_pip] == [
@@ -165,6 +194,8 @@ class TestEveryPipStepNamesItsList:
             ("-r ./model_conversion_requirements.txt", PY310, LIST_PY310_BEFORE_VLLM),
             ("/install_onnxruntime_gpu.sh", PY311, LIST_PY311),
             ("/install_edgemlsdk.sh", PY310, LIST_PY310),
+            ("/" + ENGINE_LOCKS[0], RAINIER_VENV, LIST_RAINIER_ENGINE_PY310),
+            ("/" + ENGINE_LOCKS[1], RAINIER_VENV, LIST_RAINIER_ENGINE_PY310),
         ):
             hits = [step for step in by_interpreter[interpreter] if step.text.endswith(ending)]
             assert len(hits) == 1, (ending, steps)
@@ -173,6 +204,7 @@ class TestEveryPipStepNamesItsList:
         assert len(vllm) == 1 and vllm[0].interpreter == PY310, vllm
         assert vllm[0].constraint == "%s/%s" % (IMAGE_LISTS, LIST_PY310), vllm[0]
         assert len(by_interpreter[MCP_VENV]) == 1, by_interpreter[MCP_VENV]
+        assert len(by_interpreter[RAINIER_VENV]) == len(ENGINE_LOCKS), by_interpreter[RAINIER_VENV]
         assert not any("install_aravis.sh" in step.text for step in steps), (
             "install_aravis.sh holds no pip call and is not a pip step")
         # Each list is used on both sides of the rule that chooses it.
@@ -289,6 +321,35 @@ class TestAChangedDockerfileIsReported:
         one_violation(
             text, "names pip_constraints/jp6/%s, but" % LIST_PY310,
             "takes %s/%s" % (IMAGE_LISTS, LIST_PY310))
+
+    @pytest.mark.parametrize("lock", ENGINE_LOCKS)
+    def test_a_command_of_the_engine_venv_without_its_list(self, lock):
+        one_violation(
+            engine_venv_command_changed(lock, ENGINE_VENV + " ", ""),
+            "-r $build/%s`" % lock, "installs for %s and names no list" % RAINIER_VENV,
+            "put %s in front of the command" % ENGINE_VENV)
+
+    @pytest.mark.parametrize("lock", ENGINE_LOCKS)
+    @pytest.mark.parametrize("other", [LIST_PY310, LIST_PY310_BEFORE_VLLM, LIST_PY311])
+    def test_a_command_of_the_engine_venv_that_names_another_list(self, lock, other):
+        """The venv's Python is 3.10 and its layer stands after the vLLM
+        layer. Its commands still name the venv's own list, and not the list
+        that a Python 3.10 command of the image names there."""
+        one_violation(
+            engine_venv_command_changed(
+                lock, ENGINE_VENV + " ", "%s=%s/%s " % (VARIABLE, IMAGE_LISTS, other)),
+            "-r $build/%s`" % lock,
+            "names %s/%s, but a pip command for %s takes %s/%s"
+            % (IMAGE_LISTS, other, RAINIER_VENV, IMAGE_LISTS, LIST_RAINIER_ENGINE_PY310))
+
+    def test_a_python_310_step_that_names_the_list_of_the_engine_venv(self):
+        text = changed(
+            "RUN %s pip install --no-cache-dir meson ninja" % FINAL_310,
+            "RUN %s pip install --no-cache-dir meson ninja" % ENGINE_VENV)
+        one_violation(
+            text, "pip install --no-cache-dir meson ninja`",
+            "names %s/%s, but a pip command for Python 3.10 from the vLLM layer on takes %s/%s"
+            % (IMAGE_LISTS, LIST_RAINIER_ENGINE_PY310, IMAGE_LISTS, LIST_PY310))
 
     def test_the_variable_on_the_venv_install(self):
         text = changed(
@@ -462,10 +523,11 @@ class TestTheLists:
         assert not differences, "%s does not agree with the lists:\n  %s%s" % (
             RECORD, "\n  ".join(differences), how)
 
-    @pytest.mark.parametrize("name", [LIST_PY310, LIST_PY311])
+    @pytest.mark.parametrize("name", [LIST_PY310, LIST_PY311, LIST_RAINIER_ENGINE_PY310])
     def test_the_lists_of_the_finished_image_have_a_name_that_dependabot_reads(self, name):
         assert re.fullmatch(r"requirements[A-Za-z0-9._-]*\.txt", name), (
-            "%s: the two lists that say what the finished image holds are named "
+            "%s: the two lists that say what the finished image holds, and the list that says "
+            "what the finished venv of the Rainier-VL engine holds, are named "
             "requirements*.txt, because GitHub's dependency graph, and with it Dependabot, "
             "lists files of that name. Under another name nothing reports a pinned version "
             "that has a known vulnerability" % name)
@@ -522,9 +584,10 @@ class TestTheBuildChecksTheImage:
         assert [(word, lists) for _, _, word, lists in checks] == [
             ("python${PYTHON_VERSION}", ["%s/%s" % (IMAGE_LISTS, LIST_PY310)]),
             ("python3.11", ["%s/%s" % (IMAGE_LISTS, LIST_PY311)]),
+            (RAINIER_VENV_BIN + "python", ["%s/%s" % (IMAGE_LISTS, LIST_RAINIER_ENGINE_PY310)]),
         ], checks
         assert len({run for run, _, _, _ in checks}) == 1, (
-            "both checks run in one RUN, so that one build reports every difference")
+            "every check runs in one RUN, so that one build reports every difference")
         check_run, check_line = checks[0][0], checks[0][1]
         last = max(step.run for step in pip_steps(text))
         assert last < check_run, (

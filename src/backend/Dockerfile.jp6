@@ -151,9 +151,9 @@ RUN if [ -f /usr/bin/py3compile.bak ]; then mv /usr/bin/py3compile.bak /usr/bin/
 RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTHON_VERSION} 1 \
     && update-alternatives --set python3 /usr/bin/python${PYTHON_VERSION}
 # ── Pinned Python packages ──────────────────────────────────────────────────
-# Three lists in pip_constraints/jp6 fix the version of every Python package
-# that pip installs for this image's two interpreters, one `name==version`
-# per line:
+# Four lists in pip_constraints/jp6 fix the version of every Python package
+# that pip installs for this image's two interpreters and for the virtual
+# environment of the Rainier-VL engine, one `name==version` per line:
 #   requirements-py310.txt         what the finished image holds for the DDA
 #                                  interpreter (python${PYTHON_VERSION})
 #   requirements-py311.txt         what it holds for the 3.11 tooling
@@ -163,8 +163,15 @@ RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTH
 #                                  and a later step replace ten of those
 #                                  packages, and one constraints file cannot
 #                                  hold two versions of a package.
+#   requirements-rainier-engine-py310.txt
+#                                  what the environment of the Rainier-VL
+#                                  engine holds (/opt/dda/rainier/venv; see
+#                                  "Python environment of the Rainier-VL
+#                                  engine" below)
 # Every pip command below names its list with PIP_CONSTRAINT on the command
-# itself: a python3.11 command names requirements-py311.txt; any other names
+# itself: a python3.11 command names requirements-py311.txt; a command of the
+# engine's environment (/opt/dda/rainier/venv/bin/) names
+# requirements-rainier-engine-py310.txt and no other; any other names
 # py310-before-vllm.constraints before the vLLM layer and
 # requirements-py310.txt from that layer on. The variable also reaches the
 # pip calls inside the install scripts, so the scripts carry no option. It is
@@ -173,8 +180,8 @@ RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTH
 # versions of some of the same packages, and ENV would stay set in the
 # running container.
 # After the last pip step, check_pip_constraints.py fails the build when the
-# image holds anything other than what the two requirements-*.txt lists name
-# (see near the end of this file).
+# image holds anything other than what the three requirements-*.txt lists
+# name (see near the end of this file).
 # test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py fails when a
 # pip command names no list or the wrong one. How to change a version:
 # README.md, section 4.8.
@@ -478,6 +485,110 @@ RUN find / -name "libpython${PYTHON_VERSION}.so.1.0" -print
 
 RUN apt clean -y
 
+# ── Python environment of the Rainier-VL engine ─────────────────────────────
+# (rainier-vl-engine-support) A virtual environment for the engine of the
+# Rainier-VL model, /opt/dda/rainier/venv, with the packages that the model's
+# code is pinned to. The backend does not use it: no interpreter of the
+# backend has it on its path, and the layer changes no package of the image's
+# two interpreters. The layer stands after the vLLM layer and before the
+# copies of the backend's code, so that a change of that code does not run it
+# again. Its five steps, each of which stops the build when it fails:
+#   1. `python3.10 -m venv`, and two pip steps from the hash locks of
+#      rainier_engine_env/jp6, each with --no-deps, --require-hashes and one
+#      index: engine-native.lock, the four wheels of the Jetson index, with
+#      the environment's own pip, and then engine-pypi.lock, which brings pip
+#      and setuptools as well. No command is given both indexes: PyPI has a
+#      torch of the same version without CUDA, and pip prefers it when it
+#      sees both. Each command names the environment's list with
+#      PIP_CONSTRAINT (see "Pinned Python packages" above).
+#   2. One file of the installed mamba_ssm, mamba_ssm/utils/generation.py,
+#      is replaced by upstream's file of the tag v2.3.0, the copy in
+#      rainier_engine_env/patches: as installed, the package does not import
+#      beside the environment's transformers. The step first compares the
+#      size and the SHA-256 of the installed file and of the copy with the
+#      values below, so that no other build of the package is changed. Then
+#      it puts the copy in place, removes what was compiled from the old
+#      file, and compares the file in place.
+#   3. The package of nvidia-debs.lock, which holds libcudss.so.0: the
+#      environment's torch needs that library, and the image does not hold
+#      it. The package is fetched from NVIDIA's package server, compared
+#      with its locked SHA-256 and unpacked with `dpkg-deb -x` into
+#      /opt/dda/rainier/nvidia. It is not installed: the loader's cache and
+#      the image's list of system packages stay as they are. The step stands
+#      between the calls of use_apt_snapshot.sh (see "Pinned system
+#      packages" above).
+#   4. The image's cuda.h of CUDA 12.6 is linked into the include directory
+#      of the environment's triton, which compiles its kernels on the device.
+#   5. engine_env_check.py checks the environment (`pip check`, the imports
+#      of mamba_ssm, causal_conv1d and torch, the loader's cache) and writes
+#      its record, /opt/dda/rainier/ENGINE_ENV.json. The record also names
+#      the image's assembler of CUDA 12.6, which the check is given.
+# Each command that downloads names the image's own certificate bundle
+# (SSL_CERT_FILE, and PIP_CERT for pip). No certificate check is switched
+# off.
+# One COPY and one RUN, because each instruction that writes files is one
+# more layer of the image. Docker copies the content of a source directory,
+# so /opt/dda/rainier/build holds the three locks, the tree mamba_ssm/ of the
+# copy and the script side by side: the layer's inputs and nothing else. The
+# RUN removes that directory at its end.
+# Build with RAINIER_ENGINE=0 to skip the layer. The image then holds no
+# /opt/dda/rainier, and the check of the environment near the end of this
+# file is skipped.
+ARG RAINIER_ENGINE=1
+COPY rainier_engine_env/jp6 rainier_engine_env/patches rainier_runtime/engine_env_check.py /opt/dda/rainier/build/
+RUN if [ "$RAINIER_ENGINE" = "1" ]; then \
+        set -e; \
+        build=/opt/dda/rainier/build; \
+        site=/opt/dda/rainier/venv/lib/python3.10/site-packages; \
+        echo "rainier_engine_env: step 1 of 5: the environment and its two locks"; \
+        python3.10 -m venv /opt/dda/rainier/venv; \
+        PIP_CONSTRAINT=/pip_constraints/jp6/requirements-rainier-engine-py310.txt \
+            SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
+            /opt/dda/rainier/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+            --no-deps --require-hashes --only-binary :all: \
+            --index-url https://pypi.jetson-ai-lab.io/jp6/cu126 -r "$build/engine-native.lock"; \
+        PIP_CONSTRAINT=/pip_constraints/jp6/requirements-rainier-engine-py310.txt \
+            SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
+            /opt/dda/rainier/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+            --no-deps --require-hashes --only-binary :all: \
+            --index-url https://pypi.org/simple -r "$build/engine-pypi.lock"; \
+        echo "rainier_engine_env: step 2 of 5: mamba_ssm/utils/generation.py"; \
+        installed="$site/mamba_ssm/utils/generation.py"; \
+        copy="$build/mamba_ssm/utils/generation.py.v2.3.0"; \
+        before="15466 d7d480653dc62ed04b74dd326f0ecde147f29f2bbd205230dec046a3d0cd32e1"; \
+        after="15331 ae59067ba50941640e34129149daa55dd13b98c25db47d8e2cc432d876ba34f4"; \
+        found="$(stat -c %s "$installed") $(sha256sum "$installed" | cut -d' ' -f1)"; \
+        [ "$found" = "$before" ] || { echo "rainier_engine_env: ERROR: the installed $installed has $found (bytes, SHA-256), and the file that this step replaces has $before"; exit 1; }; \
+        found="$(stat -c %s "$copy") $(sha256sum "$copy" | cut -d' ' -f1)"; \
+        [ "$found" = "$after" ] || { echo "rainier_engine_env: ERROR: the copy $copy has $found (bytes, SHA-256), and upstream's file has $after"; exit 1; }; \
+        cp "$copy" "$installed"; \
+        rm -f "$site"/mamba_ssm/utils/__pycache__/generation.*.pyc; \
+        found="$(stat -c %s "$installed") $(sha256sum "$installed" | cut -d' ' -f1)"; \
+        [ "$found" = "$after" ] || { echo "rainier_engine_env: ERROR: $installed has $found (bytes, SHA-256) with the copy in its place, and the copy has $after"; exit 1; }; \
+        echo "rainier_engine_env: $installed had $before (bytes, SHA-256) and has $after"; \
+        echo "rainier_engine_env: step 3 of 5: the packages of nvidia-debs.lock"; \
+        mkdir -p /opt/dda/rainier/nvidia "$build/debs"; \
+        while read -r name version address digest; do \
+            deb="$build/debs/${address##*/}"; \
+            SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt wget -nv -O "$deb" "$address"; \
+            found="$(sha256sum "$deb" | cut -d' ' -f1)"; \
+            [ "$found" = "$digest" ] || { echo "rainier_engine_env: ERROR: $name $version from $address has the SHA-256 $found, and nvidia-debs.lock holds $digest"; exit 1; }; \
+            dpkg-deb -x "$deb" /opt/dda/rainier/nvidia/; \
+            echo "rainier_engine_env: $name $version has the locked SHA-256 $digest and is unpacked into /opt/dda/rainier/nvidia"; \
+        done < "$build/nvidia-debs.lock"; \
+        echo "rainier_engine_env: step 4 of 5: cuda.h for triton"; \
+        mkdir -p "$site/triton/backends/nvidia/include"; \
+        ln -s /usr/local/cuda-12.6/include/cuda.h "$site/triton/backends/nvidia/include/cuda.h"; \
+        echo "rainier_engine_env: step 5 of 5: engine_env_check.py"; \
+        /opt/dda/rainier/venv/bin/python -I "$build/engine_env_check.py" --target arm64_jp6 \
+            --locks "$build" --patches "$build" --nvidia-root /opt/dda/rainier/nvidia \
+            --ptxas /usr/local/cuda-12.6/bin/ptxas; \
+        rm -rf "$build"; \
+    else \
+        rm -rf /opt/dda/rainier && \
+        echo "rainier_engine_env: skipped (RAINIER_ENGINE=${RAINIER_ENGINE}): the image holds no /opt/dda/rainier"; \
+    fi
+
 COPY app.py ./
 # Docker healthcheck helper (edge-deploy-reliability, Defect B): compose runs
 # `python3 /healthcheck.py` as the backend healthcheck. Lands at /healthcheck.py
@@ -551,12 +662,15 @@ RUN PIP_CONSTRAINT=/pip_constraints/jp6/requirements-py310.txt DDA_PYTHON=python
 # installed now is what the image ships. check_pip_constraints.py compares it,
 # for each interpreter, with that interpreter's list and fails the build on
 # any difference: another version, a package that the list does not name, a
-# listed package that is missing. Both interpreters are checked before the
-# step fails, so one build reports every difference. The lists describe the
-# image with the vLLM layer and the GPU onnxruntime: a build without one of
-# them (VLLM_ENABLE=0 or an empty VLLM_SPEC; ONNXRUNTIME_GPU=0) skips that
-# interpreter's check and says so. The script is copied here, not with the
-# lists, so that a change to it does not rerun the pip steps.
+# listed package that is missing. It runs a third time under the interpreter
+# of the Rainier-VL engine's environment, and so compares that environment
+# with its list. All three are checked before the step fails, so one build
+# reports every difference. The lists describe the image with the vLLM layer,
+# the GPU onnxruntime and the engine's environment: a build without one of
+# them (VLLM_ENABLE=0 or an empty VLLM_SPEC; ONNXRUNTIME_GPU=0;
+# RAINIER_ENGINE=0) skips the check of that interpreter or of that
+# environment and says so. The script is copied here, not with the lists, so
+# that a change to it does not rerun the pip steps.
 COPY check_pip_constraints.py ./
 # The install_edgemlsdk.sh step is also the last one that installs a system
 # package (see "Pinned system packages" above). The apt sources become those
@@ -567,7 +681,7 @@ RUN sh /apt_snapshot/use_apt_snapshot.sh /apt_snapshot/jp6/snapshots restore
 # dpkg's status file with apt_snapshot/jp6/dpkg-packages.list and fails the
 # build on any difference: another version, another status, a package that
 # the list does not name, a listed package that is missing. It runs in the
-# same step as the two checks above, so one build reports every difference.
+# same step as the three checks above, so one build reports every difference.
 # The list describes the image with the vLLM layer and the GPU onnxruntime;
 # any other build skips this check and says so. The list is copied here, not
 # with the timestamps, so that a corrected list does not rerun the installs.
@@ -583,6 +697,11 @@ RUN rc=0; \
         python3.11 check_pip_constraints.py /pip_constraints/jp6/requirements-py311.txt || rc=1; \
     else \
         echo "check_pip_constraints: skipped for python3.11 (ONNXRUNTIME_GPU=${ONNXRUNTIME_GPU}): the list describes the image with the GPU onnxruntime"; \
+    fi; \
+    if [ "$RAINIER_ENGINE" = "1" ]; then \
+        /opt/dda/rainier/venv/bin/python check_pip_constraints.py /pip_constraints/jp6/requirements-rainier-engine-py310.txt || rc=1; \
+    else \
+        echo "check_pip_constraints: skipped for the Rainier-VL engine's environment (RAINIER_ENGINE=${RAINIER_ENGINE}): the image holds no such environment"; \
     fi; \
     if [ "$VLLM_ENABLE" = "1" ] && [ -n "$VLLM_SPEC" ] && [ "$ONNXRUNTIME_GPU" = "1" ]; then \
         python${PYTHON_VERSION} check_dpkg_packages.py /apt_snapshot/jp6/dpkg-packages.list || rc=1; \

@@ -783,9 +783,11 @@ class TestAnImageWhoseVllmLayerAScriptBuilds:
 class TestTheOptionOfTheCheck:
     def test_the_jetpack_6_check_compares_every_version_as_text(self):
         """Dockerfile.jp6 installs a wheel of vLLM that an index serves, with
-        a version that no build changes. Its two checks take no option."""
+        a version that no build changes. Its three checks take no option: one
+        for each of the image's two interpreters, and one for the venv of the
+        Rainier-VL engine, whose packages come from hash locks."""
         checks = check_command_words(read_dockerfile())
-        assert len(checks) == 2, checks
+        assert len(checks) == 3, checks
         for _, _, words in checks:
             assert len(words) == 3 and DAY_OPTION not in words, words
 

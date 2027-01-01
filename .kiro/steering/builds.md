@@ -389,7 +389,10 @@ directory of their own, and ARM64_NVIDIA takes the lists of JP7:
 - `jp6/`: `requirements-py310.txt` and `requirements-py311.txt` say what the
   finished image holds for its two interpreters, and
   `py310-before-vllm.constraints` says what the Python 3.10 pip steps before
-  the vLLM layer install.
+  the vLLM layer install. `requirements-rainier-engine-py310.txt` says what
+  the Engine venv holds: the virtual environment of the Rainier-VL engine,
+  `/opt/dda/rainier/venv`, which installs from the two hash locks of
+  `src/backend/rainier_engine_env/jp6/`.
 - `jp7/`: `requirements-py311.txt` says what the finished image holds,
   `py311-before-vllm.constraints` what the pip steps before the vLLM layer
   install, and `py311-vllm-layer.constraints` what the image holds at the end
@@ -404,8 +407,10 @@ The rules:
   `PIP_CONSTRAINT=/pip_constraints/<image>/<list>` in front of the command.
   In `Dockerfile.jp5`, `Dockerfile` and `Dockerfile.x86_64_nvidia` that is
   the image's one list. In `Dockerfile.jp6` a `python3.11` command names
-  `requirements-py311.txt`; any other names `py310-before-vllm.constraints`
-  before the vLLM layer and `requirements-py310.txt` from that layer on. In
+  `requirements-py311.txt`; a command of the Engine venv,
+  `/opt/dda/rainier/venv/bin/`, names `requirements-rainier-engine-py310.txt`
+  and no other; any other names `py310-before-vllm.constraints` before the
+  vLLM layer and `requirements-py310.txt` from that layer on. In
   `Dockerfile.jp7` a command names `py311-before-vllm.constraints` before the
   vLLM layer, `py311-vllm-layer.constraints` on the vLLM layer and
   `requirements-py311.txt` after it. A script that calls pip gets the
@@ -426,9 +431,12 @@ The rules:
   version and how to take newer versions of everything.
 - **The build's last Python step, `check_pip_constraints.py`, fails the image
   build** when the image holds anything other than what its
-  `requirements-py310.txt` or `requirements-py311.txt` lists. Each line it
-  prints names one package. Correct the lists or the step that installed the
-  package. Do NOT weaken or skip the check.
+  `requirements-py310.txt` or `requirements-py311.txt` lists. In
+  `Dockerfile.jp6` the step runs it once more for the Engine venv, under the
+  venv's interpreter, `/opt/dda/rainier/venv/bin/python`, against
+  `requirements-rainier-engine-py310.txt`. Each line it prints names one
+  package. Correct the lists or the step that installed the package. Do NOT
+  weaken or skip the check.
 - **The JP7 lists name `vllm` without the local label of its version, and
   only `Dockerfile.jp7` gives the check the option `--day-not-compared`.**
   The JP7 build compiles vLLM, and the label of the wheel's version holds
@@ -467,11 +475,14 @@ The rules:
   read the log of an AMD64 build for the `OK` line of each check: the lines
   `not used` and `skipped` mean that the build held nothing.
 - **Keep the names of the lists.** A `requirements-py3*.txt` is named so
-  that GitHub's dependency graph, and with it Dependabot, reads it. A list
-  that ends in `.constraints` is named so that it does not: every package it
-  names is in the list of the finished image as well, and the versions that
-  only it holds are replaced before the image is finished, so its alerts
-  would be doubles or would name versions that the image does not ship.
+  that GitHub's dependency graph, and with it Dependabot, reads it. A list of
+  the Engine venv, `requirements-rainier-engine-py3*.txt`, keeps a name that
+  the graph reads as well, because it says what a finished environment holds.
+  A list that ends in `.constraints` is named so that it does not: every
+  package it names is in the list of the finished image as well, and the
+  versions that only it holds are replaced before the image is finished, so
+  its alerts would be doubles or would name versions that the image does not
+  ship.
 - **A change of a list writes the record of its directory anew in the same
   commit.**
   `test/backend-test/build_save_pkgs/baselines/src_backend_pip_constraints_<image>.sha256.txt`

@@ -754,6 +754,7 @@ Each LocalServer backend image that the Build Fleet builds is built with a fixed
 | JP6 | `Dockerfile.jp6` | `jp6/requirements-py310.txt` | what the finished image holds for Python 3.10, which runs the backend | every Python 3.10 pip step from the vLLM layer on, and the check |
 | | | `jp6/requirements-py311.txt` | what the finished image holds for Python 3.11, which runs the Triton Python-backend stub | every Python 3.11 pip step, and the check |
 | | | `jp6/py310-before-vllm.constraints` | what the Python 3.10 pip steps before the vLLM layer install | those steps |
+| | | `jp6/requirements-rainier-engine-py310.txt` | what the Engine venv holds (`/opt/dda/rainier/venv`, the virtualenv of the Rainier-VL engine) | every pip step of the Engine venv, and its check |
 | JP7 | `Dockerfile.jp7` | `jp7/requirements-py311.txt` | what the finished image holds | every pip step after the vLLM layer, and the check |
 | | | `jp7/py311-before-vllm.constraints` | what the pip steps before the vLLM layer install | those steps, the torch layer among them |
 | | | `jp7/py311-vllm-layer.constraints` | what the image holds at the end of the vLLM layer | the vLLM layer |
@@ -778,6 +779,8 @@ RUN PIP_CONSTRAINT=/pip_constraints/jp6/py310-before-vllm.constraints pip instal
 A constraints file installs nothing. It limits the version of whatever a step installs, and pip stops with a conflict when a requirement contradicts it. The variable also reaches the pip calls inside the install scripts (`install_onnxruntime_gpu.sh`, `install_vllm_gpu.sh`, `prereqs_install.sh` and `install_edgemlsdk.sh`), so the scripts carry no option. In the JetPack images it reaches `get-pip.py` as well, so pip itself, `setuptools`, `wheel` and `packaging` are pinned too. The two x86 Dockerfiles run no `get-pip.py`: those images keep the pip and the `setuptools` that the Python built from source brings, and both are lines of their lists although no pip step installs them. The JP5 image keeps that `setuptools` as well.
 
 The MCP server's virtualenv (`/opt/dda/mcp-venv`) installs from its own lock, `src/backend/mcp_edge/requirements.lock.txt`, which holds other versions of some of the same packages. Its pip command therefore names no list, and the variable is set on each command and not with `ENV`. Two tests fail when a pip command of a Dockerfile names no list or the wrong one: `test/backend-test/build_save_pkgs/test_pip_constraints_jp6.py` for JP6 and `test_pip_constraints_variants.py`, beside it, for the other four images.
+
+The Engine venv, the virtualenv of the Rainier-VL engine in the JP6 image (`/opt/dda/rainier/venv`), installs from hash locks of its own, `engine-native.lock` and `engine-pypi.lock` in `src/backend/rainier_engine_env/jp6/`. A line of a lock names one wheel by its version and its SHA-256, and pip installs each lock from one index, without dependency resolution. Unlike the MCP server's virtualenv it also has a list, `jp6/requirements-rainier-engine-py310.txt`, which names the packages of the two locks at their versions. Every pip command of the Engine venv names that list and no other, and the Engine venv has a check of its own: the step of the check runs `check_pip_constraints.py` once more, under the venv's interpreter (`/opt/dda/rainier/venv/bin/python`) and against that list. `test_rainier_engine_locks.py`, beside the two tests above, fails while the locks and the list differ. So a version of the Engine venv changes in its lock, with the SHA-256 of the new wheel, and in the list, with the record of the lists. The list's name is one that GitHub's dependency graph reads, because it says what a finished environment holds. A build with `RAINIER_ENGINE=0` makes no Engine venv and skips its check.
 
 **The check.** After the last pip step the image build runs `src/backend/check_pip_constraints.py` once for each interpreter of the image. It compares the packages in the directory into which pip installs with the list of the finished image. That directory is `/usr/local/lib/python3.10/dist-packages` and `/usr/local/lib/python3.11/dist-packages` in the JP6 image, `/usr/local/lib/python3.11/dist-packages` in the JP7 image, and `/usr/local/lib/python3.11/site-packages` in the other three. When they agree the check prints one line for each interpreter:
 
@@ -856,7 +859,7 @@ check_pip_constraints: skipped (ONNXRUNTIME_GPU=0): the list describes the image
 | Image | The Python check runs when |
 |-------|----------------------------|
 | JP5 | `ONNXRUNTIME_GPU=1` and `VLLM_ENABLE` is not `1` |
-| JP6 | Python 3.10: `VLLM_ENABLE=1` and `VLLM_SPEC` is not empty. Python 3.11: `ONNXRUNTIME_GPU=1` |
+| JP6 | Python 3.10: `VLLM_ENABLE=1` and `VLLM_SPEC` is not empty. Python 3.11: `ONNXRUNTIME_GPU=1`. The Engine venv: `RAINIER_ENGINE=1` |
 | JP7 | `VLLM_ENABLE=1` and `ONNXRUNTIME_GPU=1` |
 | AMD64 | the build is for amd64 on Ubuntu 22.04 |
 | AMD64_NVIDIA | `ONNXRUNTIME_GPU=1` |
