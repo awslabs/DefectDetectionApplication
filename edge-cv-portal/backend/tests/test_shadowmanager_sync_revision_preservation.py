@@ -16,7 +16,7 @@ both call sites:
   ``auto_included`` entry incl. the verbatim reason string) is pinned as
   the reference the fixed tree must reproduce byte-identically.
 - **Compliant-merge no-op PBT (3.2, 3.3)**: _for any_ ShadowManager entry
-  already carrying all three portal shadow names (plus generated extra
+  already carrying all portal shadow names (plus generated extra
   names, direction/classic values, unknown keys, and arbitrary JSON
   serialization whitespace), the submitted merge STRING is byte-identical
   to the input. End-to-end through ``create_workflow_deployment`` — the
@@ -122,7 +122,7 @@ SHADOW_MANAGER = "aws.greengrass.ShadowManager"
 
 # The portal shadow names (deployments.py module constants).
 PORTAL_SHADOW_NAMES = ["dda-camera-registry", "dda-camera-bindings",
-                       "dda-model-status"]
+                       "dda-model-status", "dda-workflow-tuning"]
 
 
 @pytest.fixture(scope="module")
@@ -153,22 +153,30 @@ def wf_env(env, deployments, monkeypatch):
 # The exact dict the unfixed auto-include block serializes (same key
 # order), so json.dumps() reproduces the submitted merge string
 # byte-for-byte.
+#
+# MOVED ON PURPOSE (2026-12-31): the portal list gained a fourth name,
+# dda-workflow-tuning, the shadow Workflow Tuning writes its score jobs
+# into. This capture and the reason string below gained it too: it is
+# the last entry of namedShadows and it is named in the reason. The
+# three names of the unfixed capture keep their order, and everything
+# else is as it was recorded.
 FRESH_ADD_MERGE_DOC = {
     "synchronize": {
         "direction": "betweenDeviceAndCloud",
         "coreThing": {
             "classic": True,
             "namedShadows": ["dda-camera-registry", "dda-camera-bindings",
-                             "dda-model-status"],
+                             "dda-model-status", "dda-workflow-tuning"],
         },
     }
 }
 
 # The auto_included reason string, verbatim from the unfixed tree.
 FRESH_ADD_REASON = (
-    "Syncs the dda-camera-registry, dda-camera-bindings and "
-    "dda-model-status named shadows with IoT Core for camera registry "
-    "synchronization and model GPU-fallback status visibility")
+    "Syncs the dda-camera-registry, dda-camera-bindings, "
+    "dda-model-status and dda-workflow-tuning named shadows with IoT "
+    "Core for camera registry synchronization, model GPU-fallback "
+    "status visibility and workflow tuning score jobs")
 
 
 class TestFreshAddIdentityPin:
@@ -239,7 +247,7 @@ NON_SM_MERGE_POOL = [
 
 @st.composite
 def compliant_merge_strings(draw):
-    """A synchronize merge document already carrying ALL THREE portal
+    """A synchronize merge document already carrying ALL portal
     shadow names (in any order, with optional caller extras), an explicit
     direction and classic value, optional unknown keys at every level, and
     arbitrary JSON serialization whitespace/key-order — i.e. NOT the bug
@@ -392,7 +400,7 @@ def test_compliant_merge_passes_through_byte_identical(
     # Validates: Requirements 3.2, 3.3
 
     _For any_ previous-revision ShadowManager entry already carrying all
-    three portal shadow names — with generated extra caller names,
+    portal shadow names — with generated extra caller names,
     direction/classic values, unknown keys, and arbitrary serialization
     whitespace — a workflow revision submits the merge STRING byte-
     identical to the input (and the whole entry untouched). Observed on

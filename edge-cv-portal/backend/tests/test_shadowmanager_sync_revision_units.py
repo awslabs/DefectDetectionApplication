@@ -42,7 +42,7 @@ SHADOW_MANAGER = "aws.greengrass.ShadowManager"
 
 # The portal shadow names (contract-pinned, like the sibling spec suites).
 PORTAL_SHADOW_NAMES = ["dda-camera-registry", "dda-camera-bindings",
-                       "dda-model-status"]
+                       "dda-model-status", "dda-workflow-tuning"]
 
 # The full portal synchronize document (same key order as
 # portal_shadow_sync_config(), so json.dumps reproduces the injected merge
@@ -60,9 +60,10 @@ PORTAL_SYNC_CONFIG = {
 # The fresh-add auto_included reason string, verbatim (the task-2
 # preservation pin — the 'added' path must keep reproducing it).
 FRESH_ADD_REASON = (
-    "Syncs the dda-camera-registry, dda-camera-bindings and "
-    "dda-model-status named shadows with IoT Core for camera registry "
-    "synchronization and model GPU-fallback status visibility")
+    "Syncs the dda-camera-registry, dda-camera-bindings, "
+    "dda-model-status and dda-workflow-tuning named shadows with IoT "
+    "Core for camera registry synchronization, model GPU-fallback "
+    "status visibility and workflow tuning score jobs")
 
 
 @pytest.fixture(scope="module")
