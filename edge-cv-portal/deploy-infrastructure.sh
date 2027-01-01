@@ -63,23 +63,25 @@ fi
 # Portal_Identity registry enforcement (portal-jwt-role-privilege-escalation
 # Req 2.4). With enforcement on and a registry row missing, the portal denies
 # that principal everything, including the bootstrap `admin`, so turn it on
-# only AFTER backfill_portal_registry.py has been applied and the accounts
+# for a portal that runs with it off only AFTER the plan of
+# backfill_portal_registry.py has been reviewed and applied and the accounts
 # verified:
 #
 #   PORTAL_REGISTRY_ENFORCED=true ./deploy-infrastructure.sh    # turn on
 #   PORTAL_REGISTRY_ENFORCED=false ./deploy-infrastructure.sh   # turn off
 #
 # Unset keeps the value the deployed handlers carry (on if any is on), so a
-# routine deploy never changes it; a fresh install gets the CDK default, off.
-# See scripts/portal-registry-enforcement.sh.
+# routine deploy never changes it. A new install, a region with no portal
+# yet, deploys with enforcement on: its first PortalAdmin is created with a
+# registry row (README.md, 3.2). See scripts/portal-registry-enforcement.sh.
 . "$SCRIPT_DIR/scripts/portal-registry-enforcement.sh"
 if ! ENFORCED=$(portal_registry_enforced_for_deploy "$AWS_REGION"); then
   exit 1
 fi
-# bin/app.ts refuses to synthesize without a recognized portalRegistryEnforced
-# unless allowLegacyRoles=true acknowledges a fresh install (no portal handler
-# deployed yet, so the CDK default, off, applies); the effective value and its
-# provenance go to the deploy log (portal-authorization-and-iam-scoping, D7-A).
+# bin/app.ts refuses to synthesize without a recognized portalRegistryEnforced,
+# so a value is always passed. The helper prints none for a new install, which
+# deploys with enforcement on. The effective value and its provenance go to
+# the deploy log (portal-authorization-and-iam-scoping, D7-A).
 if [ -n "$ENFORCED" ]; then
   CDK_CONTEXT_ARGS="$CDK_CONTEXT_ARGS -c portalRegistryEnforced=$ENFORCED"
   if [ -n "${PORTAL_REGISTRY_ENFORCED:-}" ]; then
@@ -88,8 +90,9 @@ if [ -n "$ENFORCED" ]; then
     echo "Portal_Identity enforcement: $ENFORCED (kept from deployed)"
   fi
 else
-  CDK_CONTEXT_ARGS="$CDK_CONTEXT_ARGS -c allowLegacyRoles=true"
-  echo "Portal_Identity enforcement: CDK default (off), acknowledged (fresh install)"
+  ENFORCED=true
+  CDK_CONTEXT_ARGS="$CDK_CONTEXT_ARGS -c portalRegistryEnforced=$ENFORCED"
+  echo "Portal_Identity enforcement: $ENFORCED (new install)"
 fi
 # The DDA permissions boundary the account was bootstrapped with: every role
 # the app creates must carry it. See scripts/portal-permissions-boundary.sh.
@@ -130,12 +133,11 @@ if [ -n "$NAME_SUFFIX" ]; then CDK_CONTEXT_ARGS="$CDK_CONTEXT_ARGS -c nameSuffix
 # Production posture (ADMIN_GUIDE "The enforcement flag"): a deploy that leaves
 # enforcement off must never be silent. The resolved value is passed through
 # as requested (1/true/yes/on/enabled all read as on, like the Lambda layer),
-# so normalise before testing; empty means "no portal handler deployed yet,
-# CDK default (off) applies", which is also not on.
+# so normalise before testing.
 ENFORCED_ON=false
 _portal_registry_value_is_on "$ENFORCED" && ENFORCED_ON=true
 if [ "$ENFORCED_ON" != "true" ]; then
-  echo "⚠️  Portal_Identity enforcement is OFF for this deploy. Production deployments must run PORTAL_REGISTRY_ENFORCED=true ./deploy-infrastructure.sh after backfill_portal_registry.py has been run." >&2
+  echo "⚠️  Portal_Identity enforcement is OFF for this deploy. Production deployments must run PORTAL_REGISTRY_ENFORCED=true ./deploy-infrastructure.sh after the role of each account in the plan of backfill_portal_registry.py has been reviewed and the plan applied (ADMIN_GUIDE.md, \"Backfilling the registry\")." >&2
 fi
 
 # Shared Cognito authorizer for the stacks that register routes without an

@@ -540,6 +540,59 @@ def forbidden_response(user: Dict, event: Dict, usecase_id: str,
     })
 
 
+def scoping_forbidden_response(user: Dict, event: Dict, usecase_id: str,
+                               required: Permission) -> Dict:
+    """Authorization error for a Use_Case that a request adds to a
+    Custom_Node_Type's scoping without the caller holding the route's
+    permission there: the standard envelope and denied-access audit entry
+    (13.4), with the Use_Case named in the message and ``usecase_ids`` as
+    the offending field."""
+    log_audit_event(
+        user_id=user['user_id'],
+        action='unauthorized_access',
+        resource_type='custom_node_type',
+        resource_id=event.get('resource', 'unknown'),
+        result='denied',
+        details={
+            'required_permissions': [required.value],
+            'usecase_id': usecase_id,
+            'method': event.get('httpMethod'),
+            'path': event.get('path')
+        }
+    )
+    return error_response(
+        403, 'FORBIDDEN',
+        f"Insufficient permissions to add use case {usecase_id!r} to the "
+        f"node type's use cases",
+        {
+            'required_permissions': [required.value],
+            'usecase_id': usecase_id,
+            'field': 'usecase_ids',
+        })
+
+
+def authorize_added_usecases(user: Dict, event: Dict,
+                             usecase_ids: List[str],
+                             already_scoped: List[str],
+                             permission: Permission) -> Optional[Dict]:
+    """
+    Authorize the Use_Cases a request adds to a Custom_Node_Type's
+    scoping (8.2, 13.1): each Use_Case of ``usecase_ids`` that is not in
+    ``already_scoped`` (the owning Use_Case, plus the stored scoping on an
+    update) needs the route's permission in that Use_Case, because the
+    node type then appears in that Use_Case's palette. Use_Cases that stay
+    in the scoping or leave it need nothing beyond the owning Use_Case's
+    check. Returns an error response, or None when authorized.
+    """
+    for usecase_id in usecase_ids:
+        if usecase_id in already_scoped:
+            continue
+        if not has_node_designer_permission(user, usecase_id, permission):
+            return scoping_forbidden_response(user, event, usecase_id,
+                                              permission)
+    return None
+
+
 def can_read_node_type(user: Dict, item: Dict) -> bool:
     """Read access via the owning Use_Case or any scoped Use_Case (13.3)"""
     usecase_ids = [item['usecase_id']] + [
@@ -749,6 +802,10 @@ def register_node_type(event: Dict, user: Dict) -> Dict:
     usecase_ids, err = parse_usecase_ids(body, usecase_id)
     if err:
         return err
+    err = authorize_added_usecases(user, event, usecase_ids, [usecase_id],
+                                   Permission.NODE_DESIGNER_REGISTER)
+    if err:
+        return err
 
     declaration, err = prepare_declaration(declaration, record)
     if err:
@@ -861,6 +918,12 @@ def update_node_type(event: Dict, user: Dict, node_type_id: str) -> Dict:
 
     if 'usecase_ids' in body:
         usecase_ids, err = parse_usecase_ids(body, latest['usecase_id'])
+        if err:
+            return err
+        err = authorize_added_usecases(
+            user, event, usecase_ids,
+            [latest['usecase_id']] + list(latest.get('usecase_ids') or []),
+            Permission.NODE_DESIGNER_MANAGE)
         if err:
             return err
     else:

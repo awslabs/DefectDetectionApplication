@@ -48,7 +48,7 @@ from exceptions.api.unexpected_type_exception import UnexpectedTypeException
 from utils.server_setup import gst_pipeline_executor, image_source_accessor, image_src_cfg_accessor
 from model.image_source_configuration import ImageSourceConfigurationSchema
 from model.image_source import ImageSource, ImageSourceType, is_stream_source_type
-from utils import captured_images_utils, utils
+from utils import captured_images_utils, constants, utils
 from utils.stream_frames import get_stream_frame
 from stream_ingest import health as stream_health
 from stream_ingest.connection_test import run_connection_test
@@ -283,29 +283,45 @@ class ListCapturedImageResponse(RootModel):
     root: List[CapturedImageModel]
 
 
+def _path_in_image_capture_dir(path: str) -> Optional[str]:
+    """``path`` with its symbolic links and its ``.`` and ``..`` segments
+    resolved, when that names a place below the image capture directory.
+    None for any other path."""
+    try:
+        capture_dir = os.path.realpath(constants.IMAGE_CAPTURE_DIR)
+        resolved = os.path.realpath(path)
+    except ValueError:  # embedded NUL: cannot name a file inside
+        return None
+    if not resolved.startswith(capture_dir + os.sep):
+        return None
+    return resolved
+
+
 @router.get("/captured-images")
 def list_captured_images(
     path: str = Query(..., pattern=CAPTURED_IMAGE_FOLDER_PATTHERN),
     maxImages: conint(ge=0, le=12) = 12
     ) -> ListCapturedImageResponse:
-    if not os.path.exists(path):
+    image_dir = _path_in_image_capture_dir(path)
+    if image_dir is None or not os.path.exists(image_dir):
         raise HTTPException(
             status_code=HTTP_404_NOT_FOUND,
             detail=f"The server can't get captured Images. Error: 'No images were found in {path}'. Check the path and try again.",
         )
 
-    return captured_images_utils.get_images(path, maxImages)
+    return captured_images_utils.get_images(image_dir, maxImages)
 
 
 @router.delete("/captured-images")
 def delete_captured_images(filePath: str = Query(..., pattern=CAPTURED_IMAGE_FILE_PATH_PATTHERN)) -> str:
-    if not os.path.isfile(filePath):
+    image_file = _path_in_image_capture_dir(filePath)
+    if image_file is None or not os.path.isfile(image_file):
         raise HTTPException(
             status_code=HTTP_404_NOT_FOUND,
             detail=f"The server can't delete the captured images. Error: 'No images were found in {filePath}'. Check the path and try again.",
         )
 
-    return captured_images_utils.delete_image(filePath)
+    return captured_images_utils.delete_image(image_file)
 
 
 class AddImageSourceRequest(BaseModel):

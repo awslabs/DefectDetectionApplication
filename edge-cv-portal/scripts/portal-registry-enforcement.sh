@@ -4,8 +4,8 @@
 # (portal-jwt-role-privilege-escalation, design Decision 4).
 #
 # Sourced by the scripts that deploy portal stacks: deploy-infrastructure.sh,
-# deploy-frontend.sh (its ComputeStack redeploy) and
-# infrastructure/deploy_portal_fixes.sh.
+# deploy-frontend.sh (its ComputeStack redeploy),
+# infrastructure/deploy_portal_fixes.sh and infrastructure/deploy-auth.sh.
 #
 # PORTAL_REGISTRY_ENFORCED reaches every portal handler's Lambda environment
 # through the CDK context value `portalRegistryEnforced`, which the CDK
@@ -22,14 +22,24 @@
 #      when any EdgeCVPortal* handler has it on (a mixed state is the
 #      signature of this very bug, so it resolves to on), 'false' when they
 #      all have it off.
-#   3. Otherwise, when no portal handler is deployed yet -> no value, so the
-#      CDK default applies: off, as a fresh install requires until the
-#      registry is backfilled.
+#   3. Otherwise, when no handler carries a value and a portal is deployed in
+#      the region (EdgeCVPortalComputeStack exists and its first create
+#      completed) -> 'false'. Such a portal was deployed before the value
+#      existed and resolves roles as it always did; its registry has to be
+#      backfilled before enforcement is turned on.
+#   4. Otherwise -> no value: the region has no portal yet. The deploy scripts
+#      deploy such a new install with enforcement on (they pass 'true'). Its
+#      first PortalAdmin is created with a registry row (README.md, 3.2), so
+#      nothing has to be backfilled.
 #
-# If the deployed value cannot be read (credentials, permissions, throttling),
-# the helper fails rather than guess, because guessing "off" is the bug.
+# If the deployed state cannot be read (credentials, permissions, throttling),
+# the helper fails rather than guess: guessing "off" is the bug, and guessing
+# "on" would deny every user of a portal whose registry is not backfilled.
 #
 # Safe under `set -euo pipefail` and bash 3.2 (macOS).
+
+# The stack whose completed first create marks a region as holding a portal.
+PORTAL_REGISTRY_COMPUTE_STACK="EdgeCVPortalComputeStack"
 
 # The CLI truthy set, identical to context-helpers.portalRegistryEnforced and
 # shared_utils._ENFORCEMENT_TRUE_VALUES.
@@ -55,11 +65,40 @@ portal_registry_deployed_values() {
   printf '%s\n' "$out" | tr '\t' '\n' | sed -e '/^[[:space:]]*$/d' -e '/^None$/d'
 }
 
+# portal_registry_region_has_portal [region]
+#   Returns 0 when a portal is deployed in the region and 3 when none is:
+#   EdgeCVPortalComputeStack does not exist, or its first create never
+#   completed (CREATE_FAILED, ROLLBACK_IN_PROGRESS, ROLLBACK_COMPLETE,
+#   ROLLBACK_FAILED, REVIEW_IN_PROGRESS), the rule of
+#   scripts/portal-name-suffix.sh. Returns 1 when the stack cannot be read.
+portal_registry_region_has_portal() {
+  local region="${1:-}" err status rc
+  err="$(mktemp "${TMPDIR:-/tmp}/portal-registry.XXXXXX")" || return 1
+  status="$(aws cloudformation describe-stacks --stack-name "$PORTAL_REGISTRY_COMPUTE_STACK" \
+    ${region:+--region "$region"} \
+    --query 'Stacks[0].StackStatus' --output text 2>"$err")" && rc=0 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if grep -q "does not exist" "$err"; then
+      rm -f "$err"
+      return 3
+    fi
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  case "$(printf '%s' "$status" | tr -d '[:space:]')" in
+    CREATE_FAILED|ROLLBACK_IN_PROGRESS|ROLLBACK_COMPLETE|ROLLBACK_FAILED|REVIEW_IN_PROGRESS)
+      return 3
+      ;;
+  esac
+  return 0
+}
+
 # portal_registry_enforced_for_deploy [region]
 #   Prints the value to pass as `-c portalRegistryEnforced=<value>`, or
-#   nothing when the CDK default should apply (nothing deployed yet). Explains
-#   the decision on stderr. Returns 1 when the deployed value is needed but
-#   cannot be read.
+#   nothing for a new install (no portal in the region yet), which the deploy
+#   scripts deploy with enforcement on. Explains the decision on stderr.
+#   Returns 1 when the deployed state is needed but cannot be read.
 portal_registry_enforced_for_deploy() {
   local region="${1:-}" requested="${PORTAL_REGISTRY_ENFORCED:-}"
   local values="" value on=0 off=0 deployed=""
@@ -96,8 +135,28 @@ portal_registry_enforced_for_deploy() {
   fi
 
   if [ -z "$deployed" ]; then
-    echo "🔐 Portal_Identity enforcement: no portal handler is deployed yet; the CDK default (off) applies." >&2
-    return 0
+    # No handler carries a value: either this region has no portal yet, or
+    # its portal was deployed before the value existed.
+    local state=0
+    portal_registry_region_has_portal "$region" || state=$?
+    case "$state" in
+      3)
+        echo "🔐 Portal_Identity enforcement: no portal is deployed in this region yet; a new install starts with enforcement on." >&2
+        echo "   Its first PortalAdmin needs a row in the dda-portal-user-roles table (README.md, 3.2 Create Portal Admin User)." >&2
+        return 0
+        ;;
+      0)
+        echo "🔐 Portal_Identity enforcement: the deployed portal's handlers carry no enforcement value; keeping enforcement off." >&2
+        echo "   Set PORTAL_REGISTRY_ENFORCED=true to turn it on, after the role of each account in the plan of backfill_portal_registry.py has been reviewed and the plan applied (ADMIN_GUIDE.md, \"Backfilling the registry\")." >&2
+        printf 'false\n'
+        return 0
+        ;;
+      *)
+        echo "❌ Could not read whether a portal is deployed in this region (aws cloudformation describe-stacks failed)." >&2
+        echo "   Set PORTAL_REGISTRY_ENFORCED=true or PORTAL_REGISTRY_ENFORCED=false explicitly and re-run." >&2
+        return 1
+        ;;
+    esac
   fi
 
   echo "🔐 Portal_Identity enforcement: keeping the deployed value '$deployed' ($on handler(s) on, $off off)." >&2
