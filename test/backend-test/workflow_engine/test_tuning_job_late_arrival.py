@@ -37,13 +37,18 @@ as it was:
   read and when that read fails;
 - every job is run once: a job that is in the local copy at its
   notification is taken at that one read, as before, and no later read or
-  notification starts a job a second time;
+  notification starts a job a second time; also a read of the thread for
+  late jobs that is applied after a newer read of a notification starts no
+  finished job again, and a notification for a job that the runner has
+  taken, finished and forgotten is one read, as one for a job it has taken;
+- a job that a read takes while that thread waits starts at once;
 - a job that never reaches the local copy, because the Portal removed it
   first, is not run, and a job that arrives with its cancel flag set
   replays nothing;
 - a shutdown and a closed runner end the reads, and the runner that
   follows takes the job at its first read;
-- what the log holds while the runner waits.
+- what the log holds while the runner waits, and that a further
+  notification starts the waits over.
 
 ``LocalCopy`` stands in for the local copy behind the accessor's contract
 (``IoTShadowAccessor.get_thing_shadow_state_request``: the state, ``False``
@@ -110,6 +115,9 @@ WAIT_SECONDS = 15.0 / 64
 LATE_READS = 4
 
 OTHER_JOB_ID = "job-7e6f"
+
+#: A third job, for the case that needs three.
+THIRD_JOB_ID = "job-3a1b"
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +230,68 @@ class _RecordingRunner(JobRunner):
 
 def recording_runner(local, **kwargs):
     return _RecordingRunner(
+        CONFIG, shadow_accessor=local, s3_factory=lambda: FakeS3(),
+        thing_name=THING_NAME, session_factory=no_registrations, **kwargs)
+
+
+class HeldLocalCopy(LocalCopy):
+    """A local copy that holds back the answer to the first read of the
+    thread that reads for late jobs. The read is answered at once, with the
+    copy as it is then, and the answer reaches the runner only when
+    ``release`` is set. So two reads cross: a later read is made and applied
+    before the held one is applied. ``read_times`` has the monotonic time of
+    each read."""
+
+    def __init__(self, exists=True):
+        super().__init__(exists=exists)
+        self.held = threading.Event()
+        self.release = threading.Event()
+        self.read_times = []
+
+    def get_thing_shadow_state_request(self, thing_name, shadow_name):
+        self.read_times.append(time.monotonic())
+        answer = super().get_thing_shadow_state_request(
+            thing_name, shadow_name)
+        if (threading.current_thread().name == LATE_JOB_THREAD
+                and not self.held.is_set()):
+            self.held.set()
+            self.release.wait(10.0)
+        return answer
+
+
+class _TimedRunner(_RecordingRunner):
+    """A recording runner that also notes when its worker starts a job."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.started = {}
+
+    def run_job(self, job_id, entry=None):
+        self.started[job_id] = time.monotonic()
+        super().run_job(job_id, entry)
+
+
+class _HeldReportRunner(_RecordingRunner):
+    """A recording runner whose thread for late jobs stops right after it
+    has reported a job ``queued``, until ``release`` is set: after the read
+    that took the job and before the thread looks at its late jobs again."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.reported = threading.Event()
+        self.release = threading.Event()
+
+    def _report(self, job_id, status, done, total, error=None):
+        super()._report(job_id, status, done, total, error)
+        if (status == STATUS_QUEUED
+                and threading.current_thread().name == LATE_JOB_THREAD):
+            self.reported.set()
+            self.release.wait(10.0)
+
+
+def runner_of(cls, local, **kwargs):
+    """A runner of ``cls`` against ``local``, as ``recording_runner``."""
+    return cls(
         CONFIG, shadow_accessor=local, s3_factory=lambda: FakeS3(),
         thing_name=THING_NAME, session_factory=no_registrations, **kwargs)
 
@@ -482,6 +552,171 @@ def test_a_notification_for_a_job_taken_or_finished_is_one_read():
     assert local.reports[-1] == (JOB_ID, None)
 
 
+def test_an_older_read_applied_after_a_newer_one_starts_no_finished_job():
+    """Two reads that cross. Job A (``JOB_ID``) has been taken and has run,
+    and job B (``OTHER_JOB_ID``) is late, so the thread reads for it. The
+    thread's read is answered while A is still in ``desired``, and it is
+    applied only after the Portal has removed A and a notification's newer
+    read has found A removed and forgotten it. A is handed to the worker
+    once and reported ``queued`` once."""
+    local = HeldLocalCopy()
+    local.write({JOB_ID: entry(JOB_ID)})
+    runner = recording_runner(local)
+    try:
+        runner.on_delta(notification(JOB_ID))
+        assert runner.wait_idle(10.0)
+        runner.on_delta(notification(JOB_ID, OTHER_JOB_ID))
+        assert local.held.wait(5.0), "the thread for late jobs did not read"
+        # The Portal ends A's run and removes it, and the notification of
+        # that write is handled while the thread's read is held.
+        local.write({JOB_ID: None})
+        runner.on_delta(notification(OTHER_JOB_ID))
+        assert runner.handled_jobs() == {}
+        local.release.set()
+        assert reader_gone()
+        assert runner.wait_idle(10.0)
+    finally:
+        local.release.set()
+        runner.stop(2.0)
+    assert runner.executed == [JOB_ID]
+    assert local.statuses(JOB_ID) == [STATUS_QUEUED]
+
+
+def test_a_notification_for_a_job_finished_and_forgotten_is_one_read(caplog):
+    """The job has been taken and has run, the Portal has removed it, and a
+    notification sent before that has found it removed: the runner has
+    forgotten it. A further notification that still names it costs what one
+    for a job the runner has taken costs: one read, no thread and no line in
+    the log."""
+    caplog.set_level(logging.DEBUG, logger=RUNNER_LOGGER)
+    local = LocalCopy()
+    local.write({JOB_ID: entry(JOB_ID)})
+    runner = recording_runner(local)
+    try:
+        runner.on_delta(notification(JOB_ID))
+        assert runner.wait_idle(10.0)
+        local.write({JOB_ID: None})
+        runner.on_delta(notification(JOB_ID))
+        assert runner.handled_jobs() == {}
+        runner.on_delta(notification(JOB_ID))
+        assert late_reader() is None
+        time.sleep(2 * WAIT_SECONDS)
+    finally:
+        runner.stop(2.0)
+    assert runner.executed == [JOB_ID]
+    assert local.statuses() == [STATUS_QUEUED]
+    assert local.reads == 3
+    assert runner_records(caplog, logging.WARNING) == []
+    assert [record.getMessage()
+            for record in runner_records(caplog, logging.INFO)
+            if "local copy" in record.getMessage()] == []
+
+
+def test_a_late_job_taken_and_forgotten_is_not_read_for_any_more(caplog):
+    """The thread's read takes the late job B (``OTHER_JOB_ID``). Before the
+    thread looks at its late jobs again, the worker runs B, the Portal
+    removes it, and a notification's read forgets it. The thread counts B
+    as arrived and ends: it reads no more for a job that has finished, and
+    writes no WARNING."""
+    caplog.set_level(logging.DEBUG, logger=RUNNER_LOGGER)
+    local = LocalCopy()
+    local.write({JOB_ID: entry(JOB_ID)})
+    runner = runner_of(_HeldReportRunner, local)
+    try:
+        # Job A runs first, so that the worker is alive when B is taken.
+        runner.on_delta(notification(JOB_ID))
+        assert runner.wait_idle(10.0)
+        local.write_after_read(2, {OTHER_JOB_ID: entry(OTHER_JOB_ID)})
+        runner.on_delta(notification(JOB_ID, OTHER_JOB_ID))
+        assert runner.reported.wait(5.0), "the thread took no job"
+        assert runner.wait_idle(10.0)
+        local.write({OTHER_JOB_ID: None})
+        runner.on_delta(notification(JOB_ID))
+        assert OTHER_JOB_ID not in runner.handled_jobs()
+        runner.release.set()
+        assert reader_gone()
+    finally:
+        runner.release.set()
+        runner.stop(2.0)
+    assert runner.executed == [JOB_ID, OTHER_JOB_ID]
+    assert local.statuses(OTHER_JOB_ID) == [STATUS_QUEUED]
+    assert runner_records(caplog, logging.WARNING) == []
+
+
+def test_the_newest_forgotten_jobs_are_kept(monkeypatch):
+    """A runner keeps the ids of the jobs it has forgotten, the newest
+    FORGOTTEN_JOBS_KEPT of them, scaled down to one here. A notification for
+    the job whose id is kept is one read. One for the job whose id has been
+    dropped is read for like a late job, and runs nothing either: the local
+    copy does not hold it."""
+    monkeypatch.setattr(job_runner_module, "FORGOTTEN_JOBS_KEPT", 1,
+                        raising=False)
+    local = LocalCopy()
+    local.write({JOB_ID: entry(JOB_ID)})
+    runner = recording_runner(local)
+    try:
+        runner.on_delta(notification(JOB_ID))
+        assert runner.wait_idle(10.0)
+        local.write({JOB_ID: None, OTHER_JOB_ID: entry(OTHER_JOB_ID)})
+        runner.on_delta(notification(OTHER_JOB_ID))
+        assert runner.wait_idle(10.0)
+        local.write({OTHER_JOB_ID: None})
+        runner.on_delta(notification())
+        reads = local.reads
+        # OTHER_JOB_ID is the newest forgotten job: its id is kept.
+        runner.on_delta(notification(OTHER_JOB_ID))
+        assert late_reader() is None
+        assert local.reads == reads + 1
+        # JOB_ID's id has been dropped: its notification is followed by the
+        # reads for a late job, counted below.
+        runner.on_delta(notification(JOB_ID))
+        assert reader_gone()
+    finally:
+        runner.stop(2.0)
+    assert runner.executed == [JOB_ID, OTHER_JOB_ID]
+    assert local.reads == reads + 2 + LATE_READS
+
+
+# ===========================================================================
+# A job that a read takes while the thread waits
+# ===========================================================================
+
+@pytest.mark.parametrize("a_thread_waits", [False, True],
+                         ids=["no thread waits", "the thread waits"])
+def test_a_job_taken_while_the_thread_waits_starts_at_once(
+        a_thread_waits, long_waits):
+    """The idle worker waits on the runner's condition one second at a
+    time, and the thread that reads for late jobs waits on it as well. Job A
+    (``JOB_ID``) has run, so the worker is idle; with a thread, job B
+    (``OTHER_JOB_ID``) is late and the thread waits for it. 1.3 s after A
+    the worker's wait has timed out once and begun again, after the
+    thread's. A notification's read then takes job C (``THIRD_JOB_ID``),
+    and C starts at once, as it does when no thread waits."""
+    local = LocalCopy()
+    local.write({JOB_ID: entry(JOB_ID)})
+    runner = runner_of(_TimedRunner, local)
+    try:
+        runner.on_delta(notification(JOB_ID))
+        assert runner.wait_idle(10.0)
+        idle_since = time.monotonic()
+        if a_thread_waits:
+            runner.on_delta(notification(JOB_ID, OTHER_JOB_ID))
+            assert late_reader() is not None
+        time.sleep(max(0.0, idle_since + 1.3 - time.monotonic()))
+        local.write({THIRD_JOB_ID: entry(THIRD_JOB_ID)})
+        taken = time.monotonic()
+        runner.on_delta(notification(JOB_ID, THIRD_JOB_ID))
+        deadline = taken + 5.0
+        while (THIRD_JOB_ID not in runner.started
+               and time.monotonic() < deadline):
+            time.sleep(0.005)
+    finally:
+        runner.stop(2.0)
+    assert THIRD_JOB_ID in runner.started, "job C did not start"
+    delay = runner.started[THIRD_JOB_ID] - taken
+    assert delay < 0.3, "job C started %.3f s after it was taken" % delay
+
+
 # ===========================================================================
 # A job that is cancelled or removed before the device takes it
 # ===========================================================================
@@ -733,3 +968,28 @@ def test_the_waits_as_they_ship_are_eight_reads_in_two_minutes(
             if "not in the local copy" in record.getMessage()]
     assert len(late) == 1
     assert "for up to 120 s" in late[0]
+
+
+def test_a_further_notification_starts_the_reads_over():
+    """A notification that names the late job again, while the thread reads
+    for it, starts the waits over: after it come as many reads as after the
+    first notification, and the last of them comes no sooner than the whole
+    wait after it. So the two minutes count from the last notification that
+    names the job."""
+    local = HeldLocalCopy()
+    runner = recording_runner(local)
+    try:
+        runner.on_delta(notification(JOB_ID))
+        assert local.held.wait(5.0), "the thread for late jobs did not read"
+        again = time.monotonic()
+        runner.on_delta(notification(JOB_ID))
+        local.release.set()
+        assert reader_gone()
+    finally:
+        local.release.set()
+        runner.stop(2.0)
+    assert runner.executed == []
+    # The first notification's read, the thread's held read, the second
+    # notification's read, then the reads of the waits begun again.
+    assert local.reads == 1 + 1 + 1 + LATE_READS
+    assert local.read_times[-1] - again >= WAIT_SECONDS

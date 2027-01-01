@@ -75,7 +75,7 @@ import logging
 import os
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import (
     Any,
@@ -167,6 +167,16 @@ LATE_JOB_FIRST_READ_SECONDS = 0.5
 #: The daemon thread that makes those reads. It exists only while a late
 #: job is waited for.
 LATE_JOB_THREAD_NAME = "workflow-tuning-late-job"
+
+#: How many ids of forgotten jobs a runner keeps, the newest ones. A job is
+#: forgotten at the read that finds it removed from ``desired`` and deletes
+#: its ``reported`` entry. Its id is kept so that no read takes the job
+#: again and no notification waits for it: not a read that was answered
+#: before the removal and is applied after that read, and not a
+#: notification that was sent before the removal and is handled after it.
+#: The Portal gives every job an id of its own, so a kept id never stands
+#: for a new job. 1,024 ids are about 170 KB. Read at each forget.
+FORGOTTEN_JOBS_KEPT = 1024
 
 #: Outcome-batch document schema version.
 OUTCOME_SCHEMA_VERSION = 1
@@ -388,8 +398,16 @@ class JobRunner:
     shadow, no client is constructed and no worker is started — the shape
     a device without tuning sample export runs with (Requirement 2.6).
 
-    Thread-safe: :meth:`sync` runs on the MQTT delta thread while the
-    single job worker replays samples.
+    Thread-safe. :meth:`on_delta` runs on the thread of the shadow
+    subscription, and a runner's first read on the thread that starts it
+    (``workflow-tuning-job-sync`` after a live configuration change).
+    While a job is late, the daemon thread :data:`LATE_JOB_THREAD_NAME`
+    reads as well, so two reads can cross and the older one can be
+    applied after the newer one. The ids of the jobs that a read found
+    removed are kept (:data:`FORGOTTEN_JOBS_KEPT`), so that no read takes
+    such a job again. The single job worker ``tuning-job-runner`` replays
+    the jobs, and :meth:`close` sends its reports on
+    ``workflow-tuning-job-close``.
     """
 
     def __init__(
@@ -450,13 +468,19 @@ class JobRunner:
         self._handled: Dict[str, str] = dict(handled_jobs or {})
         #: Job ids whose ``desired`` entry requests cancellation.
         self._cancelled: set = set()
+        #: The ids of the jobs this runner forgot, oldest first, at most
+        #: :data:`FORGOTTEN_JOBS_KEPT`: a read found the job removed from
+        #: ``desired`` and deleted its ``reported`` entry. None of them is
+        #: taken or waited for again. :meth:`close` hands them to no
+        #: other runner.
+        self._forgotten: "OrderedDict[str, None]" = OrderedDict()
         #: Late jobs: the ids a shadow notification named while the local
         #: copy of the shadow did not hold them, each with the monotonic
         #: time of the first notification that named it.
         self._late_jobs: Dict[str, float] = {}
         #: The waits still ahead of the reads for late jobs. A notification
-        #: that names a job this runner has not accepted puts a new list
-        #: here, which starts the reads over.
+        #: that names a job this runner has neither accepted nor forgotten
+        #: puts a new list here, which starts the reads over.
         self._late_delays: List[float] = []
         #: The thread that reads for late jobs, ``None`` while there is
         #: none to wait for.
@@ -498,10 +522,11 @@ class JobRunner:
         The read is of the local copy of the shadow, and it can come
         before ShadowManager has written the job there. ``message`` names
         every job of the cloud copy's ``desired``, so a job it names that
-        this runner has not accepted after the read is a late job, and
-        the local copy is read again for it (:meth:`_follow_late_jobs`).
-        A notification that names no such job, and a call without a
-        message (startup, a live configuration change), is one read.
+        this runner has neither accepted nor forgotten after the read is
+        a late job, and the local copy is read again for it
+        (:meth:`_follow_late_jobs`). A notification that names no such
+        job, and a call without a message (startup, a live configuration
+        change), is one read.
 
         Never raises — a delta handler failure must not close the
         subscription stream (the ``camera_binding_store`` contract).
@@ -511,13 +536,13 @@ class JobRunner:
                 _jobs_of(message.get("state"))
                 if isinstance(message, Mapping) else {}
             )
-            # A job this runner accepted before is never a late job, also
-            # when this read finds it removed and forgets it.
-            known = self.handled_jobs() if named else {}
             self.sync()
             if named:
-                self._follow_late_jobs(
-                    [job_id for job_id in named if job_id not in known])
+                # A named job that this runner has accepted is not late, also
+                # after a read has found it removed and forgotten it: its id
+                # is kept (FORGOTTEN_JOBS_KEPT), so this notification and a
+                # later one that still names it are one read each.
+                self._follow_late_jobs(list(named))
         except Exception:  # noqa: BLE001 - handler isolation (11.2)
             logger.exception(
                 "Could not process a workflow-tuning shadow delta; the next "
@@ -526,6 +551,11 @@ class JobRunner:
     def sync(self) -> None:
         """Reconcile against ``desired.jobs``: accept new jobs, record
         cancellations and prune stale ``reported`` entries.
+
+        A job whose stale entry is deleted is forgotten, and its id is
+        kept (:data:`FORGOTTEN_JOBS_KEPT`): no later read accepts it
+        again, also one that was answered before the Portal removed the
+        job.
 
         Cheap and non-blocking — the accepted jobs execute on the worker
         thread, so the delta handler never waits for a replay.
@@ -544,6 +574,11 @@ class JobRunner:
                 # first reconciliation accepts these jobs, once.
                 return
             for job_id, entry in desired.items():
+                if job_id in self._forgotten:
+                    # Finished and removed: this read was answered before
+                    # the removal and is applied after a newer read forgot
+                    # the job.
+                    continue
                 if _truthy(entry.get("cancel")):
                     self._cancelled.add(job_id)
                 else:
@@ -555,7 +590,9 @@ class JobRunner:
             for job_id, queued in accepted:
                 self._pending.append((job_id, queued))
             if accepted:
-                self._condition.notify()
+                # Every waiter: the thread that reads for late jobs waits
+                # here as well, and the worker has to wake now.
+                self._condition.notify_all()
         # The Portal removes a finalized job from ``desired``; its
         # ``reported`` entry is then stale and is deleted (a shadow value
         # of null removes the key).
@@ -569,6 +606,9 @@ class JobRunner:
                     continue
                 self._handled.pop(job_id, None)
                 self._cancelled.discard(job_id)
+                self._forgotten[job_id] = None
+                while len(self._forgotten) > FORGOTTEN_JOBS_KEPT:
+                    self._forgotten.popitem(last=False)
                 prunable.append(job_id)
         if prunable:
             self._prune_reported(prunable)
@@ -643,8 +683,10 @@ class JobRunner:
 
     # -- late jobs -------------------------------------------------------
     def _follow_late_jobs(self, named: Optional[List[str]] = None) -> None:
-        """After a read: forget the late jobs that arrived, and wait for
-        the jobs of ``named`` that this runner has still not accepted.
+        """After a read: stop waiting for the late jobs that arrived,
+        which this runner has accepted (and may have forgotten since), and
+        wait for the jobs of ``named`` that it has neither accepted nor
+        forgotten.
 
         Waiting means reading the local copy again on the daemon thread
         :data:`LATE_JOB_THREAD_NAME`, after the waits of
@@ -661,6 +703,7 @@ class JobRunner:
             waiting = [
                 job_id for job_id in named or ()
                 if job_id not in self._handled
+                and job_id not in self._forgotten
             ]
             if self._closed or self._stopping:
                 waiting = []
@@ -674,7 +717,7 @@ class JobRunner:
             arrived = [
                 (job_id, now - self._late_jobs.pop(job_id))
                 for job_id in list(self._late_jobs)
-                if job_id in self._handled
+                if job_id in self._handled or job_id in self._forgotten
             ]
             if waiting:
                 added = [job_id for job_id in waiting
@@ -1512,6 +1555,7 @@ def shutdown_job_runner(timeout: Optional[float] = 5.0) -> None:
 
 __all__: List[str] = [
     "BATCH_BACKOFF_BASE_SECONDS",
+    "FORGOTTEN_JOBS_KEPT",
     "JOBS_KEY",
     "JOB_CONCURRENCY",
     "JobManifest",
