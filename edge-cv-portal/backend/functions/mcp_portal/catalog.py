@@ -1778,8 +1778,10 @@ MODELS: Tuple[ToolSpec, ...] = (
 # disabled stub; Backlog 24).
 
 UC_PATH_ID = {'usecase_id': 'id'}
-# Specs whose job/team/run Use_Case the dispatcher injects with setdefault
-# (Backlog 27): usecase_id is the RBAC scope only and never forwarded.
+# Specs whose route checks its permission in the Use_Case of the stored
+# job, team or run record (rbac_check's usecase_resolver; Backlog 27):
+# usecase_id is the scope of the pre-dispatch check only and is never
+# forwarded.
 INJECTED = {'usecase_not_forwarded': 'injected'}
 TRAINING_MODEL_TYPES = ('classification', 'segmentation', 'classification-robust',
                         'segmentation-robust', 'object_detection')
