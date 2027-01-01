@@ -2,7 +2,7 @@
 
 ## Overview
 
-The tasks follow the design in dependency order: the shared rule, its fingerprint and its frontend port, the device export, the device score job, the backfill, the Portal backend, the Portal frontend, the documents, and the verification. The owner asked for the implementation on 2026-12-26. On 2026-12-27 a review left seven findings, and the owner answered the five that needed a decision: the sub-tasks 1.3, 3.6, 4.6, 4.7, 7.6, 8.4 and 9.2 are the work of those answers. On 2026-12-29 the owner answered the five findings of a second review: the sub-tasks 1.4, 3.7, 4.8, 4.9, 8.5 and 9.3 are the work of those answers. On 2026-12-30 the owner answered the two findings of a third review: the sub-tasks 1.5, 4.10 and 9.4 are the work of that answer. The boxes record what is done: a ticked box is done at the commit that holds this file, an open box is not. The box of a task with sub-tasks is ticked together with the last of its sub-tasks.
+The tasks follow the design in dependency order: the shared rule, its fingerprint and its frontend port, the device export, the device score job, the backfill, the Portal backend, the Portal frontend, the documents, and the verification. The owner asked for the implementation on 2026-12-26. On 2026-12-27 a review left seven findings, and the owner answered the five that needed a decision: the sub-tasks 1.3, 3.6, 4.6, 4.7, 7.6, 8.4 and 9.2 are the work of those answers. On 2026-12-29 the owner answered the five findings of a second review: the sub-tasks 1.4, 3.7, 4.8, 4.9, 8.5 and 9.3 are the work of those answers. On 2026-12-30 the owner answered the two findings of a third review: the sub-tasks 1.5, 4.10 and 9.4 are the work of that answer. On 2027-01-01 the branch took in a newer `main`, which holds the fix by which a score job reaches the device: the sub-task 9.5 is the work in the documents that it asks for. The same day the owner answered how the time budget of a job that the device takes late is handled: the sub-tasks 1.6 and 9.6 are the work of that answer. The boxes record what is done: a ticked box is done at the commit that holds this file, an open box is not. The box of a task with sub-tasks is ticked together with the last of its sub-tasks.
 
 Two rules hold for the whole plan.
 
@@ -31,6 +31,9 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - [x] 1.5 Record the owner's answer on the third review's findings
     - A third review of 2026-12-30 left two findings, V1 and V2, none of them blocking, both about the reason of Requirement 3.11 for a device that holds registrations of the workflow and runs none of them. The owner answered them on 2026-12-30 with the word "go": the reason of its own stays, with its fix-it sentence first, the newest three versions named and the others counted, and a device whose versions were all removed gets the reason of a node that is not registered. The section "Decisions of the owner" of the requirements document records each finding, the answer, who gave it and what it changed, and the readings that the answer left to the document; that section now records the working choice of 2026-12-29 as confirmed. Requirement 3.11 and the design are rewritten for the answer, and the tasks 4.10 and 9.4 below are its work.
     - _Requirements: 3.11_
+  - [x] 1.6 Record the owner's answer on the time budget of a job that the device takes late
+    - On 2027-01-01 the branch took in a `main` with the fix by which a score job reaches the device and is taken also when it reaches the local copy of the shadow after its notification. Read from the code, the first batch of a Nibbler job is in time for the Portal's 900 seconds only when the device takes the job within about 175 seconds of the dispatch with a `timeout_s` of 600, or within about 715 seconds with the default of 60, and a job taken later can have its Score_Run ended as failed while the device runs it. The owner answered on 2027-01-01 with "A": keep the code, and state the limit. The section "Decisions of the owner" of the requirements document records the finding, the answer and who gave it as T1, and Requirement 5.10 gains a note. The design states the limit, and the task 9.6 below is the work in the documents. No code changes.
+    - _Requirements: 5.10_
 
 - [x] 2. Shared rule, fingerprint and frontend port
   - [x] 2.1 Teach the rule the third node type
@@ -256,6 +259,9 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - [x] 9.5 Say in the guide and the changelog that a device needs one more deployment before a score job reaches it
     - `main` has the fix by which a score job reaches a device through the shadow `dda-workflow-tuning`: the Portal names that shadow in ShadowManager's configuration of a deployment, and a device synchronizes it from the next such deployment. The branch took it in with `main` on 2027-01-01. `docs/user-guide/09-workflow-tuning.md`, "Score runs", below the table: a device synchronizes the shadow after a deployment from a Portal with the release of the CHANGELOG entry of that fix, or a later one, and a device whose last such deployment came from an earlier Portal needs one more deployment before a score job reaches it. The bullet "Rollout" of this feature's entry in `edge-cv-portal/CHANGELOG.md` says the same.
     - _Requirements: 7.8, 10.3_
+  - [x] 9.6 Say in the guide and the changelog when a Nibbler score run stays within the Portal's 15 minutes
+    - `docs/user-guide/09-workflow-tuning.md`, the list "Nibbler Inference nodes", and the bullet "Score runs" of this feature's entry in `edge-cv-portal/CHANGELOG.md`: the Portal ends a score run as failed when no outcomes arrive for 15 minutes, and counts from the start of the run for the first outcomes; the device sends the outcomes it has once two minutes have passed since it took up the job or last sent outcomes, when the request in flight has ended; so a run stays within the limit when the device takes up its job within about three minutes of the run's start with a `timeout_s` of 600, and within about twelve minutes with the default of 60, and a run whose job the device takes up later, for example behind another score run on the same device, can end as failed while the device still runs the job. The answer of task 1.6.
+    - _Requirements: 5.10, 7.8_
 
 - [ ] 10. Final verification
   - [x] 10.1 Run every suite the change touches, beside the base
@@ -346,9 +352,10 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     { "id": 15, "tasks": ["4.9", "9.3"] },
     { "id": 16, "tasks": ["1.5"] },
     { "id": 17, "tasks": ["4.10", "9.4"] },
-    { "id": 18, "tasks": ["9.5"] },
-    { "id": 19, "tasks": ["10.1", "10.2"] },
-    { "id": 20, "tasks": ["10.3"] }
+    { "id": 18, "tasks": ["1.6", "9.5"] },
+    { "id": 19, "tasks": ["9.6"] },
+    { "id": 20, "tasks": ["10.1", "10.2"] },
+    { "id": 21, "tasks": ["10.3"] }
   ]
 }
 ```
