@@ -1203,7 +1203,15 @@ earlier LocalServer does.
 On an earlier LocalServer the run records an error for the node:
 `Text_Generation_API returned 401` with local login, and a refused
 connection with token authentication. This rests on the code and its
-tests.
+tests, on a container check with neither sign-in, with local login,
+with token authentication (with a stand-in identity provider) and with
+both, and on a check on a Jetson AGX Orin with JetPack 6 with local
+login on, where a run with a vLLM model recorded
+`Text_Generation_API returned 401` on a LocalServer without the bridge
+and the model's answer on one with it. Token authentication, a score
+run and a llama.cpp model are not on record on a device. The README has
+what each check showed, under
+[Model Loading with Local Login or Token Authentication](../README.md#model-loading-with-local-login-or-token-authentication).
 
 ### 23.5 Greengrass network proxy: the model component needs `127.0.0.1` exempted
 

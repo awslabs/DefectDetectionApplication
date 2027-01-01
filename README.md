@@ -2445,7 +2445,22 @@ earlier LocalServer does. On an earlier LocalServer the run records an
 error for the node where its answer would be:
 `Text_Generation_API returned 401` with local login, and a refused
 connection to `localhost:5000` with token authentication. This rests on
-the code and its tests.
+the code and its tests, and on two checks. A container check ran the
+node's invoker inside the backend with neither sign-in, with local login,
+with token authentication (with a stand-in identity provider) and with
+both: without the bridge it got its answer with neither sign-in only, and
+with the bridge with all four, while the generate route still answered a
+request without a credential 401 with a sign-in on. On a Jetson AGX Orin
+with JetPack 6 with local login on, a run of a workflow with a VLM/LLM
+Inference node and a vLLM model recorded
+`Text_Generation_API returned 401` on a LocalServer without the bridge.
+On a LocalServer with it the run recorded the model's answer, the
+backend's log held the line above with the status 200, and the generate
+route still answered a request without a credential 401. With local
+login turned off again the run recorded the model's answer and the node
+posted to the device API. Not shown on a device: token authentication, a
+score run of Workflow Tuning, a llama.cpp model, and any LocalServer
+variant but `arm64JP6`.
 
 **A LocalServer without the listener,** a version from before it or one
 whose listener could not start, works as LocalServers did before it: the
