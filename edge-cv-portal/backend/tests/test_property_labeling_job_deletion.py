@@ -5,8 +5,8 @@ Spec: labeling-job-cleanup-work-stealing-and-podium, task 1.5.
 
 Four properties over the real deletion machinery — the
 `DELETE /labeling/{id}` route (dda_labeling.request_job_deletion,
-driven through the module handler's router so
-`_inject_job_usecase_scope` and the real @rbac_check path run) and the
+driven through the module handler's router so the real @rbac_check
+path, with its `_job_usecase_id` scope, runs) and the
 worker's `delete_job` action (dda_labeling_worker.delete_job_data,
 driven through the worker handler's action dispatcher) — against the
 moto-backed stack from conftest.py, 100 Hypothesis examples each:
@@ -361,8 +361,8 @@ class DeletionEnv:
 
     # ----------------------------------------------------------- invoking
     def delete_route(self, job_id, user=None):
-        """DELETE /labeling/{id} through the real router (scope
-        injection + @rbac_check included)."""
+        """DELETE /labeling/{id} through the real router (@rbac_check
+        in the job's scope included)."""
         user = user or self.manager
         event = {
             "httpMethod": "DELETE",

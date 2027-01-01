@@ -6,19 +6,19 @@ Feature: labeling-job-cleanup-work-stealing-and-podium
 
 Example (non-property) coverage of the deletion machinery — the
 `DELETE /labeling/{id}` route (dda_labeling.request_job_deletion,
-driven through the module handler's router so
-`_inject_job_usecase_scope` and the real @rbac_check path run) and the
+driven through the module handler's router so the real @rbac_check
+path, with its `_job_usecase_id` scope, runs) and the
 worker's `delete_job` action (dda_labeling_worker, driven through the
 worker handler's action dispatcher) — against the moto-backed stack
 from conftest.py:
 
 - Non-admin denial with the job's Use_Case scope resolved for rbac
   (Req 1.6): a DataLabeler caller answers the standard rbac 403 whose
-  body names the job's usecase_id (the router's
-  _inject_job_usecase_scope observation) even when they hold a
+  body names the job's usecase_id (the `_job_usecase_id` scope
+  observation) even when they hold a
   managing role in a *different* Use_Case, and the same caller granted
   that role in exactly the job's Use_Case is accepted — the check
-  consulted the injected job scope, not 'global' and not some other
+  ran in the job's scope, not 'global' and not some other
   scope.
 - `job_delete_requested` audit fields (acting user, job id, prior
   status) and `job_deleted` audit fields + counts (usecase_id,
@@ -342,8 +342,8 @@ class DeletionEnv:
 
     # ----------------------------------------------------------- invoking
     def delete_route(self, job_id, user=None):
-        """DELETE /labeling/{id} through the real router (scope
-        injection + @rbac_check included)."""
+        """DELETE /labeling/{id} through the real router (@rbac_check
+        in the job's scope included)."""
         user = user or self.manager
         event = {
             "httpMethod": "DELETE",
@@ -384,8 +384,8 @@ class TestDeletionAuthorization:
             self, env, stack):
         """Req 1.6: a DataLabeler (no MANAGE_LABELING_JOBS) answers the
         standard rbac 403 whose body names the job's usecase_id — the
-        observable proof the router injected the job's Use_Case scope
-        for @rbac_check rather than falling back to 'global'. A
+        observable proof that @rbac_check ran in the job's Use_Case
+        scope rather than falling back to 'global'. A
         managing role held in a *different* Use_Case does not help:
         the check ran in exactly the job's scope. Nothing changes and
         the worker is never invoked."""
@@ -404,7 +404,7 @@ class TestDeletionAuthorization:
         assert body == {
             "error": "Insufficient permissions",
             "required_permissions": ["manage_labeling_jobs"],
-            "usecase_id": env.usecase_id,  # the injected job scope
+            "usecase_id": env.usecase_id,  # the job's scope
         }, body
         assert env.get_job(job_id) == before, (
             "denied request modified the job record")
@@ -416,8 +416,8 @@ class TestDeletionAuthorization:
             self, env, stack):
         """Req 1.6 (the positive scope observation): the same
         DataLabeler caller granted a managing role in exactly the
-        job's Use_Case is authorized — the rbac check consulted the
-        injected job scope."""
+        job's Use_Case is authorized — the rbac check ran in the
+        job's scope."""
         job_id = env.put_job(status="Completed")
         labeler = env.make_user("DataLabeler")
         env.grant_role(labeler, env.usecase_id, "DataScientist")

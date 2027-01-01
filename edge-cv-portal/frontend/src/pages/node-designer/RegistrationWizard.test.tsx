@@ -33,6 +33,7 @@ import type { NodeTypeDetail } from './types';
 const {
   navigateMock,
   listUseCases,
+  getMyUsecases,
   getPlugin,
   listNodeTypes,
   getNodeType,
@@ -40,6 +41,7 @@ const {
 } = vi.hoisted(() => ({
   navigateMock: vi.fn(),
   listUseCases: vi.fn(),
+  getMyUsecases: vi.fn(),
   getPlugin: vi.fn(),
   listNodeTypes: vi.fn(),
   getNodeType: vi.fn(),
@@ -64,7 +66,7 @@ vi.mock('../../services/api', () => {
       this.name = 'ApiError';
     }
   }
-  return { ApiError, apiService: { listUseCases } };
+  return { ApiError, apiService: { listUseCases, getMyUsecases } };
 });
 
 vi.mock('./api', () => ({
@@ -241,6 +243,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   listUseCases.mockResolvedValue({
     usecases: [{ usecase_id: 'uc-1', name: 'Line A' }],
+  });
+  getMyUsecases.mockResolvedValue({
+    usecases: [{ usecase_id: 'uc-1', name: 'Line A', user_role: 'UseCaseAdmin' }],
+    total_count: 1,
+    is_super_user: false,
   });
   getPlugin.mockResolvedValue({ plugin: PLUGIN, versions: [] });
   listNodeTypes.mockResolvedValue({ nodeTypes: [], count: 0 });
@@ -634,5 +641,111 @@ describe('RegistrationWizard category-driven default ports (workflow-designer-bu
     const requirements = screen.getByTestId('port-guidance-requirements');
     expect(requirements.textContent).toMatch(/inputs/i);
     expect(requirements.textContent).toMatch(/outputs/i);
+  });
+});
+
+/**
+ * Use case scoping step (custom-node-designer Requirements 8.1, 8.2): the
+ * step offers the use cases the node type is scoped to already and the
+ * ones in which the caller holds the UseCaseAdmin role, which is what
+ * POST and PUT /custom-node-types accept.
+ */
+describe('RegistrationWizard use case scoping step', () => {
+  const FOUR_USE_CASES = {
+    usecases: [
+      { usecase_id: 'uc-1', name: 'Line A' },
+      { usecase_id: 'uc-2', name: 'Line B' },
+      { usecase_id: 'uc-3', name: 'Line C' },
+      { usecase_id: 'uc-4', name: 'Line D' },
+    ],
+  };
+
+  /** Render the wizard, walk to the scoping step and open the list. */
+  async function offeredUseCases(headerText = 'Register custom node type') {
+    getGstProperties.mockResolvedValue(PADS_NOT_CAPTURED);
+    const { container } = render(<RegistrationWizard />);
+    await screen.findByText(headerText);
+    clickNext(); // Node details -> Ports
+    await screen.findByText('Input ports');
+    clickNext(); // Ports -> Parameters
+    await screen.findByRole('button', { name: 'Add parameter' });
+    clickNext(); // Parameters -> Mappings
+    await screen.findByText('Declare a mapping for this architecture');
+    clickNext(); // Mappings -> Use case scoping
+    await screen.findByText('Use cases');
+    const multiselect = createWrapper(container).findMultiselect()!;
+    multiselect.openDropdown();
+    return multiselect
+      .findDropdown()
+      .findOptions()
+      .map((option) => option.getElement().textContent);
+  }
+
+  it('offers the use cases the caller can add and leaves out the others', async () => {
+    listUseCases.mockResolvedValue(FOUR_USE_CASES);
+    getMyUsecases.mockResolvedValue({
+      usecases: [
+        { usecase_id: 'uc-1', user_role: 'UseCaseAdmin' },
+        { usecase_id: 'uc-2', user_role: 'UseCaseAdmin' },
+        { usecase_id: 'uc-3', user_role: 'Operator' },
+        { usecase_id: 'uc-4', user_role: 'Viewer' },
+      ],
+      total_count: 4,
+      is_super_user: false,
+    });
+
+    expect(await offeredUseCases()).toEqual(['Line A', 'Line B']);
+  });
+
+  it('keeps offering a use case of the registered node type in update mode', async () => {
+    listUseCases.mockResolvedValue(FOUR_USE_CASES);
+    getMyUsecases.mockResolvedValue({
+      usecases: [
+        { usecase_id: 'uc-1', user_role: 'UseCaseAdmin' },
+        { usecase_id: 'uc-2', user_role: 'Viewer' },
+        { usecase_id: 'uc-3', user_role: 'Viewer' },
+        { usecase_id: 'uc-4', user_role: 'UseCaseAdmin' },
+      ],
+      total_count: 4,
+      is_super_user: false,
+    });
+    listNodeTypes.mockResolvedValue({ nodeTypes: [EXISTING_SUMMARY], count: 1 });
+    getNodeType.mockResolvedValue({
+      nodeType: { ...EXISTING, usecase_ids: ['uc-1', 'uc-3'] },
+    });
+
+    expect(await offeredUseCases('Update custom node type')).toEqual([
+      'Line A',
+      'Line C',
+      'Line D',
+    ]);
+  });
+
+  it('offers every use case to a PortalAdmin', async () => {
+    listUseCases.mockResolvedValue(FOUR_USE_CASES);
+    getMyUsecases.mockResolvedValue({
+      usecases: [],
+      total_count: 0,
+      is_super_user: true,
+    });
+
+    expect(await offeredUseCases()).toEqual([
+      'Line A',
+      'Line B',
+      'Line C',
+      'Line D',
+    ]);
+  });
+
+  it('offers every use case when the roles cannot be read', async () => {
+    listUseCases.mockResolvedValue(FOUR_USE_CASES);
+    getMyUsecases.mockRejectedValue(new Error('unavailable'));
+
+    expect(await offeredUseCases()).toEqual([
+      'Line A',
+      'Line B',
+      'Line C',
+      'Line D',
+    ]);
   });
 });
