@@ -606,8 +606,9 @@ class TestTheBuildChecksTheImage:
         assert body.startswith("rc=0;") and body.endswith("exit $rc") and command in body, (
             "the check RUN sets rc=0, lets each check set rc=1, and exits with rc at its end, "
             "so that one build reports every difference: %s" % body)
-        assert 'echo "check_pip_constraints: skipped' in body, (
-            "a build whose switches change the set of packages skips the check and says so")
+        assert body.count('echo "check_pip_constraints: skipped') == len(checks), (
+            "a build whose switches change the set of packages skips each run of the check and "
+            "says so")
         if venv_list:
             venv_run, _, venv_words = checks[1]
             assert venv_words == [
