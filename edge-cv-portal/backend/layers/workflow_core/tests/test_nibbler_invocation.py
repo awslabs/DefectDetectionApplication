@@ -15,9 +15,9 @@ Covered:
 - the answer: the text, the reported model, the metrics from the answer
   shape measured against the Qwen4-35B-A3B server, and each reason of an
   answer that cannot be used;
-- that the node stays outside the tuning rules of ``anomaly_invocation``
-  and that the module stays pure (standard library and
-  ``.anomaly_invocation`` only).
+- that in anomaly mode the node is a Tunable_Node under the tuning rules
+  of ``anomaly_invocation`` and that the module stays pure (standard
+  library and ``.anomaly_invocation`` only).
 
 Harness: pure values only. No server, no network, no file other than the
 module's own source.
@@ -222,7 +222,7 @@ class TestPublishedConstants:
 
 
 # ---------------------------------------------------------------------------
-# Anomaly mode, and the node staying outside the tuning rules
+# Anomaly mode, and the node under the tuning rules
 # ---------------------------------------------------------------------------
 
 class TestAnomalyMode:
@@ -236,18 +236,35 @@ class TestAnomalyMode:
 
 
 class TestNotATunableNode:
+    """The node under the tuning rules of ``anomaly_invocation``.
+
+    Before Workflow Tuning covered the node, these three tests pinned
+    that the rules did not know its type. They now pin the new answers:
+    in anomaly mode the node is a Tunable_Node. The class and the tests
+    keep their names, so that a run of this file can be compared case by
+    case with a run of an earlier commit. The property tests of the rule
+    are in ``test_nibbler_tunable_rule.py``.
+    """
+
     def test_is_tunable_node_does_not_know_the_type(self):
-        assert is_tunable_node("nibbler_inference", True) is False
-        assert is_tunable_node("nibbler_inference", True, "inspection") is False
-        assert is_tunable_node(NODE_TYPE_NIBBLER_INFERENCE, "true") is False
+        # Tunable in anomaly mode, and only then.
+        assert is_tunable_node("nibbler_inference", True) is True
+        assert is_tunable_node(NODE_TYPE_NIBBLER_INFERENCE, "true") is True
+        assert is_tunable_node("nibbler_inference", False) is False
+        assert is_tunable_node("nibbler_inference", None) is False
+        # ``answer_format`` is ignored for this node type.
+        assert is_tunable_node("nibbler_inference", True, "inspection") is True
+        assert is_tunable_node(
+            "nibbler_inference", None, "inspection") is False
 
     def test_is_anomaly_mode_does_not_know_the_type(self):
-        assert is_anomaly_mode("nibbler_inference", True) is False
+        assert is_anomaly_mode("nibbler_inference", True) is True
         assert is_anomaly_mode("nibbler_inference", None) is False
 
     def test_not_an_inspection_node_type(self):
-        assert INSPECTION_NODE_TYPES == ("bedrock_inference", "llm_inference")
-        assert NODE_TYPE_NIBBLER_INFERENCE not in INSPECTION_NODE_TYPES
+        assert INSPECTION_NODE_TYPES == (
+            "bedrock_inference", "llm_inference", "nibbler_inference")
+        assert NODE_TYPE_NIBBLER_INFERENCE in INSPECTION_NODE_TYPES
 
 
 # ---------------------------------------------------------------------------

@@ -390,8 +390,8 @@ CONNECTION = {"id": "c1", "from": {"node": "cam", "port": "out"},
               "to": {"node": "check", "port": "in"}}
 NOT_TUNABLE_MESSAGE = (
     "Node 'check' is not tunable in version {version}: tuning needs a "
-    "Bedrock node in anomaly mode or inspection format, or a VLM node in "
-    "anomaly mode")
+    "Bedrock node in anomaly mode or inspection format, or a VLM node or "
+    "a Nibbler node in anomaly mode")
 PASS_ANSWER = json.dumps({
     "verdict": "pass", "confidence": 0.93, "reason": "all parts present",
     "objects": [{"name": "roof", "qc": "OK", "reason": "present",

@@ -32,10 +32,10 @@ export const WORKFLOW_TUNING_TOOLS: readonly WorkflowTuningTool[] = [
     name: 'VLM/LLM Anomaly Tuning',
     href: '/workflow-tuning/anomaly',
     description:
-      'Collect the images your anomaly-mode Bedrock and VLM inspection '
-      + 'nodes and your inspection-format Bedrock nodes really sent, label '
-      + 'them, score candidate prompts against them, and apply the winner as '
-      + 'a new workflow version.',
+      'Collect the images your anomaly-mode Bedrock, VLM and Nibbler '
+      + 'inspection nodes and your inspection-format Bedrock nodes really '
+      + 'sent, label them, score candidate prompts against them, and apply '
+      + 'the winner as a new workflow version.',
   },
 ];
 

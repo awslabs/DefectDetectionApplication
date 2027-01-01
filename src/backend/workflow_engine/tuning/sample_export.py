@@ -37,6 +37,14 @@ reference files writes ``{executionId}.reference-{n}.{ext}`` per
 reference instead of ``.reference.jpg``. Legacy and ``llm_inference``
 samples never carry these keys.
 
+A ``nibbler_inference`` node in Anomaly_Mode exports as an
+``llm_inference`` node does (:func:`export_nibbler_sample`): one sample
+for an answered invocation whose request carried a picture, with the
+sidecar keys of an ``llm_inference`` sample. Its fingerprint is the
+node's own (``nibbler_prompt_fingerprint``), and a sample whose answer,
+verdict's confidence or metadata snippet holds the node's API key is not
+exported (:func:`sample_holds_key`).
+
 Design constraints this module implements literally:
 
 - **Inert unless configured** (Requirements 2.6, 11.3). The
@@ -101,6 +109,10 @@ from workflow_engine.vendor.workflow_core.anomaly_invocation import (
     parse_reference_list,
     prompt_fingerprint,
     resolve_field_path,
+)
+from workflow_engine.vendor.workflow_core.nibbler_invocation import (
+    NODE_TYPE_NIBBLER_INFERENCE,
+    nibbler_prompt_fingerprint,
 )
 
 logger = logging.getLogger(__name__)
@@ -1329,6 +1341,139 @@ def export_llm_sample(
             "unaffected", node_id, exc_info=True)
 
 
+def _key_check_text(value: Any) -> Optional[str]:
+    """The text the key check asks about for ``value``, or ``None`` when
+    it asks about nothing: a string as it is, and an ``int`` or a
+    ``float`` as ``json.dumps`` writes it, which is the text the sidecar
+    writes for a number. A ``bool`` is no number here: ``True``,
+    ``False`` and ``None`` are written as JSON's own words and are not
+    asked about."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return json.dumps(value)
+    return None
+
+
+def sample_holds_key(
+    holds_key: Optional[Callable[[str], bool]],
+    answer: Any,
+    snippet: Any,
+    verdict: Any = None,
+) -> bool:
+    """True when the answer of a sample, the confidence of its verdict,
+    or a text or a number of its metadata snippet holds the node's API
+    key.
+
+    ``holds_key(text)`` says whether ``text`` holds the key. The caller
+    makes it, so the key itself is never an argument of this module.
+    Without one nothing is asked and the result is false. ``answer`` is
+    asked when it is a string or a number. ``verdict`` is the verdict the
+    sample records: its ``confidence`` is asked, and its
+    ``is_anomalous``, a ``bool``, is not. ``snippet`` is walked through
+    its mappings and lists, and every key and every value that is a
+    string or a number is asked. A number is asked as the text the
+    sidecar writes for it (:func:`_key_check_text`), so a key made of
+    digits is found in a number as it is in a text.
+    """
+    if holds_key is None:
+        return False
+    text = _key_check_text(answer)
+    if text is not None and holds_key(text):
+        return True
+    if isinstance(verdict, Mapping):
+        text = _key_check_text(verdict.get("confidence"))
+        if text is not None and holds_key(text):
+            return True
+    pending: List[Any] = [snippet]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, Mapping):
+            for key, value in item.items():
+                text = _key_check_text(key)
+                if text is not None and holds_key(text):
+                    return True
+                pending.append(value)
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+        else:
+            text = _key_check_text(item)
+            if text is not None and holds_key(text):
+                return True
+    return False
+
+
+def export_nibbler_sample(
+    context: Optional[ExportContext],
+    node_id: Optional[str],
+    invocation: Any,
+    parameters: Mapping[str, Any],
+    answer: Optional[str],
+    metadata: Any = None,
+    verdict: Optional[Mapping[str, Any]] = None,
+    parse_error: Optional[str] = None,
+    holds_key: Optional[Callable[[str], bool]] = None,
+    exporter: Optional[SampleExporter] = None,
+) -> None:
+    """Export one ``nibbler_inference`` Anomaly_Mode invocation.
+
+    The rules of :func:`export_llm_sample`: the images are decoded back
+    from the invocation's base64 fields, so the exported bytes are
+    exactly the (downscaled) bytes the request carried; a sample without
+    an image exports nothing; ``metadataSnippet`` carries the
+    Run_Metadata keys the node's Prompt_Template references. The sample
+    has the node type ``nibbler_inference`` and the node's own
+    fingerprint, ``nibbler_prompt_fingerprint`` over ``parameters``.
+
+    ``holds_key`` (see :func:`sample_holds_key`) is the node's check for
+    its API key. A sample whose answer, verdict or metadata snippet holds
+    the key is not exported: one INFO line names the execution and the
+    node, and never the key.
+    """
+    try:
+        exporter = exporter if exporter is not None else sample_exporter()
+        if exporter is None or context is None:
+            return
+        if not getattr(invocation, "anomaly_mode", False):
+            return
+        image_b64 = getattr(invocation, "image_b64", None)
+        if not image_b64:
+            return
+        input_bytes = base64.b64decode(image_b64)
+        reference_b64 = getattr(invocation, "reference_b64", None)
+        reference_bytes = (
+            base64.b64decode(reference_b64) if reference_b64 else None
+        )
+        snippet = metadata_snippet(
+            parameters.get("prompt_template"), metadata)
+        if sample_holds_key(holds_key, answer, snippet, verdict):
+            logger.info(
+                "Tuning sample export skipped for execution %s (node %s): "
+                "the answer, its verdict or its recorded metadata contains "
+                "the node's API key", context.execution_id, node_id)
+            return
+        exporter.enqueue(ExportedSample(
+            workflow_id=context.workflow_id,
+            node_id=node_id,
+            node_type=NODE_TYPE_NIBBLER_INFERENCE,
+            execution_id=context.execution_id,
+            input_bytes=input_bytes,
+            version=context.version,
+            reference_bytes=reference_bytes,
+            answer=answer,
+            verdict=verdict,
+            parse_error=parse_error,
+            prompt_fingerprint=nibbler_prompt_fingerprint(parameters),
+            metadata_snippet=snippet,
+        ))
+    except Exception:  # noqa: BLE001 - export never touches the run
+        logger.debug(
+            "Tuning sample export skipped for nibbler node %s; the run is "
+            "unaffected", node_id, exc_info=True)
+
+
 def export_inspection_sample(
     context: Optional[ExportContext],
     node_id: Optional[str],
@@ -1455,6 +1600,7 @@ __all__: List[str] = [
     "export_bedrock_sample",
     "export_inspection_sample",
     "export_llm_sample",
+    "export_nibbler_sample",
     "inline_reference_paths",
     "inspection_metadata_snippet_json",
     "metadata_snippet",
@@ -1463,6 +1609,7 @@ __all__: List[str] = [
     "reference_content_type",
     "reference_list_key",
     "sample_exporter",
+    "sample_holds_key",
     "set_sample_exporter",
     "shutdown_sample_exporter",
 ]

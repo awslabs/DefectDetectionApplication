@@ -54,6 +54,9 @@ export const MIN_SAFE_MAX_TOKENS = 64;
 /** Token budget the builder falls back to on any falsy `max_tokens`. */
 export const DEFAULT_MAX_TOKENS = 256;
 
+/** The thinking level of a `nibbler_inference` node that does not think. */
+export const REASONING_EFFORT_OFF = 'off';
+
 /**
  * The user message the Invocation_Builder will send for `prompt`: the
  * prompt, a blank line, and the Verdict_Instruction — or, for an
@@ -77,9 +80,17 @@ export function projectSystemText(
   return systemPrompt.trim() ? systemPrompt : null;
 }
 
-/** The token budget the builder will use for a configured `max_tokens`. */
-export function projectMaxTokens(maxTokens: number | null | undefined): number {
-  return maxTokens ? Number(maxTokens) : DEFAULT_MAX_TOKENS;
+/**
+ * The token budget the builder will use for a configured `max_tokens`.
+ * `defaultMaxTokens` is the budget of an empty value: the builder's own
+ * default, or the node view's `defaultMaxTokens` for a node type that
+ * reports one (a `nibbler_inference` node, 1024).
+ */
+export function projectMaxTokens(
+  maxTokens: number | null | undefined,
+  defaultMaxTokens: number = DEFAULT_MAX_TOKENS
+): number {
+  return maxTokens ? Number(maxTokens) : defaultMaxTokens;
 }
 
 /**
@@ -147,6 +158,37 @@ export function draftWarnings(
     }
   }
   return warnings;
+}
+
+/**
+ * The thinking warning for a draft of a `nibbler_inference` node, with the
+ * code and wording of `workflow_tuning.preview_candidate`
+ * (nibbler-workflow-tuning, Requirement 4.9). Thinking counts toward
+ * `max_tokens`: with a level that thinks, a budget below the node's default
+ * can be used up before the verdict is complete. Never blocking. Returns
+ * no warning for the level `off`, for an unknown level, and for a budget at
+ * or above the node's default (an empty `max_tokens` is that default).
+ */
+export function thinkingDraftWarning(
+  reasoningEffort: string | null | undefined,
+  maxTokens: number | null | undefined,
+  defaultMaxTokens: number
+): CandidatePreviewWarning[] {
+  if (!reasoningEffort || reasoningEffort === REASONING_EFFORT_OFF) return [];
+  const budget = projectMaxTokens(maxTokens, defaultMaxTokens);
+  if (Number.isNaN(budget) || budget >= defaultMaxTokens) return [];
+  return [
+    {
+      code: 'reasoning_effort_shares_max_tokens',
+      field: 'maxTokens',
+      message:
+        `reasoning_effort is ${reasoningEffort} and max_tokens is ${budget}: `
+        + 'thinking counts toward max_tokens, so the budget can be used up '
+        + 'before the verdict is complete. Raise max_tokens to at least '
+        + `${defaultMaxTokens}, the node's default, or set reasoning_effort `
+        + `to ${REASONING_EFFORT_OFF}.`,
+    },
+  ];
 }
 
 /**

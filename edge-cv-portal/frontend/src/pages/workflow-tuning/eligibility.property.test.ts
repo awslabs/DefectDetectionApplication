@@ -6,8 +6,16 @@
  * truthy/falsy strings), `workflow_core.anomaly_invocation.is_tunable_node`,
  * the Portal frontend's `isTunableNode`, and the executor's anomaly-mode
  * decision SHALL agree, returning true exactly for `bedrock_inference` with
- * `anomaly_mode` absent/null/true and for `llm_inference` with `anomaly_mode`
- * true.
+ * `anomaly_mode` absent/null/true and for `llm_inference` and
+ * `nibbler_inference` with `anomaly_mode` true.
+ *
+ * **Feature: nibbler-workflow-tuning, Property 1: One tunable classification,
+ * three node types** — **Validates: Requirements 1.1, 1.2, 1.5, 1.6, 1.8**
+ *
+ * The third Inspection_Node type came with that feature: the shared table
+ * gained its cases, and this half checks them as it checks the two older
+ * types, with one more `describe` for what is the Nibbler node's own
+ * (`answer_format` plays no part) and for `isDeviceScoredNodeType`.
  *
  * Scope of the half asserted here
  * -------------------------------
@@ -39,11 +47,15 @@ import { describe, expect, it } from 'vitest';
 import * as fc from 'fast-check';
 import {
   ANOMALY_MODE_PARAMETER,
+  ANSWER_FORMAT_PARAMETER,
+  INSPECTION_NODE_TYPES,
   NODE_TYPE_BEDROCK_INFERENCE,
   NODE_TYPE_LLM_INFERENCE,
+  NODE_TYPE_NIBBLER_INFERENCE,
   coerceParameterValue,
   definitionHasTunableNode,
   isAnomalyMode,
+  isDeviceScoredNodeType,
   isTunableNode,
   isTunableWorkflowNode,
   tunableNodeIds,
@@ -146,8 +158,10 @@ const DECIMAL_TEXT = /^[+-]?([0-9]+\.[0-9]*|\.[0-9]+)$/;
 function refCoerce(value: unknown): unknown {
   if (typeof value !== 'string') return value;
   const trimmed = value.trim();
-  const literal = LITERALS[trimmed.toLowerCase()];
-  if (literal !== undefined) return literal;
+  // An own-property lookup: a drawn string such as `__proto__` or
+  // `constructor` names something every object inherits, and is no literal.
+  const lowered = trimmed.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(LITERALS, lowered)) return LITERALS[lowered];
   if (INTEGER_TEXT.test(trimmed)) return Number.parseInt(trimmed, 10);
   if (trimmed.includes('.') && DECIMAL_TEXT.test(trimmed)) return Number.parseFloat(trimmed);
   return value;
@@ -185,6 +199,10 @@ function refIsTunable(nodeType: unknown, raw: RawMode): boolean {
     return coerced === null || coerced === undefined ? true : refTruthy(coerced);
   }
   if (nodeType === NODE_TYPE_LLM_INFERENCE) {
+    return refTruthy(coerced);
+  }
+  if (nodeType === NODE_TYPE_NIBBLER_INFERENCE) {
+    // The Nibbler node has the VLM node's rule: truthy only.
     return refTruthy(coerced);
   }
   return false;
@@ -279,6 +297,7 @@ const SENSITIVE_VALUES: readonly RawMode[] = [
 const SENSITIVE_NODE_TYPES: readonly unknown[] = [
   NODE_TYPE_BEDROCK_INFERENCE,
   NODE_TYPE_LLM_INFERENCE,
+  NODE_TYPE_NIBBLER_INFERENCE,
   'model_inference',
   '',
   null,
@@ -319,7 +338,11 @@ function checkOne(nodeType: unknown, raw: RawMode, expected: boolean): void {
   expect(tunableNodeIds({ nodes: [node] }), where).toEqual(tunable ? ['n1'] : []);
 
   // Only Inspection_Nodes can ever be tunable (1.5's "every other node").
-  if (nodeType !== NODE_TYPE_BEDROCK_INFERENCE && nodeType !== NODE_TYPE_LLM_INFERENCE) {
+  if (
+    nodeType !== NODE_TYPE_BEDROCK_INFERENCE &&
+    nodeType !== NODE_TYPE_LLM_INFERENCE &&
+    nodeType !== NODE_TYPE_NIBBLER_INFERENCE
+  ) {
     expect(tunable, where).toBe(false);
   }
 
@@ -362,12 +385,15 @@ describe('Property 1: Tunable classification is one function used everywhere (Po
           checkOne(nodeType, otherValue, refIsTunable(nodeType, otherValue));
           checkOne(NODE_TYPE_BEDROCK_INFERENCE, otherValue, refIsTunable(NODE_TYPE_BEDROCK_INFERENCE, otherValue));
           checkOne(NODE_TYPE_LLM_INFERENCE, otherValue, refIsTunable(NODE_TYPE_LLM_INFERENCE, otherValue));
+          checkOne(NODE_TYPE_NIBBLER_INFERENCE, otherValue, refIsTunable(NODE_TYPE_NIBBLER_INFERENCE, otherValue));
         }
 
-        // 3. The two Inspection_Node types differ only on absent/null/false,
-        //    and only in the documented direction (Bedrock defaults on).
+        // 3. The Inspection_Node types differ only on absent/null/false, and
+        //    only in the documented direction (Bedrock defaults on, the VLM
+        //    node and the Nibbler node off).
         expect(isTunableNode(NODE_TYPE_BEDROCK_INFERENCE, null)).toBe(true);
         expect(isTunableNode(NODE_TYPE_LLM_INFERENCE, null)).toBe(false);
+        expect(isTunableNode(NODE_TYPE_NIBBLER_INFERENCE, null)).toBe(false);
       }),
       { numRuns: 100 }
     );
@@ -387,7 +413,10 @@ describe('the shared eligibility case table', () => {
     expect(FIXTURE.inspectionNodeTypes).toEqual([
       NODE_TYPE_BEDROCK_INFERENCE,
       NODE_TYPE_LLM_INFERENCE,
+      NODE_TYPE_NIBBLER_INFERENCE,
     ]);
+    // The module's own list is the published one, in the same order.
+    expect([...INSPECTION_NODE_TYPES]).toEqual(FIXTURE.inspectionNodeTypes);
     expect(CASES.length).toBeGreaterThanOrEqual(100);
     expect(new Set(CASES.map((one) => one.id)).size).toBe(CASES.length);
   });
@@ -443,13 +472,129 @@ describe('the shared eligibility case table', () => {
       contains(idsOf(NODE_TYPE_LLM_INFERENCE, false), ['absent', 'null', 'false', 'str-empty'])
     ).toEqual([]);
 
-    // Node types beyond the two Inspection_Nodes are represented, and the
+    // Node types beyond the three Inspection_Nodes are represented, and the
     // table never expects one of them to be tunable.
     const others = CASES.filter(
       (one) =>
-        one.nodeType !== NODE_TYPE_BEDROCK_INFERENCE && one.nodeType !== NODE_TYPE_LLM_INFERENCE
+        one.nodeType !== NODE_TYPE_BEDROCK_INFERENCE &&
+        one.nodeType !== NODE_TYPE_LLM_INFERENCE &&
+        one.nodeType !== NODE_TYPE_NIBBLER_INFERENCE
     );
     expect(new Set(others.map((one) => one.nodeType)).size).toBeGreaterThanOrEqual(5);
     expect(others.filter((one) => one.expectedTunable).map((one) => one.id)).toEqual([]);
+  });
+
+  it('holds the nibbler_inference cases, row by row the rows of llm_inference', () => {
+    const rowsOf = (nodeType: string) =>
+      CASES.filter((one) => one.nodeType === nodeType).map((one) => ({
+        anomalyModeId: one.anomalyModeId,
+        anomalyModePresent: one.anomalyModePresent,
+        anomalyMode: one.anomalyMode,
+        expectedTunable: one.expectedTunable,
+      }));
+    const nibbler = rowsOf(NODE_TYPE_NIBBLER_INFERENCE);
+
+    // One case for each anomaly_mode value of the table, with the VLM
+    // node's expectation: the Nibbler node has that node's rule.
+    expect(nibbler.length).toBeGreaterThanOrEqual(29);
+    expect(nibbler).toEqual(rowsOf(NODE_TYPE_LLM_INFERENCE));
+
+    // The values Requirement 1.1 of the feature names.
+    const expectedOf = (anomalyModeId: string) =>
+      nibbler.find((one) => one.anomalyModeId === anomalyModeId)?.expectedTunable;
+    expect(['absent', 'null', 'false', 'str-false'].map(expectedOf)).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(['true', 'str-true', 'str-pad-true'].map(expectedOf)).toEqual([true, true, true]);
+
+    // And the frontend answers each of them as published.
+    for (const one of CASES.filter((each) => each.nodeType === NODE_TYPE_NIBBLER_INFERENCE)) {
+      checkOne(one.nodeType, rawOf(one), one.expectedTunable);
+    }
+  });
+});
+
+// ------------------------------------------- the third Inspection_Node type
+
+/** `answer_format` values: the one that selects the inspection format, and others. */
+const answerFormatArb: fc.Arbitrary<unknown> = fc.oneof(
+  fc.constantFrom('inspection', 'verdict', '', 'Inspection', ' inspection '),
+  fc.string({ maxLength: 12 }),
+  fc.constant(null),
+  fc.constant(undefined),
+  fc.boolean()
+);
+
+describe('Property 1: One tunable classification, three node types (Portal half)', () => {
+  // Feature: nibbler-workflow-tuning, Property 1: One tunable classification,
+  // three node types. Validates: Requirements 1.1, 1.2, 1.5, 1.6, 1.8.
+  it('a nibbler_inference node is tunable exactly in anomaly mode, whatever its answer_format', () => {
+    fc.assert(
+      fc.property(anomalyModeArb, answerFormatArb, (raw, answerFormat) => {
+        const value = raw === ABSENT ? undefined : raw;
+        const expected = refTruthy(raw === ABSENT ? null : refCoerce(raw));
+
+        // The restated rule, the rule's two names, and the VLM node's answer.
+        expect(refIsTunable(NODE_TYPE_NIBBLER_INFERENCE, raw)).toBe(expected);
+        expect(isAnomalyMode(NODE_TYPE_NIBBLER_INFERENCE, value)).toBe(expected);
+        expect(isTunableNode(NODE_TYPE_NIBBLER_INFERENCE, value)).toBe(expected);
+        expect(isTunableNode(NODE_TYPE_LLM_INFERENCE, value)).toBe(expected);
+
+        // `answer_format` plays no part for this node type, `inspection` included.
+        expect(isTunableNode(NODE_TYPE_NIBBLER_INFERENCE, value, answerFormat)).toBe(expected);
+        expect(isTunableNode(NODE_TYPE_NIBBLER_INFERENCE, value, 'inspection')).toBe(expected);
+
+        // Read off a node, as the designer's toolbar action and the node
+        // configuration link read it.
+        const parameters: Record<string, unknown> = {
+          ...parametersFor(raw),
+          [ANSWER_FORMAT_PARAMETER]: answerFormat,
+        };
+        const node = { id: 'nibbler_1', type: NODE_TYPE_NIBBLER_INFERENCE, parameters };
+        expect(isTunableWorkflowNode(node)).toBe(expected);
+        expect(definitionHasTunableNode({ nodes: [node] })).toBe(expected);
+        expect(tunableNodeIds({ nodes: [node] })).toEqual(expected ? ['nibbler_1'] : []);
+      }),
+      { numRuns: 100 }
+    );
+  });
+
+  it('isDeviceScoredNodeType is true for the VLM node and the Nibbler node, and for nothing else', () => {
+    expect(isDeviceScoredNodeType(NODE_TYPE_LLM_INFERENCE)).toBe(true);
+    expect(isDeviceScoredNodeType(NODE_TYPE_NIBBLER_INFERENCE)).toBe(true);
+    expect(isDeviceScoredNodeType(NODE_TYPE_BEDROCK_INFERENCE)).toBe(false);
+    for (const other of [
+      'Nibbler_Inference',
+      'nibbler_inference ',
+      ' llm_inference',
+      'LLM_INFERENCE',
+      'model_inference',
+      '',
+      null,
+      undefined,
+      0,
+      true,
+      ['llm_inference'],
+    ]) {
+      expect(isDeviceScoredNodeType(other), String(other)).toBe(false);
+    }
+
+    // A device-scored type is an Inspection_Node type, and the one
+    // Inspection_Node type that is not device-scored is the Bedrock node.
+    expect(INSPECTION_NODE_TYPES.filter((one) => !isDeviceScoredNodeType(one))).toEqual([
+      NODE_TYPE_BEDROCK_INFERENCE,
+    ]);
+
+    fc.assert(
+      fc.property(nodeTypeArb, (nodeType) => {
+        expect(isDeviceScoredNodeType(nodeType)).toBe(
+          nodeType === 'llm_inference' || nodeType === 'nibbler_inference'
+        );
+      }),
+      { numRuns: 100 }
+    );
   });
 });

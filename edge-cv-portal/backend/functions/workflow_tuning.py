@@ -43,27 +43,34 @@ Landed here (task 6.3 — Requirements 8.1-8.6, 11.4):
 
 Applying the session's selected Candidate saves a new Workflow_Definition
 version in which the target node's ``prompt`` (``prompt_template`` for
-``llm_inference``), ``system_prompt`` and ``max_tokens`` carry the
-Candidate's Prompt_Set and nothing else changes: the previous latest
-document is patched in place and stored through the designer save path's
-own canonicalization, version allocation and version item
-(``workflows.canonicalize_definition`` / ``put_definition`` /
+``llm_inference`` and ``nibbler_inference``), ``system_prompt`` and
+``max_tokens`` carry the Candidate's Prompt_Set and nothing else changes:
+the previous latest document is patched in place and stored through the
+designer save path's own canonicalization, version allocation and version
+item (``workflows.canonicalize_definition`` / ``put_definition`` /
 ``put_version_item``), so the version is indistinguishable from a manual
-edit of the same three parameters (Requirements 8.1, 8.6). The Candidate
-must have a completed Score_Run (Requirement 8.2), the target must still
-be a Tunable_Node of the latest version (Requirement 8.4), and applying
-never validates, packages or deploys (Requirement 8.5).
+edit of the same three parameters (Requirements 8.1, 8.6). The Prompt_Set
+of a ``nibbler_inference`` node has a fourth parameter, the thinking level
+``reasoning_effort`` (spec: nibbler-workflow-tuning), which is written
+when the Candidate's level differs from the level the node's setting
+resolves to. The Candidate must have a completed Score_Run
+(Requirement 8.2), the target must still be a Tunable_Node of the latest
+version (Requirement 8.4), and applying never validates, packages or
+deploys (Requirement 8.5).
 
 A ``bedrock_inference`` node is replayed by the Portal itself: the run is
 admitted (at most one in progress per session, at most 600 planned
 invocations), then executed in self-invoked steps of at most 100
 invocations with 4 in flight, each outcome persisted as it completes and
 the cursor advanced until the plan is exhausted. An ``llm_inference``
-node's model is device-local, so its run is delivered as a
-Device_Score_Job: a manifest under ``workflow-tuning/jobs/`` plus
-``desired.jobs[jobId]`` on the device's ``dda-workflow-tuning`` named
-shadow, with a poll step that ingests the device's outcome batches exactly
-once and finalizes on the reported status or 15 minutes of silence.
+node's model is device-local, and the Nibbler server of a
+``nibbler_inference`` node is reached by the device only, so the run of
+either is delivered as a Device_Score_Job: a manifest under
+``workflow-tuning/jobs/`` plus ``desired.jobs[jobId]`` on the device's
+``dda-workflow-tuning`` named shadow, with a poll step that ingests the
+device's outcome batches exactly once and finalizes on the reported status
+or 15 minutes of silence. The Portal sends no request to a Nibbler server
+and invokes Bedrock for no ``nibbler_inference`` node.
 
 Still ``501 not_implemented``: nothing — every designed route is served.
 
@@ -124,6 +131,7 @@ from workflow_core.anomaly_invocation import (  # noqa: E402
     LABEL_OK,
     NODE_TYPE_BEDROCK_INFERENCE,
     NODE_TYPE_LLM_INFERENCE,
+    NODE_TYPE_NIBBLER_INFERENCE,
     InspectionRequestError,
     ReferenceFile,
     build_bedrock_invocation,
@@ -143,6 +151,15 @@ from workflow_core.anomaly_invocation import (  # noqa: E402
     prompt_fingerprint,
     resolve_attempt_policy,
     summarize_outcomes,
+)
+from workflow_core.nibbler_invocation import (  # noqa: E402
+    NIBBLER_DEFAULT_MAX_TOKENS,
+    NIBBLER_DEFAULT_MODEL,
+    NIBBLER_DEFAULT_REASONING_EFFORT,
+    NIBBLER_REASONING_EFFORTS,
+    build_nibbler_invocation,
+    nibbler_prompt_fingerprint,
+    resolve_nibbler_reasoning_effort,
 )
 from workflow_core.catalog.nodes import get_node_type  # noqa: E402
 import tuning_settings  # noqa: E402
@@ -219,6 +236,11 @@ BASELINE_CANDIDATE_NAME = 'Baseline (deployed prompt)'
 #: Below this budget a verdict answer is likely to be truncated, which the
 #: Verdict_Parser rejects (Requirement 5.5).
 MIN_SAFE_MAX_TOKENS = 64
+
+#: The thinking level of a Nibbler node that spends no token on thinking.
+#: With every other level thinking counts toward ``max_tokens``, so a
+#: budget below the node's default gets a preview warning.
+REASONING_EFFORT_OFF = 'off'
 
 #: Never sent anywhere: the preview builds a real invocation so the text it
 #: shows is the text the Invocation_Builder would send (Requirement 5.3),
@@ -320,6 +342,13 @@ TERMINAL_RUN_STATUSES = (RUN_COMPLETED, RUN_CANCELLED, RUN_FAILED)
 #: Scorer of a run: the Portal's Bedrock_Scorer or a Device_Score_Job.
 MODE_BEDROCK = 'bedrock'
 MODE_DEVICE = 'device'
+
+#: The node types that only a device can score: a device-local model
+#: (``llm_inference``) and a Nibbler server that the device reaches
+#: (``nibbler_inference``). Their Score_Runs are Device_Score_Jobs and
+#: their prompt setting is ``prompt_template``.
+DEVICE_SCORED_NODE_TYPES = (NODE_TYPE_LLM_INFERENCE,
+                            NODE_TYPE_NIBBLER_INFERENCE)
 
 #: The sort key of the per-session run lock: at most one Score_Run may be
 #: in progress per Tuning_Session (Requirement 6.10), enforced by a
@@ -676,28 +705,55 @@ def tunable_nodes(document: Any) -> List[Dict]:
 
 
 def node_model(node: Dict) -> Optional[str]:
-    """The node's model parameter, whatever its type calls it."""
+    """The node's model parameter, whatever its type calls it. For a
+    Nibbler node it is the name a request sends: the ``model`` setting
+    without surrounding white space, or the node's default when the
+    setting is absent or blank."""
     parameters = node.get('parameters') or {}
     if node.get('type') == NODE_TYPE_LLM_INFERENCE:
         return parameters.get('modelName')
+    if node.get('type') == NODE_TYPE_NIBBLER_INFERENCE:
+        model = parameters.get('model')
+        return ((str(model).strip() if model is not None else '')
+                or NIBBLER_DEFAULT_MODEL)
     return parameters.get('model')
 
 
 def prompt_key_for(node_type: Any) -> str:
     """The Prompt_Set's prompt parameter name for a node type:
-    ``prompt_template`` for ``llm_inference``, ``prompt`` otherwise."""
-    return ('prompt_template' if node_type == NODE_TYPE_LLM_INFERENCE
+    ``prompt_template`` for the device-scored types (``llm_inference`` and
+    ``nibbler_inference``), ``prompt`` otherwise."""
+    return ('prompt_template' if node_type in DEVICE_SCORED_NODE_TYPES
             else 'prompt')
 
 
 def prompt_set_of_node(node: Dict) -> Dict[str, Any]:
-    """The node's Prompt_Set — the three tunable parameters."""
+    """The node's Prompt_Set — the three tunable parameters, and for a
+    Nibbler node a fourth: the thinking level its ``reasoning_effort``
+    resolves to (an absent or unusable value is the node's default)."""
     parameters = node.get('parameters') or {}
-    return {
+    prompt_set = {
         'prompt': parameters.get(prompt_key_for(node.get('type'))) or '',
         'systemPrompt': parameters.get('system_prompt') or '',
         'maxTokens': parameters.get('max_tokens'),
     }
+    if node.get('type') == NODE_TYPE_NIBBLER_INFERENCE:
+        prompt_set['reasoningEffort'] = resolve_nibbler_reasoning_effort(
+            parameters.get('reasoning_effort'))[0]
+    return prompt_set
+
+
+def add_reasoning_effort(prompt_set: Dict[str, Any], node_type: Any,
+                         candidate: Dict) -> Dict[str, Any]:
+    """Add a Candidate's thinking level to the Prompt_Set built from it,
+    for a Nibbler node only, and return the Prompt_Set.
+
+    The Prompt_Set of every other node type stays as it is. A Candidate
+    that stores no level gives ``None``, which the scorers and the apply
+    step read as "leave the node's setting alone"."""
+    if node_type == NODE_TYPE_NIBBLER_INFERENCE:
+        prompt_set['reasoningEffort'] = candidate.get('reasoningEffort')
+    return prompt_set
 
 
 def max_tokens_bounds(node_type: Any) -> Tuple[int, Optional[int]]:
@@ -721,12 +777,17 @@ def invocation_parameters(node: Dict, prompt_set: Dict[str, Any]
     """The parameter mapping the Invocation_Builder is called with: the
     Tunable_Node's Node_Parameters with a Candidate's Prompt_Set laid over
     them (Requirement 6.1). Used by the preview here and by the scorers in
-    tasks 6.2/6.3 so all three paths merge identically."""
+    tasks 6.2/6.3 so all three paths merge identically. For a Nibbler node
+    the Prompt_Set's thinking level is laid over as ``reasoning_effort``,
+    which is how a Device_Score_Job manifest gets it."""
     parameters = dict(node.get('parameters') or {})
     parameters[prompt_key_for(node.get('type'))] = prompt_set.get('prompt') or ''
     parameters['system_prompt'] = prompt_set.get('systemPrompt') or ''
     if prompt_set.get('maxTokens') is not None:
         parameters['max_tokens'] = prompt_set['maxTokens']
+    if (node.get('type') == NODE_TYPE_NIBBLER_INFERENCE
+            and prompt_set.get('reasoningEffort') is not None):
+        parameters['reasoning_effort'] = prompt_set['reasoningEffort']
     return parameters
 
 
@@ -876,7 +937,7 @@ def session_summary(session: Dict) -> Dict:
 
 
 def candidate_summary(item: Dict) -> Dict:
-    return {
+    summary = {
         'candidateId': item.get('candidateId'),
         'name': item.get('name'),
         'prompt': item.get('prompt'),
@@ -888,12 +949,26 @@ def candidate_summary(item: Dict) -> Dict:
         'createdAt': item.get('createdAt'),
         'updatedAt': item.get('updatedAt'),
     }
+    # Only a Candidate of a Nibbler node stores a thinking level; the
+    # summary of every other Candidate has no such key.
+    if 'reasoningEffort' in item:
+        summary['reasoningEffort'] = item['reasoningEffort']
+    return summary
 
 
 def candidate_fingerprint(node_type: Any, prompt_set: Dict[str, Any]) -> str:
     """The Prompt_Set's fingerprint, keyed the way the device fingerprints
     the deployed node's Prompt_Set so the two are comparable
-    (Requirement 3.6)."""
+    (Requirement 3.6). The Prompt_Set of a Nibbler node has four fields
+    and its own function, which the device calls as well: each field
+    counts as a request carries it."""
+    if node_type == NODE_TYPE_NIBBLER_INFERENCE:
+        return nibbler_prompt_fingerprint({
+            'prompt_template': prompt_set.get('prompt') or '',
+            'system_prompt': prompt_set.get('systemPrompt') or '',
+            'max_tokens': prompt_set.get('maxTokens'),
+            'reasoning_effort': prompt_set.get('reasoningEffort'),
+        })
     return prompt_fingerprint({
         prompt_key_for(node_type): prompt_set.get('prompt') or '',
         'system_prompt': prompt_set.get('systemPrompt') or '',
@@ -931,6 +1006,8 @@ def put_baseline_candidate(session_id: str, node: Dict, version: int,
         'createdBy': (existing or {}).get('createdBy', user['user_id']),
         'updatedAt': timestamp,
     }
+    if 'reasoningEffort' in prompt_set:
+        item['reasoningEffort'] = prompt_set['reasoningEffort']
     table().put_item(Item=to_dynamo(item))
     return item
 
@@ -1535,7 +1612,7 @@ def create_or_get_session(event: Dict, user: Dict) -> Dict:
             400, 'NODE_NOT_TUNABLE',
             f"Node '{node_id}' is not tunable in version {version}: tuning "
             f"needs a Bedrock node in anomaly mode or inspection format, or "
-            f"a VLM node in anomaly mode",
+            f"a VLM node or a Nibbler node in anomaly mode",
             {'nodeId': node_id, 'nodeType': (node or {}).get('type'),
              'anomaly_mode': parameters.get('anomaly_mode'),
              'answer_format': parameters.get('answer_format'),
@@ -1629,8 +1706,12 @@ def create_or_get_session(event: Dict, user: Dict) -> Dict:
 
 def node_view(node: Dict) -> Dict:
     """The Tunable_Node as the UI shows it: identity, model and the
-    Node_Parameters (never a credential — parameters only)."""
-    return {
+    Node_Parameters (never a credential — parameters only; of a Nibbler
+    node's API key they hold the path of the key file, and the Portal
+    never holds the key). For a Nibbler node the view also names the
+    thinking levels a Candidate may take and the ``max_tokens`` an empty
+    value stands for."""
+    view = {
         'nodeId': node.get('id'),
         'nodeType': node.get('type'),
         'model': node_model(node),
@@ -1639,6 +1720,10 @@ def node_view(node: Dict) -> Dict:
         'maxTokensBounds': dict(zip(('min', 'max'),
                                     max_tokens_bounds(node.get('type')))),
     }
+    if node.get('type') == NODE_TYPE_NIBBLER_INFERENCE:
+        view['reasoningEfforts'] = list(NIBBLER_REASONING_EFFORTS)
+        view['defaultMaxTokens'] = NIBBLER_DEFAULT_MAX_TOKENS
+    return view
 
 
 def record_refresh(session_id: str, summary: Dict) -> Dict:
@@ -2179,7 +2264,9 @@ def set_synthetic_flag(session_id: str, enabled: bool) -> Dict:
 def validate_prompt_set(body: Dict, node_type: Any,
                         existing: Optional[Dict] = None) -> Dict:
     """The Candidate's Prompt_Set from a request body, validated against
-    the node type's catalog bounds (Requirement 5.2)."""
+    the node type's catalog bounds (Requirement 5.2). For a Nibbler node
+    an empty ``maxTokens`` is the node's own default and the Prompt_Set
+    has a fourth field, the thinking level ``reasoningEffort``."""
     existing = existing or {}
     prompt = body.get('prompt', existing.get('prompt'))
     if not isinstance(prompt, str) or not prompt.strip():
@@ -2198,7 +2285,9 @@ def validate_prompt_set(body: Dict, node_type: Any,
     minimum, maximum = max_tokens_bounds(node_type)
     if max_tokens is None:
         # The catalog default, clamped into the type's own bounds.
-        max_tokens = DEFAULT_MAX_TOKENS
+        max_tokens = (NIBBLER_DEFAULT_MAX_TOKENS
+                      if node_type == NODE_TYPE_NIBBLER_INFERENCE
+                      else DEFAULT_MAX_TOKENS)
         if maximum is not None:
             max_tokens = min(max_tokens, maximum)
         max_tokens = max(max_tokens, minimum)
@@ -2214,8 +2303,31 @@ def validate_prompt_set(body: Dict, node_type: Any,
                           f"maxTokens must be between {minimum} and "
                           f"{maximum if maximum is not None else 'unbounded'}",
                           {'min': minimum, 'max': maximum})
-    return {'prompt': prompt, 'systemPrompt': system_prompt,
-            'maxTokens': max_tokens}
+    prompt_set = {'prompt': prompt, 'systemPrompt': system_prompt,
+                  'maxTokens': max_tokens}
+    if node_type == NODE_TYPE_NIBBLER_INFERENCE:
+        # The thinking level: the body's, under the Tuning_API's name and
+        # then under the node's setting name, else the existing
+        # Candidate's, else the node's default. A null counts as not
+        # named, so an edit that sends one keeps the Candidate's level.
+        # For every other node type the body's field is ignored, as every
+        # unknown field is.
+        reasoning_effort = body.get('reasoningEffort')
+        if reasoning_effort is None:
+            reasoning_effort = body.get('reasoning_effort')
+        if reasoning_effort is None:
+            reasoning_effort = existing.get('reasoningEffort')
+        if reasoning_effort is None:
+            reasoning_effort = NIBBLER_DEFAULT_REASONING_EFFORT
+        if (not isinstance(reasoning_effort, str)
+                or reasoning_effort not in NIBBLER_REASONING_EFFORTS):
+            raise TuningError(
+                400, 'INVALID_REASONING_EFFORT',
+                'reasoningEffort must be one of '
+                + ', '.join(NIBBLER_REASONING_EFFORTS),
+                {'values': list(NIBBLER_REASONING_EFFORTS)})
+        prompt_set['reasoningEffort'] = reasoning_effort
+    return prompt_set
 
 
 def validate_candidate_name(body: Dict, existing: Optional[Dict] = None
@@ -2256,6 +2368,8 @@ def create_candidate(event: Dict, user: Dict, session_id: str) -> Dict:
         'createdAt': timestamp,
         'updatedAt': timestamp,
     }
+    if 'reasoningEffort' in prompt_set:
+        item['reasoningEffort'] = prompt_set['reasoningEffort']
     table().put_item(Item=to_dynamo(item))
     log_audit_event(
         user_id=user['user_id'], action='create_tuning_candidate',
@@ -2283,16 +2397,22 @@ def update_candidate(event: Dict, user: Dict, session_id: str,
     name = validate_candidate_name(body, item)
     prompt_set = validate_prompt_set(body, session.get('nodeType'), item)
     timestamp = now_ms()
+    expression = ('SET #n = :n, prompt = :p, systemPrompt = :s, '
+                  'maxTokens = :m, fingerprint = :f, updatedAt = :u')
+    values = {
+        ':n': name, ':p': prompt_set['prompt'],
+        ':s': prompt_set['systemPrompt'], ':m': prompt_set['maxTokens'],
+        ':f': candidate_fingerprint(session.get('nodeType'), prompt_set),
+        ':u': timestamp}
+    if 'reasoningEffort' in prompt_set:
+        # Only the Prompt_Set of a Nibbler node has the thinking level.
+        expression += ', reasoningEffort = :r'
+        values[':r'] = prompt_set['reasoningEffort']
     updated = table().update_item(
         Key={'pk': session_pk(session_id), 'sk': candidate_sk(candidate_id)},
-        UpdateExpression=('SET #n = :n, prompt = :p, systemPrompt = :s, '
-                          'maxTokens = :m, fingerprint = :f, updatedAt = :u'),
+        UpdateExpression=expression,
         ExpressionAttributeNames={'#n': 'name'},
-        ExpressionAttributeValues=to_dynamo({
-            ':n': name, ':p': prompt_set['prompt'],
-            ':s': prompt_set['systemPrompt'], ':m': prompt_set['maxTokens'],
-            ':f': candidate_fingerprint(session.get('nodeType'), prompt_set),
-            ':u': timestamp}),
+        ExpressionAttributeValues=to_dynamo(values),
         ConditionExpression='attribute_exists(sk)',
         ReturnValues='ALL_NEW')
     return create_response(200, {
@@ -2434,6 +2554,23 @@ def build_preview(node: Dict, prompt_set: Dict[str, Any]) -> Dict:
                 'maxTokens': invocation.generation.get('max_tokens'),
                 'model': invocation.model_name,
                 'templateRendered': False}
+    if node.get('type') == NODE_TYPE_NIBBLER_INFERENCE:
+        # Built by the node's own request builder, with the template
+        # UNRENDERED as for the local node. A preview sends nothing, so
+        # the node's address takes no part: the builder gets the
+        # parameters without ``base_url``, and an address that cannot be
+        # used does not fail the preview.
+        invocation = build_nibbler_invocation(
+            {key: value for key, value in parameters.items()
+             if key != 'base_url'},
+            parameters.get('prompt_template') or '',
+            PREVIEW_PLACEHOLDER_IMAGE, PREVIEW_PLACEHOLDER_IMAGE)
+        return {'userMessage': invocation.prompt,
+                'systemText': invocation.system_prompt,
+                'maxTokens': invocation.generation.get('max_tokens'),
+                'model': invocation.model,
+                'reasoningEffort': invocation.reasoning_effort,
+                'templateRendered': False}
     if is_inspection_format(parameters):
         # Placeholder bytes for the input and every configured reference:
         # the preview never sends a file. The template is shown as it is;
@@ -2513,11 +2650,32 @@ def preview_candidate(event: Dict, user: Dict, candidate_id: str) -> Dict:
     prompt_set = {'prompt': candidate.get('prompt'),
                   'systemPrompt': candidate.get('systemPrompt'),
                   'maxTokens': candidate.get('maxTokens')}
+    add_reasoning_effort(prompt_set, node.get('type'), candidate)
     preview = build_preview(node, prompt_set)
     preview['warnings'] = preview_warnings(
         prompt_set['prompt'], prompt_set['systemPrompt'],
         prompt_set['maxTokens'],
         (node.get('parameters') or {}).get('answer_format'))
+    if node.get('type') == NODE_TYPE_NIBBLER_INFERENCE:
+        # Thinking counts toward max_tokens: with a level that thinks, a
+        # budget below the node's default can be used up before the
+        # verdict. Never blocking, as the other warnings.
+        level = preview['reasoningEffort']
+        budget = preview['maxTokens']
+        if (level != REASONING_EFFORT_OFF
+                and budget < NIBBLER_DEFAULT_MAX_TOKENS):
+            preview['warnings'].append({
+                'code': 'reasoning_effort_shares_max_tokens',
+                'field': 'maxTokens',
+                'message': (f'reasoning_effort is {level} and max_tokens '
+                            f'is {budget}: thinking counts toward '
+                            f'max_tokens, so the budget can be used up '
+                            f'before the verdict is complete. Raise '
+                            f'max_tokens to at least '
+                            f"{NIBBLER_DEFAULT_MAX_TOKENS}, the node's "
+                            f'default, or set reasoning_effort to '
+                            f'{REASONING_EFFORT_OFF}.'),
+            })
     preview['candidateId'] = candidate_id
     preview['sessionId'] = str(session_id)
     preview['nodeType'] = node.get('type')
@@ -2884,10 +3042,10 @@ def start_score_run(event: Dict, user: Dict, session_id: str) -> Dict:
     - repeats outside 1..3 and more than 600 planned invocations are
       rejected before any invocation is issued;
     - a second run in the session is rejected naming the in-progress one;
-    - an ``llm_inference`` node is scored by a Device_Score_Job on a
-      device that exported samples and reports the workflow — without one
-      the run is refused naming the devices that exported samples but do
-      not report the registration;
+    - an ``llm_inference`` or ``nibbler_inference`` node is scored by a
+      Device_Score_Job on a device that exported samples and reports the
+      workflow — without one the run is refused naming the devices that
+      exported samples but do not report the registration;
     - a ``bedrock_inference`` node is scored by the Portal's chunked
       Bedrock_Scorer.
     """
@@ -2910,7 +3068,8 @@ def start_score_run(event: Dict, user: Dict, session_id: str) -> Dict:
             400, 'NODE_NOT_TUNABLE',
             f"Node '{session['nodeId']}' is not tunable in version "
             f"{version}: tuning needs a Bedrock node in anomaly mode or "
-            f"inspection format, or a VLM node in anomaly mode",
+            f"inspection format, or a VLM node or a Nibbler node in "
+            f"anomaly mode",
             {'nodeId': session['nodeId'], 'nodeType': (node or {}).get('type'),
              'anomaly_mode': parameters.get('anomaly_mode'),
              'answer_format': parameters.get('answer_format'),
@@ -2933,7 +3092,7 @@ def start_score_run(event: Dict, user: Dict, session_id: str) -> Dict:
              'repeats': repeats, 'bound': MAX_PLANNED_INVOCATIONS})
 
     node_type = node.get('type')
-    mode = MODE_DEVICE if node_type == NODE_TYPE_LLM_INFERENCE \
+    mode = MODE_DEVICE if node_type in DEVICE_SCORED_NODE_TYPES \
         else MODE_BEDROCK
     device_thing_name = None
     eligibility = None
@@ -2942,6 +3101,16 @@ def start_score_run(event: Dict, user: Dict, session_id: str) -> Dict:
         requested = (body.get('deviceThingName')
                      or body.get('device_thing_name'))
         if not eligibility['eligible']:
+            if node_type == NODE_TYPE_NIBBLER_INFERENCE:
+                # The same refusal, naming the kind of run. The message
+                # below is the one of an llm_inference node and is not
+                # edited.
+                raise TuningError(
+                    400, 'NO_ELIGIBLE_DEVICE',
+                    'No device both exported samples for this node and '
+                    'reports the workflow, '
+                    'so a Nibbler score run cannot be executed',
+                    eligibility)
             raise TuningError(
                 400, 'NO_ELIGIBLE_DEVICE',
                 'No device both exported samples for this node and reports '
@@ -2978,6 +3147,7 @@ def start_score_run(event: Dict, user: Dict, session_id: str) -> Dict:
     prompt_set = {'prompt': candidate.get('prompt'),
                   'systemPrompt': candidate.get('systemPrompt'),
                   'maxTokens': candidate.get('maxTokens')}
+    add_reasoning_effort(prompt_set, node_type, candidate)
     node_parameters = node.get('parameters') or {}
     # The attempt policy the replay runs an inspection-format node under,
     # as the device does (every other node: one call per sample).
@@ -4154,10 +4324,17 @@ def patch_prompt_set(document: Dict, node_id: str,
     (Requirement 8.1).
 
     Exactly three parameters are written: the prompt (``prompt_template``
-    for ``llm_inference``), ``system_prompt`` and ``max_tokens``. A value
-    the Prompt_Set does not hold leaves its parameter alone rather than
-    introducing an empty one, so applying a Candidate whose Prompt_Set
-    equals the deployed node's produces a byte-identical document.
+    for ``llm_inference`` and ``nibbler_inference``), ``system_prompt``
+    and ``max_tokens``. A value the Prompt_Set does not hold leaves its
+    parameter alone rather than introducing an empty one, so applying a
+    Candidate whose Prompt_Set equals the deployed node's produces a
+    byte-identical document.
+
+    For a Nibbler node there are four: ``reasoning_effort`` is written
+    when the Prompt_Set holds a thinking level that differs from the level
+    the node's setting resolves to. An equal level therefore leaves the
+    document as it is, and a definition without the setting stays without
+    it.
     """
     patched = json.loads(json.dumps(document))
     for node in definition_nodes(patched):
@@ -4176,6 +4353,12 @@ def patch_prompt_set(document: Dict, node_id: str,
             parameters['system_prompt'] = system_prompt
         if prompt_set.get('maxTokens') is not None:
             parameters['max_tokens'] = int(prompt_set['maxTokens'])
+        if node.get('type') == NODE_TYPE_NIBBLER_INFERENCE:
+            level = prompt_set.get('reasoningEffort')
+            current = resolve_nibbler_reasoning_effort(
+                parameters.get('reasoning_effort'))[0]
+            if level is not None and level != current:
+                parameters['reasoning_effort'] = level
         break
     return patched
 
@@ -4237,7 +4420,8 @@ def apply_candidate(event: Dict, user: Dict, session_id: str) -> Dict:
       the confirmation the user saw is the thing that is applied;
     - the target must still be a Tunable_Node of the latest version
       (Requirement 8.4);
-    - exactly the three Prompt_Set parameters are written into the latest
+    - exactly the three Prompt_Set parameters (four for a Nibbler node,
+      whose Prompt_Set has the thinking level) are written into the latest
       document, which is then stored through the designer save path
       (Requirements 8.1, 8.6, 11.4);
     - the application is recorded as the session's Tuning_Result and as an
@@ -4297,7 +4481,8 @@ def apply_candidate(event: Dict, user: Dict, session_id: str) -> Dict:
             409, 'NODE_NOT_TUNABLE',
             f"Node '{session['nodeId']}' is not tunable in version "
             f"{version}: tuning needs a Bedrock node in anomaly mode or "
-            f"inspection format, or a VLM node in anomaly mode",
+            f"inspection format, or a VLM node or a Nibbler node in "
+            f"anomaly mode",
             {'nodeId': session['nodeId'],
              'nodeType': (node or {}).get('type'),
              'anomaly_mode': parameters.get('anomaly_mode'),
@@ -4307,6 +4492,7 @@ def apply_candidate(event: Dict, user: Dict, session_id: str) -> Dict:
     prompt_set = {'prompt': candidate.get('prompt'),
                   'systemPrompt': candidate.get('systemPrompt'),
                   'maxTokens': candidate.get('maxTokens')}
+    add_reasoning_effort(prompt_set, node.get('type'), candidate)
     patched = patch_prompt_set(document, session['nodeId'], prompt_set)
     canonical_json, definition_error = workflows.canonicalize_definition(
         patched)

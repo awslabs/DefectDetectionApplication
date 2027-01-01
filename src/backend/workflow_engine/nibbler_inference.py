@@ -29,6 +29,13 @@ module adds what only the device does:
 - :func:`_default_nibbler_invoker` is the HTTP transport: one ``POST``
   with the standard library's ``http.client``. It reads no proxy from the
   environment, follows no redirect and makes one attempt.
+- :func:`invoke_nibbler` is the node's request path, from the key file
+  to the parsed answer: it reads the key, resolves the timeout, sends
+  the request through the transport and reads the status and the body.
+  It returns the answer, or raises :class:`NibblerInvocationFailed`
+  with the reason the node records. A run and a replay of the node (a
+  tuning score job) both send through it, so the two cannot differ in
+  address, key handling, timeout or the text of a failure.
 - :class:`NibblerInferenceProcessor` runs a compiled document's
   ``nibbler_inference`` bindings for the WorkflowExecutor and records
   each node's result under ``metadata["nibbler"][<nodeId>]``.
@@ -40,14 +47,25 @@ The API key is sent as the request's Bearer token and goes nowhere else:
 no log line and no reason of a failure holds it. A reason is never built
 from the text of an exception raised while the key is part of the
 request (``http.client`` quotes a header value it refuses), and where a
-reason quotes the server's own words the key is replaced by ``***``. The
-text of an answer is the model's and is recorded as it came.
+reason quotes the server's own words the key is replaced by ``***``.
+:func:`invoke_nibbler` does not return the key: it returns a function
+that replaces the key in a text. The text of an answer is the model's
+and is recorded as it came.
+
+An answered invocation of anomaly mode is handed to the tuning sample
+export (:func:`_export_sample`), when the executor passes the run's
+export context. The export gets a check for the key and never the key,
+and a sample whose answer or recorded metadata holds the key is not
+exported. Nothing of the export can change a node's result: it is
+contained, and without a context it is not even imported.
 
 The module imports the standard library and the vendored ``workflow_core``
 (``anomaly_invocation``, ``nibbler_invocation``) only, and never
-``workflow_engine.output_bindings`` at module level: ``output_bindings``
-imports this module's binding name, and this module has to import where
-``output_bindings`` and what it needs are not installed.
+``workflow_engine.output_bindings`` or the package
+``workflow_engine.tuning`` at module level: ``output_bindings`` imports
+this module's binding name, and this module has to import where
+``output_bindings``, the tuning package and what they need are not
+installed. Both are imported inside the function that uses them.
 """
 
 import http.client
@@ -55,7 +73,7 @@ import json
 import logging
 import socket
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from workflow_engine.vendor.workflow_core.anomaly_invocation import (
@@ -70,6 +88,7 @@ from workflow_engine.vendor.workflow_core.nibbler_invocation import (
     NIBBLER_CONNECT_TIMEOUT_SEC,
     NIBBLER_DEFAULT_TIMEOUT_SEC,
     NODE_TYPE_NIBBLER_INFERENCE,
+    NibblerAnswer,
     NibblerInvocation,
     NibblerRequestError,
     NibblerResponseError,
@@ -106,6 +125,30 @@ _KEY_MASK = "***"
 class NibblerTransportError(Exception):
     """The request brought back no answer. The message is the reason the
     node records; it never holds the API key."""
+
+
+class NibblerConnectError(NibblerTransportError):
+    """The server did not accept the connection: it refused it, its name
+    was not found, the TLS handshake failed, it did not accept within
+    ``NIBBLER_CONNECT_TIMEOUT_SEC``, or its address cannot be used. Only
+    the connection step of the transport raises it. A server that
+    accepted the connection and then did not answer, or lost the
+    connection, is a :class:`NibblerTransportError` that is not this
+    one."""
+
+
+class NibblerInvocationFailed(Exception):
+    """An invocation brought back no answer the node can use
+    (:func:`invoke_nibbler`).
+
+    The message is the reason the node records, with the API key already
+    replaced by ``***``. ``connect_failed`` is true only when the
+    transport could not connect to the server
+    (:class:`NibblerConnectError`)."""
+
+    def __init__(self, reason: str, connect_failed: bool = False) -> None:
+        super().__init__(reason)
+        self.connect_failed = connect_failed
 
 
 # ---------------------------------------------------------------------------
@@ -204,9 +247,12 @@ def _default_nibbler_invoker(
     Raises :class:`NibblerTransportError` with one of three reasons and
     nothing else: the server could not be reached, it did not answer in
     time, or the connection ended before the answer was complete. The
-    connection and the request are two steps because the key is only
-    part of the second: the first may show the operating system's words,
-    the second names the class of an exception and never its text.
+    first is raised as its subclass :class:`NibblerConnectError`, so a
+    caller can tell a server that cannot be reached from one that
+    accepted the connection. The connection and the request are two
+    steps because the key is only part of the second: the first may show
+    the operating system's words, the second names the class of an
+    exception and never its text.
     """
     base_url = invocation.base_url
     connection = None
@@ -221,18 +267,18 @@ def _default_nibbler_invoker(
                 timeout=NIBBLER_CONNECT_TIMEOUT_SEC)
             connection.connect()
         except socket.timeout:
-            raise NibblerTransportError(_could_not_connect(
+            raise NibblerConnectError(_could_not_connect(
                 base_url,
                 "the server did not accept the connection within {0} "
                 "s".format(NIBBLER_CONNECT_TIMEOUT_SEC))) from None
         except OSError as error:
             # Refused, a name that is not found, a TLS failure.
-            raise NibblerTransportError(_could_not_connect(
+            raise NibblerConnectError(_could_not_connect(
                 base_url, _os_error_words(error))) from None
         except Exception as error:  # noqa: BLE001 - not an OSError
             # An address that cannot be used, for example a host name
             # the resolver cannot be given.
-            raise NibblerTransportError(_could_not_connect(
+            raise NibblerConnectError(_could_not_connect(
                 base_url, type(error).__name__)) from None
 
         try:
@@ -326,17 +372,14 @@ def _downscale_frame_or_original(
 def _failure(
     node_id: Any,
     reason: str,
-    api_key: Optional[str] = None,
     generated_text: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The result of a node that failed, logged with one ERROR line.
 
-    ``api_key`` is the key of the request once it has been read: a reason
-    can quote the server's words, and where they repeat the key it is
-    replaced by ``***`` before the reason is logged or recorded.
-    ``generated_text`` is kept when an answer arrived."""
-    if api_key:
-        reason = reason.replace(api_key, _KEY_MASK)
+    ``reason`` arrives without the API key: a reason that can quote the
+    server's words comes from :func:`invoke_nibbler`, or went through
+    its mask, which replace the key by ``***``. ``generated_text`` is
+    kept when an answer arrived."""
     logger.error(
         "Nibbler inference node %s failed: %s; other bindings are "
         "unaffected", node_id, reason,
@@ -373,6 +416,131 @@ def _json_body(body: Any) -> Any:
         return json.loads(body)
     except (ValueError, RecursionError):
         return None
+
+
+def no_verdict_reason(text: Optional[str]) -> str:
+    """The reason the node records for an answer of anomaly mode that
+    holds no verdict.
+
+    The node's own text, not the shared parser's message, which names
+    Bedrock. It carries an excerpt of the answer, its first 200
+    characters. A caller that holds the mask of :func:`invoke_nibbler`
+    passes the reason through it, because the answer can repeat the
+    key."""
+    return (
+        "the model's answer did not contain the expected JSON "
+        "object {{\"is_anomalous\": ..., \"confidence\": ...}}: "
+        "{0!r}".format((text or "")[:200]))
+
+
+def invoke_nibbler(
+    invocation: NibblerInvocation,
+    parameters: Mapping[str, Any],
+    invoker: Optional[Callable[..., Tuple[int, bytes]]] = None,
+    notice_sink: Optional[Callable[[str], None]] = None,
+) -> Tuple[NibblerAnswer, Callable[[str], str]]:
+    """Send ``invocation`` to its Nibbler server and return ``(answer,
+    mask)``: the node's request path, from the key file to the parsed
+    answer.
+
+    ``parameters`` are the node's settings; ``api_key_file`` and
+    ``timeout_s`` are read from them. In this order: the API key is read
+    from the key file, when the node names one; ``timeout_s`` is
+    resolved, and a value that cannot be used is reported to
+    ``notice_sink``; the request is sent once by ``invoker``, called as
+    ``invoker(invocation, api_key=..., timeout_s=...)``, or by
+    :func:`_default_nibbler_invoker` when none is given; a status other
+    than 200 is a failure; the body is read as a chat completion.
+
+    ``answer`` is the :class:`NibblerAnswer`. ``mask(text)`` is ``text``
+    with the API key replaced by ``***``, and ``text`` unchanged when
+    the node has no key file. The key itself is not returned.
+
+    Raises :class:`NibblerInvocationFailed` for every failure, with the
+    reason the node records, the key already replaced: a key file that
+    cannot be read or holds no key; a server that cannot be reached
+    (``connect_failed`` is true for this one only); no answer in time or
+    a lost connection; any other exception of an injected invoker, named
+    by its class only; a status other than 200; an answer that is not a
+    usable chat completion."""
+    api_key: Optional[str] = None
+
+    def mask(text: str) -> str:
+        if api_key:
+            return text.replace(api_key, _KEY_MASK)
+        return text
+
+    key_file = normalize_api_key_file(parameters.get("api_key_file"))
+    if key_file is not None:
+        try:
+            api_key = read_api_key(key_file)
+        except NibblerRequestError as error:
+            raise NibblerInvocationFailed(mask(str(error))) from None
+    timeout_s = resolve_nibbler_timeout(
+        parameters.get("timeout_s"), notice_sink=notice_sink)
+    try:
+        status, body = (invoker or _default_nibbler_invoker)(
+            invocation, api_key=api_key, timeout_s=timeout_s)
+    except NibblerConnectError as error:
+        raise NibblerInvocationFailed(
+            mask(str(error)), connect_failed=True) from None
+    except NibblerTransportError as error:
+        raise NibblerInvocationFailed(mask(str(error))) from None
+    except Exception as error:  # noqa: BLE001 - an injected invoker
+        raise NibblerInvocationFailed(
+            mask(_request_failed(invocation.base_url, error))) from None
+    if status != 200:
+        raise NibblerInvocationFailed(mask(nibbler_http_error(
+            status, _body_without_key(body, api_key), invocation)))
+    try:
+        answer = parse_nibbler_response(_json_body(body), invocation)
+    except NibblerResponseError as error:
+        raise NibblerInvocationFailed(mask(str(error))) from None
+    return answer, mask
+
+
+def _export_sample(
+    export_context: Any,
+    node_id: Any,
+    invocation: NibblerInvocation,
+    parameters: Mapping[str, Any],
+    text: str,
+    metadata: Any,
+    mask: Callable[[str], str],
+    verdict: Optional[Mapping[str, Any]] = None,
+    parse_error: Optional[str] = None,
+) -> None:
+    """Hand an answered invocation of anomaly mode to the tuning sample
+    export, contained.
+
+    ``export_context`` is the run identity the executor passes; without
+    one nothing is exported and nothing is imported. ``text`` is the
+    answer, ``metadata`` the run metadata the prompt was rendered from,
+    and ``verdict`` or ``parse_error`` what the node made of the answer.
+    ``mask`` is the mask of :func:`invoke_nibbler`: the export gets a
+    check made from it, which says whether a text holds the API key, and
+    never the key.
+
+    The tuning package is imported here and not at module level (see the
+    module docstring). Where it is not installed, or when the export
+    fails, the failure is logged at DEBUG and dropped: the node's result
+    is what it is without an export."""
+    if export_context is None:
+        return
+    try:
+        from workflow_engine.tuning.sample_export import (
+            export_nibbler_sample,
+        )
+
+        export_nibbler_sample(
+            export_context, node_id, invocation, parameters, text, metadata,
+            verdict=verdict, parse_error=parse_error,
+            holds_key=lambda value: mask(value) != value,
+        )
+    except Exception:  # noqa: BLE001 - the export never touches the run
+        logger.debug(
+            "Nibbler inference node %s: the tuning sample export failed; "
+            "the node's result is unaffected", node_id, exc_info=True)
 
 
 def _metrics_words(metrics: Optional[Dict[str, Any]]) -> str:
@@ -427,6 +595,7 @@ class NibblerInferenceProcessor:
         tag_values: dict,
         work_dir: Optional[str] = None,
         duration_sink: Optional[Callable[[Optional[str], float], None]] = None,
+        export_context: Any = None,
     ) -> Dict[str, Any]:
         """Run every nibbler_inference binding and return the run's
         metadata with each node's result under
@@ -452,7 +621,15 @@ class NibblerInferenceProcessor:
 
         ``duration_sink`` (optional) receives ``(node_id, elapsed_ms)``
         for every binding, measured with the monotonic clock and
-        reported in a ``try/finally``."""
+        reported in a ``try/finally``.
+
+        ``export_context`` (optional; default None, no tuning sample
+        export) is the run identity (``tuning.sample_export.
+        ExportContext``) that an exported tuning sample is attributed
+        to. With one, each answered binding of anomaly mode whose
+        request carried a picture is offered to the sample export; the
+        results, the requests and the log lines of the node are the same
+        with and without it."""
         metadata = dict(tag_values or {})
         bindings = self.bindings(document)
         if not bindings:
@@ -464,7 +641,9 @@ class NibblerInferenceProcessor:
             node_id = binding.get("nodeId")
             started = time.monotonic()
             try:
-                outcome = self._run_one(binding, metadata, work_dir)
+                outcome = self._run_one(
+                    binding, metadata, work_dir,
+                    export_context=export_context)
             except Exception as error:  # noqa: BLE001 - recorded, never raised
                 # Named by its class only: the key may have been in
                 # scope where it was raised.
@@ -487,6 +666,7 @@ class NibblerInferenceProcessor:
         binding: dict,
         metadata: Dict[str, Any],
         work_dir: Optional[str] = None,
+        export_context: Any = None,
     ) -> Dict[str, Any]:
         node_id = binding.get("nodeId")
         parameters = dict(binding.get("parameters") or {})
@@ -545,38 +725,21 @@ class NibblerInferenceProcessor:
         except NibblerRequestError as error:
             # An address that cannot be used.
             return _failure(node_id, str(error))
-        api_key: Optional[str] = None
-        key_file = normalize_api_key_file(parameters.get("api_key_file"))
-        if key_file is not None:
-            try:
-                api_key = read_api_key(key_file)
-            except NibblerRequestError as error:
-                return _failure(node_id, str(error))
-        timeout_s = resolve_nibbler_timeout(
-            parameters.get("timeout_s"),
-            notice_sink=(
-                lambda notice: logger.warning(
-                    "Nibbler inference node %s: %s", node_id, notice)
-            ),
-        )
+        # The request path, shared with a replay of the node: the key
+        # file, the timeout, the transport, the status and the answer.
+        # Every reason it raises has the key replaced already.
         try:
-            status, body = self._invoker(
-                invocation, api_key=api_key, timeout_s=timeout_s)
-        except NibblerTransportError as error:
-            return _failure(node_id, str(error), api_key)
-        except Exception as error:  # noqa: BLE001 - an injected invoker
-            return _failure(
-                node_id, _request_failed(invocation.base_url, error), api_key)
-        if status != 200:
-            return _failure(
-                node_id,
-                nibbler_http_error(
-                    status, _body_without_key(body, api_key), invocation),
-                api_key)
-        try:
-            answer = parse_nibbler_response(_json_body(body), invocation)
-        except NibblerResponseError as error:
-            return _failure(node_id, str(error), api_key)
+            answer, mask = invoke_nibbler(
+                invocation,
+                parameters,
+                self._invoker,
+                notice_sink=(
+                    lambda notice: logger.warning(
+                        "Nibbler inference node %s: %s", node_id, notice)
+                ),
+            )
+        except NibblerInvocationFailed as error:
+            return _failure(node_id, str(error))
         logger.info(
             "Nibbler inference node %s answered (model %s): %s",
             node_id, answer.model or invocation.model,
@@ -584,21 +747,30 @@ class NibblerInferenceProcessor:
         )
         outcome: Dict[str, Any] = {"generated_text": answer.text}
         if invocation.anomaly_mode:
+            # An answer arrived, so what the node sent and what the model
+            # said is offered to the tuning sample export: with the
+            # verdict, or with the node's reason when the answer holds
+            # none. Contained, and inert without an export context.
             try:
-                outcome.update(parse_verdict(answer.text))
+                verdict = parse_verdict(answer.text)
             except ValueError:
                 # Recorded, never raised. The reason is the node's own
                 # text, not the shared parser's message, which names
-                # Bedrock. It carries an excerpt of the answer; the
-                # answer itself is kept, so the run metadata shows what
-                # the model said.
+                # Bedrock. It carries an excerpt of the answer, with the
+                # key replaced where the answer repeats it; the answer
+                # itself is kept, so the run metadata shows what the
+                # model said.
+                reason = mask(no_verdict_reason(answer.text))
                 outcome = _failure(
-                    node_id,
-                    "the model's answer did not contain the expected JSON "
-                    "object {{\"is_anomalous\": ..., \"confidence\": ...}}: "
-                    "{0!r}".format((answer.text or "")[:200]),
-                    api_key,
-                    generated_text=answer.text)
+                    node_id, reason, generated_text=answer.text)
+                _export_sample(
+                    export_context, node_id, invocation, parameters,
+                    answer.text, metadata, mask, parse_error=reason)
+            else:
+                outcome.update(verdict)
+                _export_sample(
+                    export_context, node_id, invocation, parameters,
+                    answer.text, metadata, mask, verdict=verdict)
         if answer.model is not None:
             outcome["model"] = answer.model
         if answer.generation_metrics is not None:

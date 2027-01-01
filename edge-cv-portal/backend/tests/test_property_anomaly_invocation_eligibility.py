@@ -8,7 +8,13 @@ false, truthy/falsy strings), ``workflow_core.anomaly_invocation.
 is_tunable_node``, the Portal frontend's ``isTunableNode`` and the
 executor's anomaly-mode decision agree, returning true exactly for
 ``bedrock_inference`` with ``anomaly_mode`` absent/null/true and for
-``llm_inference`` with ``anomaly_mode`` true.
+``llm_inference`` and ``nibbler_inference`` with ``anomaly_mode`` true.
+
+The third Inspection_Node type, ``nibbler_inference``, came with the
+feature nibbler-workflow-tuning (its Property 1, "One tunable
+classification, three node types", Requirements 1.1 to 1.6): the table
+and the fixture gained its cases, and no case of the two older types
+changed.
 
 Scope of the half asserted here
 -------------------------------
@@ -21,11 +27,13 @@ This is the **shared-module half**: it pins
    ``src/backend/workflow_engine/output_bindings.py``
    (``_coerce`` plus ``BedrockInferenceProcessor._run_one``'s
    ``True if coerced is None else bool(coerced)`` and
-   ``LlmInferenceProcessor._run_one``'s ``bool(_coerce(...))``), never
+   ``LlmInferenceProcessor._run_one``'s ``bool(_coerce(...))``) and,
+   for the Nibbler node, from ``is_nibbler_anomaly_mode``, which
+   ``NibblerInferenceProcessor`` reads (``bool(coerce(...))``), never
    imported from the module under test, and
 2. the node catalog's ``anomaly_mode`` defaults (``True`` for
-   ``bedrock_inference``, ``False`` for ``llm_inference``), which is
-   what makes "absent" well defined.
+   ``bedrock_inference``, ``False`` for ``llm_inference`` and for
+   ``nibbler_inference``), which is what makes "absent" well defined.
 
 The **Portal frontend half** is task 8.5
 (``eligibility.property.test.ts``). Both halves assert the *same*
@@ -78,15 +86,17 @@ ABSENT = object()
 # Reference restatement (Requirement 1.5 + the executor's decision).
 # ---------------------------------------------------------------------------
 
-#: The two Inspection_Node types (glossary).
+#: The three Inspection_Node types (glossary).
 BEDROCK = "bedrock_inference"
 LLM = "llm_inference"
 
-#: A catalog node type that declares ``anomaly_mode`` without being an
-#: Inspection_Node: the Nibbler Inference node has the VLM/LLM node's
-#: anomaly mode (off by default), but the rule does not know the type, so
-#: the node is never tunable.
+#: The Nibbler Inference node has the VLM/LLM node's anomaly mode (off by
+#: default) and, since the feature nibbler-workflow-tuning, its rule: it
+#: is tunable exactly in anomaly mode.
 NIBBLER = "nibbler_inference"
+
+#: The Inspection_Node types, in the order the shared module lists them.
+INSPECTION_TYPES = (BEDROCK, LLM, NIBBLER)
 
 
 def ref_coerce(value):
@@ -125,6 +135,10 @@ def ref_is_tunable(node_type, anomaly_mode):
     if node_type == LLM:
         # Executor: `bool(_coerce(...))` — truthy only.
         return bool(coerced)
+    if node_type == NIBBLER:
+        # NibblerInferenceProcessor: `is_nibbler_anomaly_mode(...)`, which
+        # is `bool(coerce(...))`, the VLM/LLM node's rule.
+        return bool(coerced)
     # Every other node type is not an Inspection_Node, so never tunable.
     return False
 
@@ -133,11 +147,12 @@ def ref_is_tunable(node_type, anomaly_mode):
 # The enumerated case table — published as the shared fixture.
 # ---------------------------------------------------------------------------
 
-#: Node types the table crosses: both Inspection_Node types, a spread of
-#: non-inspection catalog types, and near-miss/degenerate type strings.
+#: Node types the table crosses: the three Inspection_Node types, a spread
+#: of non-inspection catalog types, and near-miss/degenerate type strings.
 TABLE_NODE_TYPES = (
     (BEDROCK, "the Bedrock Inspection_Node"),
     (LLM, "the VLM/LLM Inspection_Node"),
+    (NIBBLER, "the Nibbler Inspection_Node"),
     ("model_inference", "catalog node type, not an Inspection_Node"),
     ("inference_filter", "catalog node type, not an Inspection_Node"),
     ("conditional", "catalog node type, not an Inspection_Node"),
@@ -193,15 +208,16 @@ TABLE_ANOMALY_MODES = (
 #: rather than against Python's ``int()``/``float()`` by accident.
 COERCION_CONTRACT = [
     "A node is a Tunable_Node exactly when it is an Inspection_Node "
-    "(node type 'bedrock_inference' or 'llm_inference', matched exactly, "
-    "no trimming or case folding) in Anomaly_Mode (Requirement 1.5).",
+    "(node type 'bedrock_inference', 'llm_inference' or "
+    "'nibbler_inference', matched exactly, no trimming or case folding) "
+    "in Anomaly_Mode (Requirement 1.5).",
     "Anomaly_Mode for 'bedrock_inference': the coerced anomaly_mode "
     "value, where an absent parameter and a stored null both mean "
     "'absent' and default to Anomaly_Mode; any other value is taken for "
     "its truth.",
-    "Anomaly_Mode for 'llm_inference': the coerced anomaly_mode value "
-    "taken for its truth — absent, null and false all keep the freeform "
-    "path.",
+    "Anomaly_Mode for 'llm_inference' and for 'nibbler_inference': the "
+    "coerced anomaly_mode value taken for its truth — absent, null and "
+    "false all keep the freeform path.",
     "Coercion of a string value (the executor's _coerce): trim and "
     "lowercase; 'true' means boolean true, 'false' means boolean false; "
     "otherwise, if the string matches /^[+-]?[0-9]+$/ read it as an "
@@ -255,7 +271,7 @@ def _derive_fixture():
             "edge-cv-portal/frontend/src/pages/workflow-tuning/"
             "eligibility.property.test.ts",
         ],
-        "inspectionNodeTypes": [BEDROCK, LLM],
+        "inspectionNodeTypes": list(INSPECTION_TYPES),
         "coercionContract": COERCION_CONTRACT,
         "notes": [
             "anomalyModePresent false means the anomaly_mode parameter is "
@@ -316,7 +332,7 @@ ANOMALY_MODES = st.one_of(
 
 #: Values on which the rule's *decisions* turn — the shapes Property 1
 #: names. Every generated example is checked against these too (crossed
-#: with both Inspection_Node types and with the drawn node type), so a
+#: with the three Inspection_Node types and with the drawn node type), so a
 #: regression in the coercion or in the per-type default fails on the
 #: first example instead of waiting for a lucky draw.
 SENSITIVE_VALUES = (
@@ -327,7 +343,7 @@ SENSITIVE_VALUES = (
 )
 
 #: Node types every example is checked against, whatever it drew.
-SENSITIVE_NODE_TYPES = (BEDROCK, LLM, "model_inference", "", None)
+SENSITIVE_NODE_TYPES = (BEDROCK, LLM, NIBBLER, "model_inference", "", None)
 
 
 # ---------------------------------------------------------------------------
@@ -361,7 +377,7 @@ def _check_one(node_type, anomaly_mode):
 
     # Only Inspection_Nodes can ever be tunable (Requirement 1.5's
     # "SHALL classify every other node as not tunable").
-    if node_type not in (BEDROCK, LLM):
+    if node_type not in INSPECTION_TYPES:
         assert tunable is False
 
     # Coercion is the executor's: the string form of a value classifies
@@ -386,8 +402,8 @@ def test_property_tunable_classification_is_one_function(
     ``is_tunable_node``, its executor-facing name ``is_anomaly_mode``
     and the independently restated executor decision agree, returning
     true exactly for ``bedrock_inference`` with ``anomaly_mode``
-    absent/null/true and for ``llm_inference`` with ``anomaly_mode``
-    true.
+    absent/null/true and for ``llm_inference`` and ``nibbler_inference``
+    with ``anomaly_mode`` true.
 
     **Validates: Requirements 1.5**
     """
@@ -399,13 +415,19 @@ def test_property_tunable_classification_is_one_function(
         _check_one(other_type, anomaly_mode)
     for other_value in SENSITIVE_VALUES:
         _check_one(node_type, other_value)
-        _check_one(BEDROCK, other_value)
-        _check_one(LLM, other_value)
+        for inspection_type in INSPECTION_TYPES:
+            _check_one(inspection_type, other_value)
 
-    # The two Inspection_Node types differ only on absent/null/false, and
-    # only in the documented direction (Bedrock defaults on, VLM off).
+    # The Inspection_Node types differ only on absent/null/false, and
+    # only in the documented direction (Bedrock defaults on, the VLM and
+    # the Nibbler node off).
     assert ai.is_tunable_node(BEDROCK, None) is True
     assert ai.is_tunable_node(LLM, None) is False
+    assert ai.is_tunable_node(NIBBLER, None) is False
+
+    # The Nibbler node has the VLM/LLM node's rule, for every value.
+    raw = None if anomaly_mode is ABSENT else anomaly_mode
+    assert ai.is_tunable_node(NIBBLER, raw) is ai.is_tunable_node(LLM, raw)
 
 
 # ---------------------------------------------------------------------------
@@ -466,10 +488,10 @@ def test_fixture_covers_the_shapes_the_property_names():
     by_type = {}
     for case in cases:
         by_type.setdefault(case["nodeType"], []).append(case)
-    assert BEDROCK in by_type and LLM in by_type
+    assert all(node_type in by_type for node_type in INSPECTION_TYPES)
     # Non-inspection node types are represented, and never tunable.
     others = [node_type for node_type in by_type
-              if node_type not in (BEDROCK, LLM)]
+              if node_type not in INSPECTION_TYPES]
     assert len(others) >= 5
     for node_type in others:
         assert all(case["expectedTunable"] is False
@@ -489,10 +511,14 @@ def test_fixture_covers_the_shapes_the_property_names():
             "float-0.5"} <= ids_of(LLM, True)
     assert {"absent", "null", "false", "str-false", "str-0", "str-empty",
             "int-0"} <= ids_of(LLM, False)
+    # The Nibbler node's rows are the VLM/LLM node's, value by value.
+    assert ids_of(NIBBLER, True) == ids_of(LLM, True)
+    assert ids_of(NIBBLER, False) == ids_of(LLM, False)
+    assert len(by_type[NIBBLER]) == len(TABLE_ANOMALY_MODES)
 
     # Both halves need the coercion contract to implement the rule.
     assert document["coercionContract"] == COERCION_CONTRACT
-    assert document["inspectionNodeTypes"] == [BEDROCK, LLM]
+    assert document["inspectionNodeTypes"] == list(INSPECTION_TYPES)
 
 
 # ---------------------------------------------------------------------------
@@ -514,21 +540,22 @@ def test_absent_matches_the_catalog_default_and_only_inspection_nodes():
     """"Absent" means the catalog default, and no other type is tunable."""
     assert _catalog_anomaly_mode_default(BEDROCK) is True
     assert _catalog_anomaly_mode_default(LLM) is False
-    for node_type in (BEDROCK, LLM):
+    # The Nibbler node's default is the freeform path, like the VLM/LLM
+    # node's.
+    assert _catalog_anomaly_mode_default(NIBBLER) is False
+    assert ai.INSPECTION_NODE_TYPES == INSPECTION_TYPES
+    for node_type in INSPECTION_TYPES:
         assert ai.is_tunable_node(node_type, None) is (
             _catalog_anomaly_mode_default(node_type))
 
     # No other catalog node type is tunable for any value in the table,
-    # and none declares anomaly_mode except ``nibbler_inference``, whose
-    # default is the freeform path, like the VLM/LLM node's.
-    assert _catalog_anomaly_mode_default(NIBBLER) is False
+    # and none declares anomaly_mode.
     for descriptor in NODE_CATALOG:
-        if descriptor.type_id in (BEDROCK, LLM):
+        if descriptor.type_id in INSPECTION_TYPES:
             continue
         declares_anomaly_mode = any(parameter.name == "anomaly_mode"
                                     for parameter in descriptor.parameters)
-        assert declares_anomaly_mode is (descriptor.type_id == NIBBLER), (
-            descriptor.type_id)
+        assert declares_anomaly_mode is False, descriptor.type_id
         for _, value, _ in TABLE_ANOMALY_MODES:
             raw = None if value is ABSENT else value
             assert ai.is_tunable_node(descriptor.type_id, raw) is False

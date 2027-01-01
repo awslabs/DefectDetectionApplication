@@ -25,6 +25,7 @@ import {
 import { apiService } from '../../services/api';
 import { getErrorMessage } from '../../utils/errorHandling';
 import { falsePassWarning } from './CompareTab';
+import { NODE_TYPE_NIBBLER_INFERENCE } from './eligibility';
 import type {
   ApplyCandidateResponse,
   ScoreSummary,
@@ -40,7 +41,7 @@ export const NEEDS_COMPLETED_RUN =
 /** Requirement 8.4's wording when the node is gone or no longer tunable. */
 export const NODE_NOT_TUNABLE_MESSAGE =
   'The target node no longer exists in the latest workflow version, or is no '
-  + 'longer an anomaly-mode Bedrock or VLM inspection node or an '
+  + 'longer an anomaly-mode Bedrock, VLM or Nibbler inspection node or an '
   + 'inspection-format Bedrock node, so the prompt set cannot be applied.';
 
 /** Requirement 8.5: applying is a save, nothing more. */
@@ -49,6 +50,17 @@ export const NOT_DEPLOYED_NOTE =
   + 'prompt and max_tokens of the candidate. It does not validate, package or '
   + 'deploy anything: deploy the new version from the Deployments page when '
   + 'you are ready.';
+
+/**
+ * The same note for a session of a `nibbler_inference` node, whose
+ * Candidate carries four settings (nibbler-workflow-tuning,
+ * Requirement 8.1).
+ */
+export const NIBBLER_NOT_DEPLOYED_NOTE =
+  'Applying saves a new workflow version with exactly the prompt template, '
+  + 'system prompt, max_tokens and reasoning_effort of the candidate. It '
+  + 'does not validate, package or deploy anything: deploy the new version '
+  + 'from the Deployments page when you are ready.';
 
 function summaryPanel(title: string, summary: ScoreSummary | null | undefined) {
   return (
@@ -112,6 +124,16 @@ export default function ApplyTab({
   const selectedRun = selected?.latestRun ?? null;
   const hasCompletedRun = selectedRun?.status === 'completed';
   const falsePasses = selectedRun?.summary?.falsePass ?? 0;
+  // A Nibbler node's Candidate carries the thinking level as a fourth
+  // setting, so its texts name four settings. Every other node type keeps
+  // the texts it has.
+  const nibbler = session?.nodeType === NODE_TYPE_NIBBLER_INFERENCE;
+  const notDeployedNote = nibbler
+    ? NIBBLER_NOT_DEPLOYED_NOTE
+    : NOT_DEPLOYED_NOTE;
+  const appliedSettings = nibbler
+    ? 'prompt template, system prompt, max_tokens and reasoning_effort'
+    : 'prompt, system prompt and max_tokens';
 
   const apply = async () => {
     if (!selected) return;
@@ -163,7 +185,7 @@ export default function ApplyTab({
                 + `${applied.nodeId}; version ${applied.previousVersion} is `
                 + 'unchanged.'}
             </Box>
-            <Box variant="p">{NOT_DEPLOYED_NOTE}</Box>
+            <Box variant="p">{notDeployedNote}</Box>
           </SpaceBetween>
         </Alert>
       )}
@@ -226,7 +248,7 @@ export default function ApplyTab({
               )}
             </ColumnLayout>
           )}
-          <Box variant="small">{NOT_DEPLOYED_NOTE}</Box>
+          <Box variant="small">{notDeployedNote}</Box>
           {session?.latestTuningResult && (
             <Alert type="info" data-testid="latest-tuning-result">
               {`The last apply of this session saved version `
@@ -263,7 +285,7 @@ export default function ApplyTab({
         <SpaceBetween size="m">
           <Box variant="p">
             {`Version ${latestVersion ? latestVersion + 1 : 'N+1'} will carry `
-              + `the prompt, system prompt and max_tokens of `
+              + `the ${appliedSettings} of `
               + `"${selected?.name}" on node ${session?.nodeId}. Every other `
               + 'node, parameter and connection stays byte-identical.'}
           </Box>
@@ -286,7 +308,7 @@ export default function ApplyTab({
               baseline?.latestRun?.summary
             )}
           </ColumnLayout>
-          <Alert type="info">{NOT_DEPLOYED_NOTE}</Alert>
+          <Alert type="info">{notDeployedNote}</Alert>
         </SpaceBetween>
       </Modal>
     </SpaceBetween>

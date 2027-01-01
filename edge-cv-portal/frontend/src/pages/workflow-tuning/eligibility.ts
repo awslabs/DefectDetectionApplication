@@ -4,16 +4,21 @@
  *
  * A node is a Tunable_Node exactly when it is a `bedrock_inference` node in
  * inspection format (`answer_format` exactly `inspection`, whatever its
- * `anomaly_mode`), or an Inspection_Node — node type `bedrock_inference` or
- * `llm_inference`, matched exactly, with no trimming and no case folding —
- * running in Anomaly_Mode:
+ * `anomaly_mode`), or an Inspection_Node — node type `bedrock_inference`,
+ * `llm_inference` or `nibbler_inference`, matched exactly, with no trimming
+ * and no case folding — running in Anomaly_Mode:
  *
  *   - `bedrock_inference`: an absent `anomaly_mode` parameter (and a stored
  *     `null`) defaults to Anomaly_Mode; any other value is coerced and taken
  *     for its truth.
- *   - `llm_inference`: Anomaly_Mode only when the coerced value is truthy —
- *     absent, `null` and `false` all keep the freeform path.
+ *   - `llm_inference` and `nibbler_inference`: Anomaly_Mode only when the
+ *     coerced value is truthy — absent, `null` and `false` all keep the
+ *     freeform path. `answer_format` plays no part for these two.
  *   - every other node type: never tunable.
+ *
+ * The third type, `nibbler_inference`, came with the feature
+ * nibbler-workflow-tuning (its Requirements 1.1 to 1.6 and Property 1, "One
+ * tunable classification, three node types").
  *
  * The inspection clause has its own shared case table,
  * `edge-cv-portal/backend/tests/fixtures/inspection_tuning_cases.json`,
@@ -41,11 +46,25 @@ export const NODE_TYPE_BEDROCK_INFERENCE = 'bedrock_inference';
 /** The on-device VLM Inspection_Node type id. */
 export const NODE_TYPE_LLM_INFERENCE = 'llm_inference';
 
-/** The two Inspection_Node types, the only tunable candidates (Req 1.5). */
+/** The Nibbler (local server) Inspection_Node type id. */
+export const NODE_TYPE_NIBBLER_INFERENCE = 'nibbler_inference';
+
+/** The three Inspection_Node types, the only tunable candidates (Req 1.5). */
 export const INSPECTION_NODE_TYPES: readonly string[] = [
   NODE_TYPE_BEDROCK_INFERENCE,
   NODE_TYPE_LLM_INFERENCE,
+  NODE_TYPE_NIBBLER_INFERENCE,
 ];
+
+/**
+ * True for the node types whose candidates are scored by a device, because
+ * only a device reaches the model: the on-device VLM node and the Nibbler
+ * node. A `bedrock_inference` node is scored by the Portal. Matched exactly,
+ * like every node type here.
+ */
+export function isDeviceScoredNodeType(nodeType: unknown): boolean {
+  return nodeType === NODE_TYPE_LLM_INFERENCE || nodeType === NODE_TYPE_NIBBLER_INFERENCE;
+}
 
 /** The node parameter that selects Anomaly_Mode. */
 export const ANOMALY_MODE_PARAMETER = 'anomaly_mode';
@@ -131,7 +150,7 @@ export function isAnomalyMode(nodeType: unknown, anomalyMode: unknown): boolean 
     // Absent (or stored null) defaults to Anomaly_Mode.
     return coerced === null || coerced === undefined ? true : isTruthyParameterValue(coerced);
   }
-  if (nodeType === NODE_TYPE_LLM_INFERENCE) {
+  if (nodeType === NODE_TYPE_LLM_INFERENCE || nodeType === NODE_TYPE_NIBBLER_INFERENCE) {
     return isTruthyParameterValue(coerced);
   }
   return false;

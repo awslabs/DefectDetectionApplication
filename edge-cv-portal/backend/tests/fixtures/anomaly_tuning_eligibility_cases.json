@@ -13,12 +13,13 @@
   ],
   "inspectionNodeTypes": [
     "bedrock_inference",
-    "llm_inference"
+    "llm_inference",
+    "nibbler_inference"
   ],
   "coercionContract": [
-    "A node is a Tunable_Node exactly when it is an Inspection_Node (node type 'bedrock_inference' or 'llm_inference', matched exactly, no trimming or case folding) in Anomaly_Mode (Requirement 1.5).",
+    "A node is a Tunable_Node exactly when it is an Inspection_Node (node type 'bedrock_inference', 'llm_inference' or 'nibbler_inference', matched exactly, no trimming or case folding) in Anomaly_Mode (Requirement 1.5).",
     "Anomaly_Mode for 'bedrock_inference': the coerced anomaly_mode value, where an absent parameter and a stored null both mean 'absent' and default to Anomaly_Mode; any other value is taken for its truth.",
-    "Anomaly_Mode for 'llm_inference': the coerced anomaly_mode value taken for its truth — absent, null and false all keep the freeform path.",
+    "Anomaly_Mode for 'llm_inference' and for 'nibbler_inference': the coerced anomaly_mode value taken for its truth — absent, null and false all keep the freeform path.",
     "Coercion of a string value (the executor's _coerce): trim and lowercase; 'true' means boolean true, 'false' means boolean false; otherwise, if the string matches /^[+-]?[0-9]+$/ read it as an integer, else if it contains '.' and matches /^[+-]?([0-9]+\\.[0-9]*|\\.[0-9]+)$/ read it as a decimal number; otherwise keep the string unchanged. Non-string values are never coerced.",
     "Truth of a coerced value: booleans as themselves; the numbers 0, -0 and 0.0 are false and every other number is true; the empty string is false and every other string — including a whitespace-only string — is true."
   ],
@@ -601,6 +602,296 @@
       "id": "llm_inference#float-0.5",
       "nodeType": "llm_inference",
       "nodeTypeNote": "the VLM/LLM Inspection_Node",
+      "anomalyModeId": "float-0.5",
+      "anomalyModePresent": true,
+      "anomalyMode": 0.5,
+      "anomalyModeNote": "number 0.5",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#absent",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "absent",
+      "anomalyModePresent": false,
+      "anomalyMode": null,
+      "anomalyModeNote": "parameter not present",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#null",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "null",
+      "anomalyModePresent": true,
+      "anomalyMode": null,
+      "anomalyModeNote": "stored null",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#true",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "true",
+      "anomalyModePresent": true,
+      "anomalyMode": true,
+      "anomalyModeNote": "boolean true",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#false",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "false",
+      "anomalyModePresent": true,
+      "anomalyMode": false,
+      "anomalyModeNote": "boolean false",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#str-true",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-true",
+      "anomalyModePresent": true,
+      "anomalyMode": "true",
+      "anomalyModeNote": "string 'true'",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-false",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-false",
+      "anomalyModePresent": true,
+      "anomalyMode": "false",
+      "anomalyModeNote": "string 'false'",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#str-True",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-True",
+      "anomalyModePresent": true,
+      "anomalyMode": "True",
+      "anomalyModeNote": "string 'True'",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-FALSE",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-FALSE",
+      "anomalyModePresent": true,
+      "anomalyMode": "FALSE",
+      "anomalyModeNote": "string 'FALSE'",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#str-TrUe",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-TrUe",
+      "anomalyModePresent": true,
+      "anomalyMode": "TrUe",
+      "anomalyModeNote": "mixed-case 'TrUe'",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-pad-true",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-pad-true",
+      "anomalyModePresent": true,
+      "anomalyMode": " true ",
+      "anomalyModeNote": "'true' with surrounding whitespace",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-pad-false",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-pad-false",
+      "anomalyModePresent": true,
+      "anomalyMode": "  false  ",
+      "anomalyModeNote": "'false' with surrounding whitespace",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#str-1",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-1",
+      "anomalyModePresent": true,
+      "anomalyMode": "1",
+      "anomalyModeNote": "numeric string 1 (truthy number)",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-0",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-0",
+      "anomalyModePresent": true,
+      "anomalyMode": "0",
+      "anomalyModeNote": "numeric string 0 (falsy number)",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#str-minus-1",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-minus-1",
+      "anomalyModePresent": true,
+      "anomalyMode": "-1",
+      "anomalyModeNote": "negative numeric string (truthy number)",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-0.0",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-0.0",
+      "anomalyModePresent": true,
+      "anomalyMode": "0.0",
+      "anomalyModeNote": "decimal string 0.0 (falsy number)",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#str-1.5",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-1.5",
+      "anomalyModePresent": true,
+      "anomalyMode": "1.5",
+      "anomalyModeNote": "decimal string 1.5 (truthy number)",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-empty",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-empty",
+      "anomalyModePresent": true,
+      "anomalyMode": "",
+      "anomalyModeNote": "empty string (falsy string)",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#str-space",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-space",
+      "anomalyModePresent": true,
+      "anomalyMode": " ",
+      "anomalyModeNote": "whitespace-only string (non-numeric, truthy)",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-yes",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-yes",
+      "anomalyModePresent": true,
+      "anomalyMode": "yes",
+      "anomalyModeNote": "non-numeric string (truthy)",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-no",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-no",
+      "anomalyModePresent": true,
+      "anomalyMode": "no",
+      "anomalyModeNote": "non-numeric string (truthy — NOT read as false)",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-off",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-off",
+      "anomalyModePresent": true,
+      "anomalyMode": "off",
+      "anomalyModeNote": "non-numeric string (truthy — NOT read as false)",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-null",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-null",
+      "anomalyModePresent": true,
+      "anomalyMode": "null",
+      "anomalyModeNote": "non-numeric string (truthy — NOT read as null)",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#str-None",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "str-None",
+      "anomalyModePresent": true,
+      "anomalyMode": "None",
+      "anomalyModeNote": "non-numeric string (truthy)",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#int-0",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "int-0",
+      "anomalyModePresent": true,
+      "anomalyMode": 0,
+      "anomalyModeNote": "number 0",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#int-1",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "int-1",
+      "anomalyModePresent": true,
+      "anomalyMode": 1,
+      "anomalyModeNote": "number 1",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#int-minus-1",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "int-minus-1",
+      "anomalyModePresent": true,
+      "anomalyMode": -1,
+      "anomalyModeNote": "number -1",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#float-0.0",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "float-0.0",
+      "anomalyModePresent": true,
+      "anomalyMode": 0.0,
+      "anomalyModeNote": "number 0.0",
+      "expectedTunable": false
+    },
+    {
+      "id": "nibbler_inference#float-1.0",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
+      "anomalyModeId": "float-1.0",
+      "anomalyModePresent": true,
+      "anomalyMode": 1.0,
+      "anomalyModeNote": "number 1.0",
+      "expectedTunable": true
+    },
+    {
+      "id": "nibbler_inference#float-0.5",
+      "nodeType": "nibbler_inference",
+      "nodeTypeNote": "the Nibbler Inspection_Node",
       "anomalyModeId": "float-0.5",
       "anomalyModePresent": true,
       "anomalyMode": 0.5,
