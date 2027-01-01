@@ -486,6 +486,7 @@ class TestDeviceFlagEndpoint:
 
     def test_usecase_admin_sets_test_device_flag(self, env, devices_module):
         usecase_id = env.create_usecase()
+        env.put_device_in_account(usecase_id, "bench-01")
         admin = env.make_user(role="UseCaseAdmin")
 
         status, payload = self._put(
@@ -504,6 +505,7 @@ class TestDeviceFlagEndpoint:
 
     def test_flag_can_be_cleared(self, env, devices_module):
         usecase_id = env.create_usecase()
+        env.put_device_in_account(usecase_id, "bench-02")
         admin = env.make_user(role="UseCaseAdmin")
         self._put(env, devices_module, admin, usecase_id, "bench-02",
                   {"test_device": True})

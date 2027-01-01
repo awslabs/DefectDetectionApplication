@@ -54,7 +54,7 @@ from test_workflow_deploy_subscribe_merge_exploration import (
 # The portal shadow names (deployments.py module constants; hardcoded here
 # on purpose so the test pins the CONTRACT, not whatever the constants say).
 PORTAL_SHADOW_NAMES = ["dda-camera-registry", "dda-camera-bindings",
-                       "dda-model-status"]
+                       "dda-model-status", "dda-workflow-tuning"]
 
 # The EXACT thor1 revision shape (bugfix.md Incident Record): what the UI
 # revise flow resubmits for revisions 3-10 — name + version only, the
@@ -218,7 +218,7 @@ class TestCase3WorkflowRevisionCopiesBareEntryForward:
     The target's previous latest-for-target deployment carries LocalServer +
     bare ShadowManager (the thor1 shape). A workflow deployment revision
     copies that components map forward; the fixed path must apply the
-    ensure/merge step to the copied entry — full three-shadow merge, the
+    ensure/merge step to the copied entry — the full portal merge, the
     copied 2.3.15 componentVersion kept."""
 
     def test_copied_bare_entry_gets_full_merge_and_version_survives(

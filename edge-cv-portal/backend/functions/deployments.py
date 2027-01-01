@@ -137,6 +137,16 @@ CAMERA_BINDINGS_SHADOW_NAME = 'dda-camera-bindings'
 # ShadowManager `synchronize` list below or it never mirrors to IoT Core.
 MODEL_STATUS_SHADOW_NAME = 'dda-model-status'
 
+# Named shadow carrying the Device_Score_Jobs of Workflow Tuning (spec:
+# quality-prompt-tuning). workflow_tuning.py (TUNING_SHADOW_NAME) writes
+# desired.jobs[jobId] into the cloud copy and reads reported.jobs[jobId]
+# from it; on the device src/backend/workflow_engine/tuning/job_runner.py
+# (TUNING_SHADOW_NAME) reads the job from the device's LOCAL copy and
+# reports into it. Must be in the ShadowManager `synchronize` list below,
+# or a job never reaches the device's copy and a report never reaches
+# IoT Core.
+WORKFLOW_TUNING_SHADOW_NAME = 'dda-workflow-tuning'
+
 # The latest deployment's model readiness summary (spec
 # triton-model-cleanup-wedge, D11): get_deployment reads the
 # dda-model-status shadow of the target's devices with bounded reads.
@@ -604,7 +614,8 @@ def portal_shadow_sync_config():
                 'namedShadows': [
                     CAMERA_REGISTRY_SHADOW_NAME,
                     CAMERA_BINDINGS_SHADOW_NAME,
-                    MODEL_STATUS_SHADOW_NAME
+                    MODEL_STATUS_SHADOW_NAME,
+                    WORKFLOW_TUNING_SHADOW_NAME
                 ]
             }
         }
@@ -649,7 +660,8 @@ def ensure_shadow_manager_sync(components_map, resolve_version):
     component_name = 'aws.greengrass.ShadowManager'
     portal_names = [CAMERA_REGISTRY_SHADOW_NAME,
                     CAMERA_BINDINGS_SHADOW_NAME,
-                    MODEL_STATUS_SHADOW_NAME]
+                    MODEL_STATUS_SHADOW_NAME,
+                    WORKFLOW_TUNING_SHADOW_NAME]
 
     if component_name not in components_map:
         components_map[component_name] = {
@@ -1813,15 +1825,18 @@ def create_deployment(body, user):
                     'component_name': 'aws.greengrass.ShadowManager',
                     'component_version': shadow_manager_version,
                     'reason': (f'Syncs the {CAMERA_REGISTRY_SHADOW_NAME}, '
-                               f'{CAMERA_BINDINGS_SHADOW_NAME} and '
-                               f'{MODEL_STATUS_SHADOW_NAME} named shadows with '
-                               'IoT Core for camera registry synchronization '
-                               'and model GPU-fallback status visibility')
+                               f'{CAMERA_BINDINGS_SHADOW_NAME}, '
+                               f'{MODEL_STATUS_SHADOW_NAME} and '
+                               f'{WORKFLOW_TUNING_SHADOW_NAME} named shadows '
+                               'with IoT Core for camera registry '
+                               'synchronization, model GPU-fallback status '
+                               'visibility and workflow tuning score jobs')
                 })
                 logger.info(
                     f"Auto-included aws.greengrass.ShadowManager {shadow_manager_version} with "
                     f"synchronization for named shadows: {CAMERA_REGISTRY_SHADOW_NAME}, "
-                    f"{CAMERA_BINDINGS_SHADOW_NAME}, {MODEL_STATUS_SHADOW_NAME}")
+                    f"{CAMERA_BINDINGS_SHADOW_NAME}, {MODEL_STATUS_SHADOW_NAME}, "
+                    f"{WORKFLOW_TUNING_SHADOW_NAME}")
             # ShadowManager's local shadow size limit follows the account's
             # IoT shadow document quota (static-camera-video-loop task 10);
             # a default or unreadable quota leaves the entry as it is.

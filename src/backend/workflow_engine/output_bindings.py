@@ -4802,6 +4802,35 @@ def post_to_text_generation_api(url, json, timeout):
         return session.post(url, json=json, timeout=timeout)
 
 
+def _text_generation_bridge():
+    """The backend's text-generation bridge when the next request is to
+    be handed to it, else ``None``.
+
+    A request is handed over only in a backend that has given the bridge
+    the device API's event loop, and only while the device API would
+    refuse a request without a credential, which is the station's local
+    login or token authentication on. In every other case the request is
+    POSTed to the device API: with neither sign-in on, in a process
+    without a registered loop, and where the bridge cannot be imported
+    or asked. The loop is asked for first, so a process without one
+    imports the bridge's module and nothing more.
+    """
+    try:
+        from endpoints import text_generation_bridge
+
+        if text_generation_bridge.api_loop() is None:
+            return None
+        if text_generation_bridge.device_api_asks_for_credential() is not True:
+            return None
+        return text_generation_bridge
+    except Exception:  # noqa: BLE001 - the request is POSTed instead
+        logger.debug(
+            "the text-generation bridge could not be asked; the request "
+            "is POSTed to the device API", exc_info=True,
+        )
+        return None
+
+
 def _default_llm_invoker(
     model_name: str,
     prompt: str,
@@ -4854,7 +4883,19 @@ def _default_llm_invoker(
     so this transport and the device's Device_Score_Job runner send the
     identical body for the identical invocation. The transport keeps
     owning the URL, the timeout, the loading-wait policy and the
-    generated-text/metrics extraction."""
+    generated-text/metrics extraction.
+
+    While the device API would refuse a request without a credential,
+    which is the station's local login or token authentication on, a
+    backend that has given its text-generation bridge the device API's
+    event loop does not POST: each request is handed to the generate
+    route's function inside the backend
+    (``endpoints.text_generation_bridge.generate``), with the same body
+    and the same time limit, and its status and payload are read as
+    those of the POST are. The choice is made for each request
+    (:func:`_text_generation_bridge`). With neither sign-in on, and in
+    a process without that loop, every request is POSTed as described
+    above."""
     body = LlmInvocation(
         model_name=model_name,
         prompt=prompt,
@@ -4868,13 +4909,27 @@ def _default_llm_invoker(
     url = TEXT_GENERATION_URL.format(model_name=model_name)
     deadline = time.monotonic() + LLM_LOADING_BUDGET_SEC
     while True:
-        response = post_to_text_generation_api(
-            url,
-            json=body,
-            timeout=LLM_GENERATION_TIMEOUT_SEC,
-        )
-        if response.status_code == 200:
-            payload = response.json()
+        bridge = _text_generation_bridge()
+        if bridge is not None:
+            # Inside the backend: the generate route's function answers.
+            response = None
+            status_code, payload = bridge.generate(
+                model_name, body, LLM_GENERATION_TIMEOUT_SEC)
+        else:
+            response = post_to_text_generation_api(
+                url,
+                json=body,
+                timeout=LLM_GENERATION_TIMEOUT_SEC,
+            )
+            status_code = response.status_code
+            if status_code == 200:
+                payload = response.json()
+            else:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+        if status_code == 200:
             if metrics_sink is not None:
                 # Generation-metrics return path (R1.2), contained
                 # (R1.5): a sink failure never disturbs the generated
@@ -4887,12 +4942,8 @@ def _default_llm_invoker(
                         "ignored", model_name, exc_info=True,
                     )
             return str(payload.get("generated_text", ""))
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = None
         if (
-            response.status_code == 409
+            status_code == 409
             and isinstance(payload, dict)
             and payload.get("state") == "loading"
             and time.monotonic() < deadline
@@ -4904,10 +4955,13 @@ def _default_llm_invoker(
             )
             time.sleep(LLM_LOADING_POLL_INTERVAL_SEC)
             continue
+        # An answer of the POST can have a body that is not JSON; its
+        # first characters are named then.
         raise RuntimeError(
             "Text_Generation_API returned {0} for model '{1}': {2}".format(
-                response.status_code, model_name,
-                payload if payload is not None else (response.text or "")[:200],
+                status_code, model_name,
+                payload if payload is not None or response is None
+                else (response.text or "")[:200],
             ))
 
 

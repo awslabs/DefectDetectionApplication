@@ -225,7 +225,7 @@ const ON_SPELLINGS = ['1', 'true', 'yes', 'on', 'enabled'];
 const OFF_SPELLINGS = ['0', 'false', 'no', 'off', 'disabled'];
 const ABSENT_REMEDY =
   'portalRegistryEnforced is unset. Pass -c portalRegistryEnforced=true|false (deploy scripts ' +
-  'resolve this from the deployed value) or -c allowLegacyRoles=true to deploy a fresh install ' +
+  'pass the deployed value, or true for a new install) or -c allowLegacyRoles=true to deploy ' +
   'with enforcement off.';
 
 function oracleKind(value: unknown): 'absent' | 'recognized' | 'unrecognized' {

@@ -26,10 +26,14 @@ export function groundedSamWorkerEnabled(contextValue: unknown): boolean {
  * `PORTAL_REGISTRY_ENFORCED` environment variable, where
  * `shared_utils.registry_enforcement_enabled()` reads it.
  *
- * Off is the safe default and must stay the default until the registry has
- * been backfilled from the pool (task 5.2): with the flag on and a row
- * missing, the portal denies that principal everything — including the
- * bootstrap `admin`. Only an explicit affirmative turns it on: boolean
+ * Off is this function's answer to an absent value: with the flag on and a
+ * row missing, the portal denies that principal everything — including the
+ * bootstrap `admin` — so a deployed portal is never switched on by omission
+ * before its registry has been backfilled from the pool (task 5.2). The
+ * deploy scripts do not leave the value to this default: they pass the
+ * deployed value, the requested one or, for a new install, 'true'
+ * (scripts/portal-registry-enforcement.sh). Only an explicit affirmative
+ * turns it on: boolean
  * `true`, or a string that is one of '1'/'true'/'yes'/'on'/'enabled' after
  * trimming, case-insensitively — exactly the truthy set
  * `shared_utils._ENFORCEMENT_TRUE_VALUES` accepts, so a value that reads as
@@ -122,8 +126,8 @@ export function buildFleetNatGatewayEnabled(contextValue: unknown): boolean {
 // ---------------------------------------------------------------------------
 // Synth-time enforcement acknowledgement (portal-authorization-and-iam-
 // scoping, design I7 "Design (D7-A)"). bin/app.ts refuses to synthesize when
-// `portalRegistryEnforced` is absent or unrecognized and the fresh-install
-// acknowledgement `allowLegacyRoles` is not given, because
+// `portalRegistryEnforced` is absent or unrecognized and the acknowledgement
+// `allowLegacyRoles` is not given, because
 // portalRegistryEnforced() resolves both to 'false': a bare `cdk deploy`, or a
 // typo such as 'ture', would otherwise turn enforcement off unannounced.
 // ---------------------------------------------------------------------------
@@ -160,8 +164,8 @@ export function enforcementContextKind(enforcedCtx: unknown): 'absent' | 'recogn
 /**
  * True iff the app may synthesize: `portalRegistryEnforced` is recognized, or
  * the `allowLegacyRoles` acknowledgement is truthy (the on set). The deploy
- * scripts pass the acknowledgement only on a fresh install, where no portal
- * handler is deployed yet and the CDK default, off, is the intended value.
+ * scripts always pass a recognized value and never the acknowledgement; it
+ * is for a `cdk` command run by hand that deploys with enforcement off.
  */
 export function legacyRolesAcknowledged(enforcedCtx: unknown, ack: unknown): boolean {
   return enforcementContextKind(enforcedCtx) === 'recognized' || isOnValue(ack);
@@ -176,7 +180,7 @@ export function legacyRolesAcknowledged(enforcedCtx: unknown, ack: unknown): boo
 export function enforcementRefusalMessage(enforcedCtx: unknown): string {
   const remedy =
     'portalRegistryEnforced is unset. Pass -c portalRegistryEnforced=true|false (deploy scripts ' +
-    'resolve this from the deployed value) or -c allowLegacyRoles=true to deploy a fresh install ' +
+    'pass the deployed value, or true for a new install) or -c allowLegacyRoles=true to deploy ' +
     'with enforcement off.';
   if (enforcementContextKind(enforcedCtx) !== 'unrecognized') return remedy;
   const value = typeof enforcedCtx === 'string' ? enforcedCtx : JSON.stringify(enforcedCtx);

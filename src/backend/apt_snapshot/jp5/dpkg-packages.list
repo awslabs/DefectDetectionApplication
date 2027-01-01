@@ -1,6 +1,9 @@
 # The system packages of the JetPack 5 LocalServer backend image
-# (Dockerfile.jp5), as dpkg's status file names them in the image published as
-# version 1.0.59, built on 2026-10-24.
+# (Dockerfile.jp5), as dpkg's status file named them at the end of the first
+# build of the refresh of December 2026: a build of 2026-12-27 from the
+# commit 504468b5, in which this list named no package and the check named
+# every package of the image (README.md, section 4.9, "The refresh"). That
+# build published no image.
 #
 # One line per package: <package>:<architecture>, the version and the status
 # as dpkg writes it, with one tab between them, sorted by name. After the last
@@ -18,17 +21,11 @@
 #   openssl     the SDK builder's package. Its version is the day on which the
 #               SDK builder built it.
 #
-# Seven lines are not those of that image. Its build still compiled
-# onnxruntime, for which install_onnxruntime_gpu.sh installs gcc-10 and
-# g++-10. A build that takes the staged onnxruntime wheel (README.md,
-# section 4.6) does not install them. So five packages of that image are
-# not listed:
-#   cpp-10, g++-10, gcc-10, libgcc-10-dev, libstdc++-10-dev
-# and two are listed at the version of the base image, which that install
-# had raised:
-#   gcc-10-base, libgfortran5
-# A build that compiles onnxruntime, because no staged wheel is there, holds
-# the seven as that image does, and the check names them.
+# The build that this list is from took the staged onnxruntime wheel
+# (README.md, section 4.6). A build that compiles onnxruntime, because no
+# staged wheel is there, installs gcc-10 and g++-10 with apt for it
+# (install_onnxruntime_gpu.sh). This list does not name them, so the check of
+# such a build fails and names what that install brought.
 #
 # The file's name is one that GitHub's dependency graph and Dependabot do not
 # read. How the list changes, together with the timestamps: README.md, section
