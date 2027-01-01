@@ -63,8 +63,10 @@ updates:
       # there first.
       - dependency-name: protobuf
         versions: [">= 0"]
-      # Dependencies whose version awsiotsdk, fastapi, pydantic and httpx
-      # decide. No newer version of one of them passes the job's `pip check`.
+      # Dependencies of awsiotsdk, fastapi, pydantic and httpx. awscrt and
+      # pydantic-core change only together with awsiotsdk and pydantic. h11,
+      # httpcore and starlette follow the pinned list of the AMD64 image and
+      # change with it, in a refresh of the lists.
       - dependency-name: awscrt
         versions: [">= 0"]
       - dependency-name: h11

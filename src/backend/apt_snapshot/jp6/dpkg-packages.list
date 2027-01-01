@@ -1,6 +1,9 @@
 # The system packages of the JetPack 6 LocalServer backend image
-# (Dockerfile.jp6), as dpkg's status file names them in the image published as
-# version 1.0.93, built on 2026-12-19.
+# (Dockerfile.jp6), as dpkg's status file named them at the end of the first
+# build of the refresh of December 2026: a build of 2026-12-27 from the
+# commit 504468b5, in which this list named no package and the check named
+# every package of the image (README.md, section 4.9, "The refresh"). That
+# build published no image.
 #
 # One line per package: <package>:<architecture>, the version and the status
 # as dpkg writes it, with one tab between them, sorted by name. After the last
@@ -45,7 +48,7 @@ cmake:arm64	3.22.1-1ubuntu1.22.04.2	install ok installed
 console-setup-linux:all	1.205ubuntu3	install ok installed
 console-setup:all	1.205ubuntu3	install ok installed
 coreutils:arm64	8.32-4.1ubuntu1.1	install ok installed
-cpp-11:arm64	11.4.0-1ubuntu1~22.04.3	install ok installed
+cpp-11:arm64	11.4.0-1ubuntu1~22.04.5	install ok installed
 cpp:arm64	4:11.2.0-1ubuntu1	install ok installed
 cuda-cccl-12-6:arm64	12.6.37-1	install ok installed
 cuda-command-line-tools-12-6:arm64	12.6.11-1	install ok installed
@@ -89,7 +92,7 @@ debianutils:arm64	5.5-1ubuntu2	install ok installed
 dh-elpa-helper:all	2.0.9ubuntu1	install ok installed
 diffutils:arm64	1:3.8-0ubuntu2	install ok installed
 dirmngr:arm64	2.2.27-3ubuntu2.1	install ok installed
-distro-info-data:all	0.72-0ubuntu0.22.04.1	install ok installed
+distro-info-data:all	2026.10.12-0ubuntu0.22.04.1	install ok installed
 docbook-to-man:arm64	1:2.0.0-45	install ok installed
 docbook-xml:all	4.5-11	install ok installed
 docbook-xsl:all	1.79.2+dfsg-1	install ok installed
@@ -103,10 +106,10 @@ findutils:arm64	4.8.0-1ubuntu3	install ok installed
 fontconfig-config:all	2.13.1-4.2ubuntu5	install ok installed
 fontconfig:arm64	2.13.1-4.2ubuntu5	install ok installed
 fonts-dejavu-core:all	2.37-2build1	install ok installed
-g++-11:arm64	11.4.0-1ubuntu1~22.04.3	install ok installed
+g++-11:arm64	11.4.0-1ubuntu1~22.04.5	install ok installed
 g++:arm64	4:11.2.0-1ubuntu1	install ok installed
-gcc-11-base:arm64	11.4.0-1ubuntu1~22.04.3	install ok installed
-gcc-11:arm64	11.4.0-1ubuntu1~22.04.3	install ok installed
+gcc-11-base:arm64	11.4.0-1ubuntu1~22.04.5	install ok installed
+gcc-11:arm64	11.4.0-1ubuntu1~22.04.5	install ok installed
 gcc-12-base:arm64	12.3.0-1ubuntu1~22.04	install ok installed
 gcc:arm64	4:11.2.0-1ubuntu1	install ok installed
 gdb:arm64	12.1-0ubuntu1~22.04.2	install ok installed
@@ -176,7 +179,7 @@ libappstream4:arm64	0.15.2-2	install ok installed
 libapt-pkg6.0:arm64	2.4.11	install ok installed
 libarchive13:arm64	3.6.0-1ubuntu1.10	install ok installed
 libargon2-1:arm64	0~20171227-0.3	install ok installed
-libasan6:arm64	11.4.0-1ubuntu1~22.04.3	install ok installed
+libasan6:arm64	11.4.0-1ubuntu1~22.04.5	install ok installed
 libasound2-data:all	1.2.6.1-1ubuntu1	install ok installed
 libasound2:arm64	1.2.6.1-1ubuntu1	install ok installed
 libass9:arm64	1:0.15.2-1	install ok installed
@@ -305,11 +308,11 @@ libelf-dev:arm64	0.186-1ubuntu0.2	install ok installed
 libelf1:arm64	0.186-1ubuntu0.2	install ok installed
 libepoxy-dev:arm64	1.5.10-1	install ok installed
 libepoxy0:arm64	1.5.10-1	install ok installed
-liberror-perl:all	0.17029-1	install ok installed
+liberror-perl:all	0.17029-1ubuntu0.22.04.1	install ok installed
 libevent-2.1-7:arm64	2.1.12-stable-1ubuntu0.3	install ok installed
 libexif12:arm64	0.6.24-1ubuntu0.22.04.1	install ok installed
-libexpat1-dev:arm64	2.4.7-1ubuntu0.4	install ok installed
-libexpat1:arm64	2.4.7-1ubuntu0.4	install ok installed
+libexpat1-dev:arm64	2.4.7-1ubuntu0.14	install ok installed
+libexpat1:arm64	2.4.7-1ubuntu0.14	install ok installed
 libext2fs2:arm64	1.46.5-2ubuntu1.1	install ok installed
 libfaad2:arm64	2.10.0-2	install ok installed
 libffi-dev:arm64	3.4.2-4	install ok installed
@@ -328,7 +331,7 @@ libfribidi-dev:arm64	1.0.8-2ubuntu3.1	install ok installed
 libfribidi0:arm64	1.0.8-2ubuntu3.1	install ok installed
 libgbm-dev:arm64	23.2.1-1ubuntu3.1~22.04.4	install ok installed
 libgbm1:arm64	23.2.1-1ubuntu3.1~22.04.4	install ok installed
-libgcc-11-dev:arm64	11.4.0-1ubuntu1~22.04.3	install ok installed
+libgcc-11-dev:arm64	11.4.0-1ubuntu1~22.04.5	install ok installed
 libgcc-s1:arm64	12.3.0-1ubuntu1~22.04	install ok installed
 libgcrypt20:arm64	1.9.4-3ubuntu3	install ok installed
 libgdbm-compat4:arm64	1.23-1	install ok installed
@@ -350,7 +353,7 @@ libgles1:arm64	1.4.0-1	install ok installed
 libgles2:arm64	1.4.0-1	install ok installed
 libglib2.0-0:arm64	2.72.4-0ubuntu2.11	install ok installed
 libglib2.0-bin:arm64	2.72.4-0ubuntu2.11	install ok installed
-libglib2.0-data:all	2.72.4-0ubuntu2.9	install ok installed
+libglib2.0-data:all	2.72.4-0ubuntu2.11	install ok installed
 libglib2.0-dev-bin:arm64	2.72.4-0ubuntu2.11	install ok installed
 libglib2.0-dev:arm64	2.72.4-0ubuntu2.11	install ok installed
 libglvnd-core-dev:arm64	1.4.0-1	install ok installed
@@ -563,8 +566,8 @@ libpkgconf3:arm64	1.8.0-1	install ok installed
 libpng-dev:arm64	1.6.37-3ubuntu0.7	install ok installed
 libpng16-16:arm64	1.6.37-3ubuntu0.7	install ok installed
 libpocketsphinx3:arm64	0.8.0+real5prealpha+1-14ubuntu1	install ok installed
-libpolkit-agent-1-0:arm64	0.105-33ubuntu0.1	install ok installed
-libpolkit-gobject-1-0:arm64	0.105-33ubuntu0.1	install ok installed
+libpolkit-agent-1-0:arm64	0.105-33ubuntu0.2	install ok installed
+libpolkit-gobject-1-0:arm64	0.105-33ubuntu0.2	install ok installed
 libpostproc55:arm64	7:4.4.2-0ubuntu0.22.04.1	install ok installed
 libprocps8:arm64	2:3.3.17-6ubuntu2.1	install ok installed
 libproxy1v5:arm64	0.4.17-2	install ok installed
@@ -576,10 +579,10 @@ libpython2.7-stdlib:arm64	2.7.18-13ubuntu1.2	install ok installed
 libpython2.7:arm64	2.7.18-13ubuntu1.2	install ok installed
 libpython3-dev:arm64	3.10.6-1~22.04.1	install ok installed
 libpython3-stdlib:arm64	3.10.6-1~22.04.1	install ok installed
-libpython3.10-dev:arm64	3.10.12-1~22.04.17	install ok installed
-libpython3.10-minimal:arm64	3.10.12-1~22.04.17	install ok installed
-libpython3.10-stdlib:arm64	3.10.12-1~22.04.17	install ok installed
-libpython3.10:arm64	3.10.12-1~22.04.17	install ok installed
+libpython3.10-dev:arm64	3.10.12-1~22.04.19	install ok installed
+libpython3.10-minimal:arm64	3.10.12-1~22.04.19	install ok installed
+libpython3.10-stdlib:arm64	3.10.12-1~22.04.19	install ok installed
+libpython3.10:arm64	3.10.12-1~22.04.19	install ok installed
 libpython3.11-dev:arm64	3.11.18-1+jammy1	install ok installed
 libpython3.11-minimal:arm64	3.11.18-1+jammy1	install ok installed
 libpython3.11-stdlib:arm64	3.11.18-1+jammy1	install ok installed
@@ -631,8 +634,8 @@ libsoxr0:arm64	0.1.3-4build2	install ok installed
 libspandsp2:arm64	0.0.6+dfsg-2	install ok installed
 libspeex1:arm64	1.2~rc1.2-1.1ubuntu3	install ok installed
 libsphinxbase3:arm64	0.8+5prealpha+1-13build1	install ok installed
-libsqlite3-0:arm64	3.37.2-2ubuntu0.7	install ok installed
-libsqlite3-dev:arm64	3.37.2-2ubuntu0.7	install ok installed
+libsqlite3-0:arm64	3.37.2-2ubuntu0.10	install ok installed
+libsqlite3-dev:arm64	3.37.2-2ubuntu0.10	install ok installed
 libsratom-0-0:arm64	0.6.8-1	install ok installed
 libsrt1.4-gnutls:arm64	1.4.4-4	install ok installed
 libsrtp2-1:arm64	2.4.2-2	install ok installed
@@ -641,7 +644,7 @@ libssh-4:arm64	0.9.6-2ubuntu0.22.04.3	install ok installed
 libssh-gcrypt-4:arm64	0.9.6-2ubuntu0.22.04.3	install ok installed
 libssl-dev:arm64	3.0.2-0ubuntu1.31	install ok installed
 libssl3:arm64	3.0.2-0ubuntu1.31	install ok installed
-libstdc++-11-dev:arm64	11.4.0-1ubuntu1~22.04.3	install ok installed
+libstdc++-11-dev:arm64	11.4.0-1ubuntu1~22.04.5	install ok installed
 libstdc++6:arm64	12.3.0-1ubuntu1~22.04	install ok installed
 libstemmer0d:arm64	2.2.0-1build1	install ok installed
 libswresample3:arm64	7:4.4.2-0ubuntu0.22.04.1	install ok installed
@@ -665,7 +668,7 @@ libtinfo6:arm64	6.3-2ubuntu0.1	install ok installed
 libtirpc-common:all	1.3.2-2ubuntu0.1	install ok installed
 libtirpc-dev:arm64	1.3.2-2ubuntu0.1	install ok installed
 libtirpc3:arm64	1.3.2-2ubuntu0.1	install ok installed
-libtsan0:arm64	11.4.0-1ubuntu1~22.04.3	install ok installed
+libtsan0:arm64	11.4.0-1ubuntu1~22.04.5	install ok installed
 libtwolame0:arm64	0.4.0-2build2	install ok installed
 libubsan1:arm64	12.3.0-1ubuntu1~22.04	install ok installed
 libudev-dev:arm64	249.11-0ubuntu3.23	install ok installed
@@ -786,8 +789,8 @@ media-types:all	7.0.0	install ok installed
 mime-support:all	3.66	install ok installed
 mount:arm64	2.37.2-4ubuntu3	install ok installed
 mtd-utils:arm64	1:2.1.4-1	install ok installed
-ncurses-base:all	6.3-2ubuntu0.3	install ok installed
-ncurses-bin:arm64	6.3-2ubuntu0.3	install ok installed
+ncurses-base:all	6.3-2ubuntu0.4	install ok installed
+ncurses-bin:arm64	6.3-2ubuntu0.4	install ok installed
 nettle-dev:arm64	3.7.3-1build2	install ok installed
 ninja-build:arm64	1.10.1-1	install ok installed
 nsight-compute-2024.3.1:arm64	2024.3.1.2-1	install ok installed
@@ -816,11 +819,11 @@ perl-base:arm64	5.34.0-3ubuntu1.3	install ok installed
 perl-modules-5.34:all	5.34.0-3ubuntu1.3	install ok installed
 perl:arm64	5.34.0-3ubuntu1.3	install ok installed
 pinentry-curses:arm64	1.1.1-1build2	install ok installed
-pkexec:arm64	0.105-33ubuntu0.1	install ok installed
+pkexec:arm64	0.105-33ubuntu0.2	install ok installed
 pkg-config:arm64	0.29.2-1ubuntu3	install ok installed
 pkgconf:arm64	1.8.0-1	deinstall ok config-files
-policykit-1:arm64	0.105-33ubuntu0.1	install ok installed
-polkitd:arm64	0.105-33ubuntu0.1	install ok installed
+policykit-1:arm64	0.105-33ubuntu0.2	install ok installed
+polkitd:arm64	0.105-33ubuntu0.2	install ok installed
 procps:arm64	2:3.3.17-6ubuntu2.1	install ok installed
 python-apt-common:all	2.4.0ubuntu4.1	install ok installed
 python-is-python3:all	3.9.2-2	install ok installed
@@ -836,7 +839,7 @@ python3-gi:arm64	3.42.1-0ubuntu1	install ok installed
 python3-httplib2:all	0.20.2-2ubuntu0.1	install ok installed
 python3-importlib-metadata:all	4.6.4-1	install ok installed
 python3-jeepney:all	0.7.1-3	install ok installed
-python3-jwt:all	2.3.0-1ubuntu0.3	install ok installed
+python3-jwt:all	2.3.0-1ubuntu0.8	install ok installed
 python3-keyring:all	23.5.0-1	install ok installed
 python3-launchpadlib:all	1.10.16-1	install ok installed
 python3-lazr.restfulclient:all	0.14.4-1	install ok installed
@@ -853,7 +856,7 @@ python3-markupsafe:arm64	2.0.1-2build1	install ok installed
 python3-minimal:arm64	3.10.6-1~22.04.1	install ok installed
 python3-more-itertools:all	8.10.0-2	install ok installed
 python3-numpy:arm64	1:1.21.5-1ubuntu22.04.1	install ok installed
-python3-oauthlib:all	3.2.0-1ubuntu0.1	install ok installed
+python3-oauthlib:all	3.2.0-1ubuntu0.2	install ok installed
 python3-pexpect:all	4.8.0-2ubuntu1	install ok installed
 python3-pip-whl:all	22.0.2+dfsg-1ubuntu0.7	install ok installed
 python3-pkg-resources:all	59.6.0-1.2ubuntu0.22.04.2	install ok installed
@@ -861,16 +864,16 @@ python3-ptyprocess:all	0.7.0-3	install ok installed
 python3-pygments:all	2.11.2+dfsg-2ubuntu0.1	install ok installed
 python3-pyparsing:all	2.4.7-1	install ok installed
 python3-secretstorage:all	3.3.1-1	install ok installed
-python3-setuptools-whl:all	59.6.0-1.2ubuntu0.22.04.3	install ok installed
+python3-setuptools-whl:all	59.6.0-1.2ubuntu0.22.04.4	install ok installed
 python3-six:all	1.16.0-3ubuntu1	install ok installed
 python3-software-properties:all	0.99.22.9	install ok installed
 python3-wadllib:all	1.3.6-1	install ok installed
 python3-zipp:all	1.0.0-3ubuntu0.1	install ok installed
-python3.10-dev:arm64	3.10.12-1~22.04.17	install ok installed
-python3.10-minimal:arm64	3.10.12-1~22.04.17	install ok installed
-python3.10-venv:arm64	3.10.12-1~22.04.17	install ok installed
+python3.10-dev:arm64	3.10.12-1~22.04.19	install ok installed
+python3.10-minimal:arm64	3.10.12-1~22.04.19	install ok installed
+python3.10-venv:arm64	3.10.12-1~22.04.19	install ok installed
 python3.10-vpi3:arm64	3.2.4	install ok installed
-python3.10:arm64	3.10.12-1~22.04.17	install ok installed
+python3.10:arm64	3.10.12-1~22.04.19	install ok installed
 python3.11-dev:arm64	3.11.18-1+jammy1	install ok installed
 python3.11-minimal:arm64	3.11.18-1+jammy1	install ok installed
 python3.11-venv:arm64	3.11.18-1+jammy1	install ok installed
@@ -896,7 +899,7 @@ tensorrt:arm64	10.3.0.30-1+cuda12.5	install ok installed
 timgm6mb-soundfont:all	1.3-5	install ok installed
 triton-core:arm64	2.45.0	install ok installed
 triton-python-backend:arm64	2.45.0	install ok installed
-tzdata:all	2026c-0ubuntu0.22.04.1	install ok installed
+tzdata:all	2026f-0ubuntu0.22.04.1	install ok installed
 ubuntu-keyring:all	2021.03.26	install ok installed
 ubuntu-mono:all	20.10-0ubuntu2	install ok installed
 ucf:all	3.0043	install ok installed

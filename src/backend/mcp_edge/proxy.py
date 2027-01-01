@@ -28,7 +28,7 @@ hop-by-hop headers are not relayed):
   JSON responses) is streamed; a timeout inside it can only end the stream;
 - a refused connection is ``503 mcp_unavailable``.
 
-Uses the backend's pinned ``httpx`` (0.24.1) with blocking I/O; the route
+Uses the backend's pinned ``httpx`` (0.29.0) with blocking I/O; the route
 calling it is a plain ``def`` so FastAPI runs it in the threadpool.
 """
 import logging
