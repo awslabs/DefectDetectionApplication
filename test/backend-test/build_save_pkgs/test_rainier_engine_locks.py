@@ -211,7 +211,7 @@ class TestTheFormOfALock:
     @pytest.mark.parametrize("lock", LOCKS)
     def test_every_line_is_one_package_with_its_version_and_one_sha256(self, target, lock):
         path = os.path.join(REPO_ROOT, ENGINE_ENV_REL, target, lock)
-        with open(path, encoding="utf-8") as handle:
+        with open(path, encoding="utf-8", newline="") as handle:
             text = handle.read()
         assert text.endswith("\n") and "\r" not in text and "\t" not in text, lock
         assert lock_entries(target, lock), "%s names no package" % lock
