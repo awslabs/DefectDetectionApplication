@@ -5,7 +5,8 @@
 # build script suites, the vLLM model reload suites, the JP6 vLLM KV cache OOM
 # suites, the dda_triton suites, the Stream URL rule suites, the vendored
 # workflow_core mirror test, the text template rule suites, the tracked
-# credentials check with its tests, and the sign-in model control suites.
+# credentials check with its tests, the sign-in model control suites, and the
+# text-generation handler suites.
 #
 # build-custom.sh runs its backend tests and security audit gate inside the
 # flask-app image it has just built, so a change that breaks the gate shows up
@@ -19,7 +20,8 @@
 # model reload suites, the JP6 vLLM KV cache OOM suites, the dda_triton
 # suites, the Stream URL rule suites, the vendored workflow_core mirror test,
 # the text template rule suites, the tracked credentials check with its
-# tests, and the sign-in model control suites.
+# tests, the sign-in model control suites, and the text-generation handler
+# suites.
 #
 # Left to the build because they need the image's packages: eight of the ten
 # backend unit-test files, the stream camera components gate,
@@ -95,7 +97,7 @@ jobs:
       # also ships.
       #
       # requirements-test-venv.txt is for a virtual environment that holds
-      # the backend's FastAPI, uvicorn and httpx as well. Six steps run in
+      # the backend's FastAPI, uvicorn and httpx as well. Nine steps run in
       # it. The job's interpreter does not get those packages, so that no
       # other step gains a package that would make its skipped tests run.
       #
@@ -532,3 +534,24 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
             -p no:cacheprovider -v test/backend-test/sign_in_model_control
+
+      # The tests in test/backend-test/text_generation, by directory: the
+      # device API's text-generation routes
+      # (src/backend/endpoints/text_generation.py), which the vLLM runtime
+      # and the llama.cpp runtime share, and the device's reasoning setting
+      # with its routes. They cover the checks of a request, its image,
+      # video and reasoning effort among them, the fields of an answer, and
+      # the answers and stream events for a model that is not ready and for
+      # the runtime's errors. No build gate runs them. The step runs in the
+      # virtual environment, with the PYTHONPATH of the llama.cpp step: two
+      # files import test/backend-test/llamacpp_fakes.py, whose fake engine
+      # listens on 127.0.0.1. Without the directory's conftest, which sets
+      # 25 examples a property, Hypothesis runs its own settings: 100
+      # examples, or the number that a property sets itself.
+      - name: Text-generation handler suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          PYTHONPATH: src/backend:test/backend-test
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pytest --noconftest \
+            -p no:cacheprovider -v test/backend-test/text_generation
