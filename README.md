@@ -1339,7 +1339,7 @@ A packaged workflow is offered only to devices whose recorded architecture is am
 
 ### Deployment Options
 
-- **Auto-included components**: when a deployment contains LocalServer or a model component, the portal adds `aws.greengrass.Nucleus` (pinned to the Nucleus version the device runs, when it can be read), `aws.greengrass.LogManager` (uploads logs to CloudWatch every 5 minutes), `aws.greengrass.ShadowManager` (syncs the camera registry, camera bindings, and model status shadows with IoT Core), and `aws.edgeml.dda.InferenceUploader` when the UseCase enables it.
+- **Auto-included components**: when a deployment contains LocalServer or a model component, the portal adds `aws.greengrass.Nucleus` (pinned to the Nucleus version the device runs, when it can be read), `aws.greengrass.LogManager` (uploads logs to CloudWatch every 5 minutes), `aws.greengrass.ShadowManager` (syncs the camera registry, camera bindings, model status, and workflow tuning shadows with IoT Core), and `aws.edgeml.dda.InferenceUploader` when the UseCase enables it.
 - **Advanced Options**: **Auto Rollback** sets the Greengrass failure handling to `ROLLBACK` (off: `DO_NOTHING`). **Component Update Timeout** sets `timeoutInSeconds` in the Greengrass component update policy.
 
 ### Monitoring Deployments
