@@ -95,7 +95,7 @@ starlette==1.11.2
 # suites" loads that conftest. The build gate installs sarge without a
 # version.
 annotated-doc==0.0.7
-annotated-types==0.8.0
+annotated-types==0.9.0
 anyio==4.16.0
 attrs==26.1.0
 click==8.5.1
