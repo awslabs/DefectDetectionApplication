@@ -1339,7 +1339,7 @@ A packaged workflow is offered only to devices whose recorded architecture is am
 
 ### Deployment Options
 
-- **Auto-included components**: when a deployment contains LocalServer or a model component, the portal adds `aws.greengrass.Nucleus` (pinned to the Nucleus version the device runs, when it can be read), `aws.greengrass.LogManager` (uploads logs to CloudWatch every 5 minutes), `aws.greengrass.ShadowManager` (syncs the camera registry, camera bindings, and model status shadows with IoT Core), and `aws.edgeml.dda.InferenceUploader` when the UseCase enables it.
+- **Auto-included components**: when a deployment contains LocalServer or a model component, the portal adds `aws.greengrass.Nucleus` (pinned to the Nucleus version the device runs, when it can be read), `aws.greengrass.LogManager` (uploads logs to CloudWatch every 5 minutes), `aws.greengrass.ShadowManager` (syncs the camera registry, camera bindings, model status, and workflow tuning shadows with IoT Core), and `aws.edgeml.dda.InferenceUploader` when the UseCase enables it.
 - **Advanced Options**: **Auto Rollback** sets the Greengrass failure handling to `ROLLBACK` (off: `DO_NOTHING`). **Component Update Timeout** sets `timeoutInSeconds` in the Greengrass component update policy.
 
 ### Monitoring Deployments
@@ -2424,6 +2424,43 @@ affected. This rests on the code and its tests, and on the checks under
   LocalServer variant but `amd64Nvidia` and `arm64JP6`. Of a reboot, the
   container check showed the part that a LocalServer restart shares: a new
   backend process, then each model component's Startup.
+
+**A LocalServer with the text-generation bridge answers a workflow's
+VLM/LLM Inference node with any sign-in setting.** The node, and a score
+run of [Workflow Tuning](docs/user-guide/09-workflow-tuning.md) that
+executes on the device, ask the backend for a generation and hold no
+credential. With local login, with token authentication and with both, the
+backend of such a LocalServer hands each of these requests to the function
+of the device API's generate route inside its own process. The request
+passes the route's own checks, and no listener serves it. With neither
+sign-in the node posts its request to the device API at `localhost:5000`,
+as before. The device API's generate route,
+`POST /text-generation/<model-name>/generate`, still asks for a credential
+while a sign-in is on. For each generation that it hands over, the
+backend's log holds one line,
+`text generation for the workflow engine: model '<name>' answered <status> in <n> ms`.
+A backend that could not set the bridge up logs
+`[TEXT GENERATION BRIDGE SETUP FAILED]` and posts every request, as an
+earlier LocalServer does. On an earlier LocalServer the run records an
+error for the node where its answer would be:
+`Text_Generation_API returned 401` with local login, and a refused
+connection to `localhost:5000` with token authentication. This rests on
+the code and its tests, and on two checks. A container check ran the
+node's invoker inside the backend with neither sign-in, with local login,
+with token authentication (with a stand-in identity provider) and with
+both: without the bridge it got its answer with neither sign-in only, and
+with the bridge with all four, while the generate route still answered a
+request without a credential 401 with a sign-in on. On a Jetson AGX Orin
+with JetPack 6 with local login on, a run of a workflow with a VLM/LLM
+Inference node and a vLLM model recorded
+`Text_Generation_API returned 401` on a LocalServer without the bridge.
+On a LocalServer with it the run recorded the model's answer, the
+backend's log held the line above with the status 200, and the generate
+route still answered a request without a credential 401. With local
+login turned off again the run recorded the model's answer and the node
+posted to the device API. Not shown on a device: token authentication, a
+score run of Workflow Tuning, a llama.cpp model, and any LocalServer
+variant but `arm64JP6`.
 
 **A LocalServer without the listener,** a version from before it or one
 whose listener could not start, works as LocalServers did before it: the
