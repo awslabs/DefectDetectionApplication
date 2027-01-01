@@ -20,6 +20,11 @@
  *    state (Requirement 1.6); HTTP 401 → credentials-rejected state with
  *    nothing stored (Requirement 1.7); success → session persisted and
  *    credentials retained in memory only (Requirement 1.2).
+ *  - Sign-out (`logout`): drops the retained credentials, asks the
+ *    LocalServer once to end the stored session
+ *    (`POST /local-auth/logout`), then discards the Session_Token and
+ *    surfaces the login screen whatever the LocalServer answered. The
+ *    request does not go through the 401 re-login interception.
  *
  * The wrapper is effectful (network + storage), so its collaborators
  * (`fetch`, storage, clock-driven timeout, auth-expired notification) are
@@ -38,7 +43,7 @@ import {
   type StoredSession,
 } from "../auth/session";
 import { requestOrigin } from "./base";
-import { loginUrl } from "./routes";
+import { loginUrl, logoutUrl } from "./routes";
 
 // --------------------------------------------------------------------------
 // Types
@@ -293,6 +298,41 @@ function reloginOnce(): Promise<StoredSession | null> {
     });
   }
   return reloginInFlight;
+}
+
+// --------------------------------------------------------------------------
+// Sign-out
+// --------------------------------------------------------------------------
+
+/**
+ * Signs the kiosk out of the LocalServer in use.
+ *
+ * 1. Drops the retained credentials first, so a 401 of a request that is
+ *    under way cannot sign in again with them. A re-login that is already
+ *    under way is left to end, and the credentials it retained again are
+ *    dropped too, so the session it may have stored is the one ended below.
+ * 2. Asks the LocalServer to end the stored session: one
+ *    `POST /local-auth/logout` with the session's bearer token, sent
+ *    straight through `requestWithToken` and not through `apiFetch`, so a
+ *    401 starts no re-login. Its outcome is ignored: a LocalServer that
+ *    cannot be reached, or one from before the route (404), must not keep
+ *    the kiosk signed in. Nothing is posted when no session is stored for
+ *    this LocalServer.
+ * 3. Discards the stored Session_Token and surfaces the login screen
+ *    through `onAuthExpired`, as an expired session does.
+ */
+export async function logout(): Promise<void> {
+  clearRetainedCredentials();
+  if (reloginInFlight !== null) {
+    await reloginInFlight.catch(() => null);
+    clearRetainedCredentials();
+  }
+  const url = logoutUrl();
+  const session = loadSession(config.storage, requestOrigin(url));
+  if (session !== null) {
+    await requestWithToken(url, { method: "POST" }, session.token);
+  }
+  handleAuthExpired();
 }
 
 // --------------------------------------------------------------------------

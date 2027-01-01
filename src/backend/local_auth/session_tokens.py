@@ -23,7 +23,12 @@ Pure token functions over an injected clock and credential cache:
   (``hmac.compare_digest``), and expired tokens (``exp <= now``,
   Requirements 8.5, 8.7), then re-checks the credential cache so that an
   account marked disabled (or removed) by sync instantly invalidates every
-  outstanding token for it (Requirement 8.6, design decision D6).
+  outstanding token for it (Requirement 8.6, design decision D6). Given a
+  record of ended sessions (``revocations``, see ``session_revocations``),
+  it also rejects a token whose id (``jti``) is recorded there: a sign-out
+  ends that one session, and other tokens of the account stay valid.
+- ``token_id_and_expiry``: the ``(jti, exp)`` of a token that the caller
+  has validated, which is what a sign-out records.
 - ``get_or_create_secret``: 32 random bytes at
   ``/aws_dda/local_session_secret`` (mode ``0600``), regenerated when the
   file is missing or unreadable.
@@ -40,7 +45,7 @@ import os
 import secrets
 import uuid
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, Union
+from typing import Any, Mapping, Optional, Tuple, Union
 
 DEFAULT_SECRET_PATH = "/aws_dda/local_session_secret"
 SECRET_NUM_BYTES = 32
@@ -113,16 +118,51 @@ def _is_enabled(account: Any) -> bool:
     return getattr(account, "enabled", False) is True
 
 
+def token_id_and_expiry(token: Any) -> Optional[Tuple[str, int]]:
+    """The ``(jti, exp)`` of a token's payload segment.
+
+    The signature is NOT checked here: the caller has validated the token
+    (``validate_token``, through the authorization of the request that
+    carries it), and reads from it what a sign-out records. Returns ``None``
+    when the token does not have the two segments, its payload does not
+    decode to an object, or the payload lacks a non-empty string ``jti`` or
+    an integer ``exp``.
+    """
+    if not isinstance(token, str):
+        return None
+    segments = token.split(".")
+    if len(segments) != 2 or not segments[0] or not segments[1]:
+        return None
+    try:
+        payload = json.loads(_b64url_decode(segments[0]).decode("utf-8"))
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+    if not isinstance(jti, str) or not jti:
+        return None
+    if not isinstance(exp, int) or isinstance(exp, bool):
+        return None
+    return jti, exp
+
+
 def validate_token(
-    secret: bytes, token: str, now: int, cache: Any
+    secret: bytes, token: str, now: int, cache: Any, revocations: Any = None
 ) -> Union[Any, AuthError]:
     """Validate a Local_Session_Token against ``secret``, ``now`` and ``cache``.
 
     Returns the account record from ``cache`` on success, or an
     :class:`AuthError` describing why validation failed. Rejects, in order:
     malformed structure, bad signature (constant-time comparison),
-    ``exp <= now`` (Requirements 8.5, 8.7), then account absent or disabled
-    in the credential cache (Requirement 8.6, D6 revocation-on-disable).
+    ``exp <= now`` (Requirements 8.5, 8.7), a token id that ``revocations``
+    records as ended by a sign-out, then account absent or disabled in the
+    credential cache (Requirement 8.6, D6 revocation-on-disable).
+
+    ``revocations`` is the record of ended sessions (an object with
+    ``is_revoked(token_id, now)``, see ``session_revocations``). With the
+    default ``None`` no record is asked.
     """
     if not isinstance(token, str):
         return AuthError("malformed token: not a string")
@@ -155,6 +195,17 @@ def validate_token(
         return AuthError("malformed token: missing exp")
     if exp <= now:
         return AuthError("token expired")
+
+    # A sign-out records the id of its session's token until that token
+    # expires; the id is inside the signed payload checked above.
+    jti = payload.get("jti")
+    if (
+        revocations is not None
+        and isinstance(jti, str)
+        and jti
+        and revocations.is_revoked(jti, now) is True
+    ):
+        return AuthError("session ended")
 
     # Re-check the credential cache on every validation so a disabled flag
     # arriving by sync instantly revokes all outstanding tokens (8.6, D6).

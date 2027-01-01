@@ -88,6 +88,7 @@ export const APIList = {
   getAuthConfig: `${Connection.ENDPOINT}/authorization-configurations`,
   getLocalAuthStatus: `${Connection.ENDPOINT}/local-auth/status`,
   postLocalAuthLogin: `${Connection.ENDPOINT}/local-auth/login`,
+  postLocalAuthLogout: `${Connection.ENDPOINT}/local-auth/logout`,
 };
 
 export const AppDescriptions = {

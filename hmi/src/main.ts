@@ -7,6 +7,9 @@
  *    the token is expired; resume otherwise — Requirements 1.1, 1.5).
  *  - `api/client` configured so a failed single re-login surfaces the login
  *    screen (Requirement 1.8) and stops the poller.
+ *  - The header's Sign out control: `logout` ends the session and surfaces
+ *    the login screen the same way, and the startup decision then runs
+ *    again.
  *  - After entering the app: registrations fetched (Requirement 2.1),
  *    default workflow selected by latest most-recent-run `startedAt`
  *    (Requirements 2.4, 2.7), immediate first poll, then the 2-second cycle
@@ -18,7 +21,7 @@
  * LocalServer's guarded static mount (Requirement 6.7).
  */
 
-import { apiFetch, configureApiClient, login } from "./api/client";
+import { apiFetch, configureApiClient, login, logout } from "./api/client";
 import { localAuthStatusUrl } from "./api/routes";
 import type { Execution } from "./api/types";
 import { startupScreen } from "./auth/session";
@@ -76,6 +79,14 @@ const renderer = createRenderer(getAppRoot(), {
     dispatch({ type: "return-to-live" }); // 7.5
     // Reload the live run's data (cache-backed, so normally no network).
     void poller.pollNow();
+  },
+
+  onSignOut() {
+    // `logout` stops the poller and shows the login form through
+    // `onAuthExpired`. The startup decision then runs as at a page load: the
+    // form stays while local login is enabled, and a device whose local
+    // login was disabled meanwhile is entered without one.
+    void logout().then(() => start());
   },
 });
 

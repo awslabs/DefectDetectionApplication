@@ -542,6 +542,10 @@ describe("legacy API client and config/Interface exports (3.1, 3.3)", () => {
       // config/Interface.tsx; the baseline was re-observed and updated.
       getLocalAuthStatus: `${E}/local-auth/status`,
       postLocalAuthLogin: `${E}/local-auth/login`,
+      // Observed-baseline update (suite maintenance convention): the
+      // sign-out of a local login session added this entry to
+      // config/Interface.tsx; the baseline was re-observed and updated.
+      postLocalAuthLogout: `${E}/local-auth/logout`,
     });
 
     expect(Object.keys(InterfaceModule.AppDescriptions).sort()).toEqual([

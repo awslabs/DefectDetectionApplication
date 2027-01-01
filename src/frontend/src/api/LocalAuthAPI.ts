@@ -60,3 +60,26 @@ export async function localLoginAPI(
   );
   return data;
 }
+
+/**
+ * How long the sign-out waits for the station's answer, in milliseconds.
+ * The session ends in the browser after the answer or after this time, so
+ * a station that does not answer delays the sign-out by this much at most.
+ */
+export const LOCAL_LOGOUT_TIMEOUT_MS = 10_000;
+
+/**
+ * End the local login session whose token is given, on the station
+ * (`POST /local-auth/logout`, answer 204). The station refuses that token
+ * from then on; other sessions of the account go on.
+ *
+ * The request names the session's token in its own `Authorization` header.
+ * The default header carries the same token while local login is the only
+ * sign-in, and the token sign-in's token while both sign-ins are on.
+ */
+export async function localLogoutAPI(token: string): Promise<void> {
+  await axios.post(APIList.postLocalAuthLogout, undefined, {
+    headers: { Authorization: `Bearer ${token}` },
+    timeout: LOCAL_LOGOUT_TIMEOUT_MS,
+  });
+}
