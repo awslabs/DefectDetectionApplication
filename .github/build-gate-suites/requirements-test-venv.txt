@@ -19,8 +19,8 @@
 # The versions of src/backend/requirements.txt, which every LocalServer image
 # installs. A version changes there first, and here in the same change.
 # Dependabot opens no pull request for these lines, for a newer version or
-# for a security update (.github/dependabot.yml). pillow has that file's
-# version for Python 3.11 and later.
+# for a security update (.github/dependabot.yml). fastapi and pillow have
+# that file's version for Python 3.11 and later.
 #
 # awsiotsdk is for the step "dda_triton suites": five of its test files
 # import a module that imports utils/gg_utils.py, which imports the AWS IoT
@@ -36,13 +36,13 @@
 # set up a database with the backend's models.
 asgi-correlation-id==4.2.0
 awsiotsdk==1.31.0
-fastapi==0.109.2
+fastapi==0.168.5
 grpcio==1.71.2
-httpx==0.24.1
+httpx==0.29.0
 jsonschema==4.17.3
 marshmallow==3.26.2
 pillow==13.0.0
-pydantic==2.6.4
+pydantic==2.14.4
 sqlalchemy==2.0.21
 structlog==22.1.0
 uvicorn==0.23.2
@@ -56,30 +56,37 @@ uvicorn==0.23.2
 # imports dda_triton/model_config_pb2.py, which imports protobuf.
 protobuf==5.29.6
 
-# Dependencies whose version the lines above decide. Each is the newest
-# release that its requirement allows: awsiotsdk 1.31.0 requires
-# awscrt==0.36.1, fastapi 0.109.2 requires starlette<0.37.0, pydantic 2.6.4
-# requires pydantic-core==2.16.3, httpx 0.24.1 requires httpcore<0.18.0, and
-# httpcore 0.17.3 requires h11<0.15. A version changes only together with
-# awsiotsdk, fastapi, pydantic or httpx, so Dependabot opens no pull request
-# for these lines either. An alert for one of them is fixed in
-# src/backend/requirements.txt, with a newer awsiotsdk, fastapi, pydantic or
-# httpx.
+# Dependencies of the lines above. Dependabot opens no pull request for
+# these five lines either. An alert for one of them is fixed where its
+# version changes first.
+#
+# awscrt and pydantic-core: awsiotsdk 1.31.0 requires awscrt==0.36.1 and
+# pydantic 2.14.4 requires pydantic-core==2.50.5, so a version changes only
+# together with awsiotsdk or pydantic, in src/backend/requirements.txt.
+#
+# h11, httpcore and starlette: their requirements leave the version open.
+# fastapi 0.168.5 requires starlette>=1.6.0, httpx 0.29.0 requires
+# httpcore==1.*, and httpcore 1.0.9 requires h11>=0.16. They follow the list
+# of the AMD64 image
+# (src/backend/pip_constraints/amd64/requirements-py311.txt), so that the
+# job tests the versions that the image runs. A version changes there
+# first, in a refresh of the lists (README.md, section 4.8), and here in the
+# same change.
+#
+# The TestClient of Starlette 1.11.2, which test files of the job import,
+# warns that its use with httpx is deprecated and names httpx2 in its place.
+# A Starlette release that no longer takes httpx fails the collection of
+# those files.
 awscrt==0.36.1
-h11==0.14.0
-httpcore==0.17.3
-pydantic-core==2.16.3
-starlette==0.36.3
+h11==0.16.0
+httpcore==1.0.9
+pydantic-core==2.50.5
+starlette==1.11.2
 
 # The other dependencies of the lines above, and sarge.
 # src/backend/requirements.txt names none of them, and Dependabot opens a
 # pull request when a newer version exists, as for the job's own packages in
 # requirements-test.txt.
-#
-# anyio: Starlette 0.36.3's TestClient, which
-# test/backend-test/llamacpp_runtime/test_control_server.py imports, uses
-# anyio.abc.BlockingPortal, and anyio 4.16.0 warns that this alias is
-# deprecated. A release without the alias fails that file's collection.
 #
 # greenlet: SQLAlchemy 2.0.21 requires it on an x86_64 machine, which the
 # runner is.
@@ -87,12 +94,14 @@ starlette==0.36.3
 # sarge: test/backend-test/conftest.py imports it, and the step "dda_triton
 # suites" loads that conftest. The build gate installs sarge without a
 # version.
+annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
 attrs==26.1.0
 click==8.5.1
 greenlet==3.5.6
+opentelemetry-api==1.46.2
 pyrsistent==0.20.0
 sarge==0.1.8
-sniffio==1.3.1
 typing-extensions==4.16.0
+typing-inspection==0.4.5

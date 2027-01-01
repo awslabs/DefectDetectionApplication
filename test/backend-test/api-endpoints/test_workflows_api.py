@@ -339,7 +339,8 @@ class TestWorkflows(LocalServerBaseTestCase):
     def test_load_input_image_from_worflow_by_capture_id_exist_path(self, get_inference_result_mock, os_path_exist_mock):
         get_inference_result_mock.return_value.inputImageFilePath = "/tmp"
         response = self.client.get("/workflows/fake-workflow-id/capture-details/fake-capture-id/input-image")
-        os_path_exist_mock.assert_called_once()
+        # One call for the image's path, as in test_load_input_image_for_triton.
+        assert os_path_exist_mock.call_args_list.count(call("/tmp")) == 1
 
     @patch.dict(os.environ, {'is_triton':'True'})
     @patch("utils.get_is_triton.get_is_triton")
@@ -351,14 +352,17 @@ class TestWorkflows(LocalServerBaseTestCase):
         mock_get_is_triton.return_value = mock_get_instance
         response = self.client.get("/workflows/fake-workflow-id/capture-details/fake-capture-id/input-image")
         mock_open.assert_called_once()
-        assert mock_exist.call_count == 1
+        # One call for the image that the jsonl names. FastAPI calls
+        # os.path.exists for purposes of its own, with other paths.
+        assert mock_exist.call_args_list.count(call("/some/path/file.jpg")) == 1
 
     @patch("os.path.exists", return_value=False)
     @patch("utils.server_setup.inference_result_accessor.get_inference_result")
     def test_load_input_image_from_worflow_by_capture_id_nonexist_path(self, get_inference_result_mock, os_path_exist_mock):
         get_inference_result_mock.return_value.inputImageFilePath = "/tmp"
         response = self.client.get("/workflows/fake-workflow-id/capture-details/fake-capture-id/input-image")        
-        os_path_exist_mock.assert_called_once()
+        # One call for the image's path, as in test_load_input_image_for_triton.
+        assert os_path_exist_mock.call_args_list.count(call("/tmp")) == 1
         assert response.status_code == 404, f"status_code: {response.status_code}"
 
     @patch("utils.server_setup.workflow_accessor.get_workflow_by_id")

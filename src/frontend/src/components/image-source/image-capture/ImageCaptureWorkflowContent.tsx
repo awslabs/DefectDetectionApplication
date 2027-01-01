@@ -45,7 +45,7 @@ import ImageCaptureTopAlert from "./ImageCaptureTopAlert";
 import { listWorkflowResults } from "api/InferenceResultAPI";
 import { APIList } from "config/Interface";
 import { captureImageType } from "components/live-result/types";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 
 interface ImageCaptureWorkflowContentProps {
   workflow: Workflow;
@@ -56,7 +56,7 @@ export default function ImageCaptureWorkflowContent({ workflow }: ImageCaptureWo
   const queryClient = useQueryClient();
   const [imagePreviewError, setImagePreviewError] = useState<string | null>(null);
   const navigate = useNavigate();
-  const { authEnabled, token } = useAuth();
+  const mediaToken = useMediaToken();
 
   const {
     hasModel,
@@ -309,7 +309,7 @@ export default function ImageCaptureWorkflowContent({ workflow }: ImageCaptureWo
       .replace("{capture_id}", captureId);
     return (
       <InteractableImage
-        imageSrc={`${getCaptureAPI}/${captureImageType.INPUT_IMAGE}${authEnabled ? `?token=${encodeURIComponent(token)}` : ""}`}
+        imageSrc={`${getCaptureAPI}/${captureImageType.INPUT_IMAGE}${mediaToken !== undefined ? `?token=${encodeURIComponent(mediaToken)}` : ""}`}
         extraActions={(
           <SpaceBetween direction="horizontal" size="xs">
             <Button variant="normal" onClick={(): void => void navigate(`/image-sources/${imageSourceId}/edit-settings`)}>
@@ -323,7 +323,7 @@ export default function ImageCaptureWorkflowContent({ workflow }: ImageCaptureWo
       />
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authEnabled, imageSourceId, latestWorkflowResult?.results, token, workflowId, isLoadingLatestWorkflowResult])
+  }, [mediaToken, imageSourceId, latestWorkflowResult?.results, workflowId, isLoadingLatestWorkflowResult])
 
   if (!workflow || !imageSource) {
     return <Alert type="info">This workflow isn't configured.</Alert>;

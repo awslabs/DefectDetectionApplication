@@ -286,16 +286,17 @@ assert_bootstrap_then_deploy() {
   [ "${lines[6]}" = "$2" ]
 }
 
-@test "deploy-auth.sh bootstraps a fresh install with exactly its deploy's acknowledgement" {
+@test "deploy-auth.sh bootstraps a new install with exactly its deploy's enforcement value" {
   install_real infrastructure/deploy-auth.sh
   install_real "$HELPER_REL"
   set_deployed_enforcement
+  missing_stacks EdgeCVPortalComputeStack
   not_bootstrapped
 
   run bash -c 'cd "$PORTAL_TREE/infrastructure" && ./deploy-auth.sh --region us-east-1'
   [ "$status" -eq 0 ]
   [[ "$output" == *"CDK not bootstrapped in this region. Bootstrapping..."* ]]
-  assert_bootstrap_then_deploy us-east-1 allowLegacyRoles=true
+  assert_bootstrap_then_deploy us-east-1 portalRegistryEnforced=true
 }
 
 @test "deploy-portal.sh keeps the auth step's enforcement line in its Deployment_Log" {
@@ -303,12 +304,13 @@ assert_bootstrap_then_deploy() {
   install_real infrastructure/deploy-auth.sh
   install_real "$HELPER_REL"
   set_deployed_enforcement
+  missing_stacks EdgeCVPortalComputeStack
   set_cfn_output EdgeCVPortalFrontendStack DistributionDomainName d1.cloudfront.net
   local log="$PORTAL_SANDBOX/deploy.log"
 
   run bash -c 'cd "$PORTAL_TREE" && ./deploy-portal.sh single-account --non-interactive --log-file "$1"' _ "$log"
   [ "$status" -eq 0 ]
-  grep -qF "Portal_Identity enforcement: CDK default (off), acknowledged (fresh install)" "$log"
+  grep -qF "Portal_Identity enforcement: true (new install)" "$log"
 }
 
 @test "deploy-auth.sh bootstraps with the deployed value its deploy keeps" {
@@ -322,22 +324,37 @@ assert_bootstrap_then_deploy() {
   assert_bootstrap_then_deploy eu-west-1 portalRegistryEnforced=true
 }
 
-@test "deploy-auth.sh on a fresh install acknowledges the CDK default" {
+@test "deploy-auth.sh deploys a new install with enforcement on" {
   install_real infrastructure/deploy-auth.sh
   install_real "$HELPER_REL"
   set_deployed_enforcement
+  missing_stacks EdgeCVPortalComputeStack
 
   run bash -c 'cd "$PORTAL_TREE/infrastructure" && ./deploy-auth.sh --region us-east-1'
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Portal_Identity enforcement: CDK default (off), acknowledged (fresh install)"* ]]
+  [[ "$output" == *"Portal_Identity enforcement: true (new install)"* ]]
   [[ "$output" != *"Data-plane scoping"* ]]
   run npx_args
   [ "${lines[0]}" = "cdk" ]
   [ "${lines[1]}" = "deploy" ]
   [ "${lines[2]}" = "EdgeCVPortalAuthStack" ]
   [ "${lines[$((${#lines[@]} - 2))]}" = "-c" ]
-  [ "${lines[$((${#lines[@]} - 1))]}" = "allowLegacyRoles=true" ]
-  [[ "$output" != *"portalRegistryEnforced"* ]]
+  [ "${lines[$((${#lines[@]} - 1))]}" = "portalRegistryEnforced=true" ]
+  [[ "$output" != *"allowLegacyRoles"* ]]
+}
+
+@test "deploy-auth.sh keeps enforcement off for a deployed portal whose handlers carry no value" {
+  install_real infrastructure/deploy-auth.sh
+  install_real "$HELPER_REL"
+  set_deployed_enforcement
+  set_stack_status EdgeCVPortalComputeStack UPDATE_COMPLETE
+
+  run bash -c 'cd "$PORTAL_TREE/infrastructure" && ./deploy-auth.sh --region us-east-1'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Portal_Identity enforcement: false (kept from deployed)"* ]]
+  run npx_args
+  [ "${lines[$((${#lines[@]} - 1))]}" = "portalRegistryEnforced=false" ]
+  [[ "$output" != *"allowLegacyRoles"* ]]
 }
 
 @test "deploy-auth.sh keeps the deployed value" {
@@ -385,32 +402,35 @@ assert_bootstrap_then_deploy() {
 }
 
 # ---------------------------------------------------------------------------
-# The three building scripts: the acknowledgement and the data-plane line
+# The three building scripts: the enforcement value and the data-plane line
 # ---------------------------------------------------------------------------
 
-@test "deploy-infrastructure.sh acknowledges a fresh install and logs the data-plane scoping" {
+@test "deploy-infrastructure.sh deploys a new install with enforcement on and logs the data-plane scoping" {
   install_real deploy-infrastructure.sh
   install_real scripts/portal-mcp-stack.sh
+  install_real scripts/portal-assistant-stack.sh
   install_real "$HELPER_REL"
   set_deployed_enforcement
+  missing_stacks EdgeCVPortalComputeStack
   # The node stub prints the scoping. stub_output gets an explicit empty
   # stderr: with two arguments its last command, the stderr test, fails.
   stub_output node tag ""
 
   run bash -c 'cd "$PORTAL_TREE" && ./deploy-infrastructure.sh'
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Portal_Identity enforcement: CDK default (off), acknowledged (fresh install)"* ]]
+  [[ "$output" == *"Portal_Identity enforcement: true (new install)"* ]]
   assert_data_plane_line_after_build
   run npx_args
   [ "${lines[0]}" = "cdk" ]
   [ "${lines[1]}" = "deploy" ]
-  [[ "$output" == *"allowLegacyRoles=true"* ]]
-  [[ "$output" != *"portalRegistryEnforced"* ]]
+  [[ "$output" == *"portalRegistryEnforced=true"* ]]
+  [[ "$output" != *"allowLegacyRoles"* ]]
 }
 
 @test "deploy-infrastructure.sh logs a value kept from the deployed handlers" {
   install_real deploy-infrastructure.sh
   install_real scripts/portal-mcp-stack.sh
+  install_real scripts/portal-assistant-stack.sh
   install_real "$HELPER_REL"
   set_deployed_enforcement true
 
@@ -440,34 +460,68 @@ assert_bootstrap_then_deploy() {
   [[ "$output" == *"portalRegistryEnforced=true"* ]]
 }
 
-@test "deploy-frontend.sh acknowledges a fresh install" {
+@test "deploy-frontend.sh keeps enforcement off for a deployed portal whose handlers carry no value" {
   install_real deploy-frontend.sh
   install_real "$HELPER_REL"
   stub_frontend_outputs
   set_region ""
   set_deployed_enforcement
+  set_stack_status EdgeCVPortalComputeStack UPDATE_COMPLETE
 
   run bash -c 'cd "$PORTAL_TREE" && ./deploy-frontend.sh'
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Portal_Identity enforcement: CDK default (off), acknowledged (fresh install)"* ]]
+  [[ "$output" == *"Portal_Identity enforcement: false (kept from deployed)"* ]]
   run npx_args
-  [ "${lines[$((${#lines[@]} - 1))]}" = "allowLegacyRoles=true" ]
+  [ "${lines[$((${#lines[@]} - 1))]}" = "portalRegistryEnforced=false" ]
 }
 
-@test "deploy_portal_fixes.sh builds, logs the data-plane scoping and acknowledges a fresh install" {
+@test "deploy-frontend.sh redeploys with enforcement on while the Compute stack's first create has not completed" {
+  install_real deploy-frontend.sh
+  install_real "$HELPER_REL"
+  stub_frontend_outputs
+  set_region ""
+  set_deployed_enforcement
+  set_stack_status EdgeCVPortalComputeStack ROLLBACK_COMPLETE
+
+  run bash -c 'cd "$PORTAL_TREE" && ./deploy-frontend.sh'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Portal_Identity enforcement: true (new install)"* ]]
+  run npx_args
+  [ "${lines[$((${#lines[@]} - 1))]}" = "portalRegistryEnforced=true" ]
+  [[ "$output" != *"allowLegacyRoles"* ]]
+}
+
+@test "deploy_portal_fixes.sh builds, logs the data-plane scoping and deploys a new install with enforcement on" {
   install_real infrastructure/deploy_portal_fixes.sh
   install_real "$HELPER_REL"
   set_region ""
   set_deployed_enforcement
+  missing_stacks EdgeCVPortalComputeStack
   stub_output node tag ""
 
   run bash -c 'cd "$PORTAL_TREE/infrastructure" && ./deploy_portal_fixes.sh'
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Portal_Identity enforcement: CDK default (off), acknowledged (fresh install)"* ]]
+  [[ "$output" == *"Portal_Identity enforcement: true (new install)"* ]]
+  [[ "$output" == *"  portalRegistryEnforced=true"* ]]
   assert_data_plane_line_after_build
   run npx_args
-  [[ "$output" == *"allowLegacyRoles=true"* ]]
-  [[ "$output" != *"portalRegistryEnforced"* ]]
+  [[ "$output" == *"portalRegistryEnforced=true"* ]]
+  [[ "$output" != *"allowLegacyRoles"* ]]
+}
+
+@test "deploy_portal_fixes.sh keeps enforcement off for a deployed portal whose handlers carry no value" {
+  install_real infrastructure/deploy_portal_fixes.sh
+  install_real "$HELPER_REL"
+  set_region ""
+  set_deployed_enforcement
+  set_stack_status EdgeCVPortalComputeStack UPDATE_COMPLETE
+
+  run bash -c 'cd "$PORTAL_TREE/infrastructure" && ./deploy_portal_fixes.sh'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Portal_Identity enforcement: false (kept from deployed)"* ]]
+  run npx_args
+  [[ "$output" == *"portalRegistryEnforced=false"* ]]
+  [[ "$output" != *"allowLegacyRoles"* ]]
 }
 
 @test "deploy_portal_fixes.sh logs a value kept from the deployed handlers" {

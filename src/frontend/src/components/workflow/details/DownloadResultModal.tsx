@@ -21,7 +21,7 @@ import { useEffect, useState } from "react";
 import { css } from "@emotion/css";
 import { ExportManifestFormat, PredictionResult, retrainInputImages } from "api/WorkflowAPI";
 import { OptionDefinition } from "@cloudscape-design/components/internal/components/option/interfaces";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 
 interface DownloadResultModalProps {
   visible: boolean;
@@ -71,7 +71,7 @@ export default function DownloadResultModal({
   onClose,
   workflowId,
 }: DownloadResultModalProps): JSX.Element {
-  const { token, authEnabled } = useAuth();
+  const mediaToken = useMediaToken();
   const [dateRange, setTimeRange] = useState<DateRangePickerProps.Value | null>(null);
   const [imageQuantity, setImageQuantity] = useState(`${MIN_QUANTITY}`);
   const [selectedOption, setSelectedOption] = useState(imageClassificationOptions[0]);
@@ -218,7 +218,7 @@ export default function DownloadResultModal({
                       endTime,
                       inputImageLimit: Number.parseInt(imageQuantity),
                       predictionResult: selectedOption.value as PredictionResult,
-                      ...(authEnabled ? { token } : {}),
+                      ...(mediaToken !== undefined ? { token: mediaToken } : {}),
                       // The default adds nothing to the request or the URL.
                       ...(manifestFormatOption.value === "instance"
                         ? { manifestFormat: manifestFormatOption.value as ExportManifestFormat }

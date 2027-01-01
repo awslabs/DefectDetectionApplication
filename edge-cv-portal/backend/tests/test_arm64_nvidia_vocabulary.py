@@ -283,6 +283,7 @@ class TestUserSetsTheDeviceArchitecture:
     @staticmethod
     def _put(env, devices_module, device_id, value):
         usecase_id = env.create_usecase()
+        env.put_device_in_account(usecase_id, device_id)
         admin = env.make_user(role="UseCaseAdmin")
         event = env.event("PUT", "/devices/{id}", admin,
                           workflow_id=device_id,
