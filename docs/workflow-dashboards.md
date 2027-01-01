@@ -106,7 +106,7 @@ status and, when it is not ready, what to do:
 | Ingestion resources | Portal-account use cases: always. Cross-account: the account's telemetry rule exists and points at the Portal's ingest alias for that account. | Update the use-case account template (`DDAPortalUseCaseAccountStack`) in the use case's account to the version with telemetry. |
 | Region | the use case is in the Portal's region | Telemetry is not supported for use cases outside the Portal's region. |
 | Role form (cross-account only) | the role ARN is an IAM role of the use case's account | Register the use case with its account's `DDAPortalAccessRole` ARN. |
-| Device records | every managed core device of the use case has a device record naming this use case; the item lists the ones that do not and says when a record names another use case | A UseCaseAdmin or PortalAdmin sets the device's **Target architecture** on its device page (Devices, then the device), which calls `PUT /devices/{id}` with `{"usecase_id": "<this use case>", "target_architecture": "<arch>"}`; `{"usecase_id": ..., "test_device": false}` also works; or re-run quick setup on the device. The route needs `node_designer:manage`, which Operators do not hold. Until then the device publishes nothing and cannot be added to a dashboard. |
+| Device records | every managed core device of the use case has a device record naming this use case; the item lists the ones that do not and says when a record names another use case | A UseCaseAdmin or PortalAdmin sets the device's **Target architecture** on its device page (Devices, then the device), which calls `PUT /devices/{id}` with `{"usecase_id": "<this use case>", "target_architecture": "<arch>"}`; `{"usecase_id": ..., "test_device": false}` also works; or re-run quick setup on the device. The route needs `node_designer:manage`, which Operators do not hold. For a device whose record names another use case, the route needs it in that use case too, which a PortalAdmin or a UseCaseAdmin of both use cases holds. Until then the device publishes nothing and cannot be added to a dashboard. |
 | A telemetry source | a summary of the use case has arrived | Deploy the LocalServer release that carries the telemetry agent to a device of this use case; summaries appear within a minute of enabling. |
 | Media location | the Portal can list the use case's results bucket under `dda-telemetry/` | When the bucket does not exist: create the use case's inference-results bucket, or set its override (nothing in the repository creates the default bucket). When the Portal is refused: an override bucket is read only when it is tagged `dda-portal:managed=true` (cross-account) or once the data-plane grant is wired (Portal account); the default bucket needs the use-case account template with telemetry. |
 | Media retention | the bucket carries the `DDATelemetryClips` and `DDATelemetryLive` lifecycle rules and versioning is not enabled | Run `scripts/telemetry_lifecycle.py --bucket <name> --clip-days <n> --apply` with operator credentials. |
@@ -276,10 +276,13 @@ people:
   case can read or replace another use case's clips and live frames in the
   same account. The sequence and checksum checks catch accidents, not intent;
   the only isolation is a separate account per use case.
-- Any UseCaseAdmin can re-point a device record to another use case through
-  the device update route; the device's telemetry shadow follows the record on
-  the next settings write or re-sync, and the original use case loses that
-  device's telemetry until the record is set back.
+- Use cases that share an account and a region list the same devices, while a
+  device record names one use case. A device without a record gets it in the
+  use case from whose device page its **Target architecture** is first set, or
+  for which quick setup registered it. From then on the device update route
+  changes the record's use case only for a PortalAdmin or a UseCaseAdmin of
+  both use cases. The device's telemetry shadow follows the record on the next
+  settings write or re-sync.
 
 The Portal never exposes a public object or URL: clip and frame URLs are minted
 per request, after the permission check and the enforcement guard, for 15

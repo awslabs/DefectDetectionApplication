@@ -560,6 +560,34 @@ class WorkflowStoreEnv:
         })
         return usecase_id
 
+    def put_device_in_account(self, usecase_id, device_id):
+        """Give the account of a use case the AWS IoT thing of a device.
+
+        The use case becomes a single-account use case (its role ARN is the
+        account's root), so the clients a handler builds for it are moto's,
+        and the thing is created there.
+        """
+        import boto3
+        from botocore.exceptions import ClientError
+
+        self.stack.tables.usecases.update_item(
+            Key={"usecase_id": usecase_id},
+            UpdateExpression=("SET cross_account_role_arn = :role_arn, "
+                              "external_id = :external_id, #region = :region"),
+            ExpressionAttributeNames={"#region": "region"},
+            ExpressionAttributeValues={
+                ":role_arn": "arn:aws:iam::123456789012:root",
+                ":external_id": "ext-id",
+                ":region": REGION,
+            },
+        )
+        try:
+            boto3.client("iot", region_name=REGION).create_thing(
+                thingName=device_id)
+        except ClientError as error:
+            if error.response["Error"]["Code"] != "ResourceAlreadyExistsException":
+                raise
+
     def make_user(self, role="DataScientist"):
         user_id = f"user-{uuid.uuid4()}"
         return {
