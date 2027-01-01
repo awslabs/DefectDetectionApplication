@@ -114,6 +114,12 @@ def now_ms():
     return int(time.time() * 1000)
 
 
+def put_device_record(env, device_id, usecase_id):
+    """The device's portal devices-table record, which names its Use_Case."""
+    env.stack.tables.devices.put_item(Item={
+        "device_id": device_id, "usecase_id": usecase_id})
+
+
 def put_meta(camera_env, device_id, usecase_id, last_report_at,
              never_synced=False):
     camera_env.registry.put_item(Item={
@@ -144,6 +150,7 @@ class TestGetCameras:
         user = env.make_user(role="Viewer")
         usecase_id = env.create_usecase()
         device_id = f"thing-{uuid.uuid4()}"
+        put_device_record(env, device_id, usecase_id)
 
         status, body = invoke(camera_env, "GET", device_id, user,
                               query={"usecase_id": usecase_id})
@@ -154,15 +161,19 @@ class TestGetCameras:
         assert body["device_status"] == "UNKNOWN"
 
     def test_unresolvable_usecase_is_rejected(self, camera_env, env):
-        """A device the registry has never seen needs the usecase_id
-        parameter for the authorization check."""
+        """A device with neither a devices-table record nor registry items
+        has no Use_Case to authorize against: 404, with or without the
+        usecase_id parameter."""
         user = env.make_user(role="Viewer")
+        usecase_id = env.create_usecase()
         device_id = f"thing-{uuid.uuid4()}"
 
-        status, body = invoke(camera_env, "GET", device_id, user)
+        for query in (None, {"usecase_id": usecase_id}):
+            status, body = invoke(camera_env, "GET", device_id, user,
+                                  query=query)
 
-        assert status == 400
-        assert "usecase_id" in body["error"]
+            assert status == 404
+            assert "not registered" in body["error"]
 
     def test_synced_device_lists_entries_with_staleness_and_absence(
             self, camera_env, env):

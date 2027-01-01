@@ -83,9 +83,10 @@ DATA_BUCKET_ALLOWLIST="${DATA_BUCKET_ALLOWLIST:-}"
 if ! ENFORCED=$(portal_registry_enforced_for_deploy "$REGION"); then
   exit 1
 fi
-# bin/app.ts refuses to synthesize without a recognized portalRegistryEnforced
-# unless allowLegacyRoles=true acknowledges a fresh install (no portal handler
-# deployed yet); the effective value and its provenance go to the deploy log
+# bin/app.ts refuses to synthesize without a recognized portalRegistryEnforced,
+# so a value is always passed. The helper prints none where the region has no
+# portal yet, a new install, which deploys with enforcement on. The effective
+# value and its provenance go to the deploy log
 # (portal-authorization-and-iam-scoping, D7-A).
 if [ -n "$ENFORCED" ]; then
   ENFORCED_ARGS=(-c "portalRegistryEnforced=$ENFORCED")
@@ -95,8 +96,9 @@ if [ -n "$ENFORCED" ]; then
     ENFORCEMENT_PROVENANCE="Portal_Identity enforcement: $ENFORCED (kept from deployed)"
   fi
 else
-  ENFORCED_ARGS=(-c "allowLegacyRoles=true")
-  ENFORCEMENT_PROVENANCE="Portal_Identity enforcement: CDK default (off), acknowledged (fresh install)"
+  ENFORCED=true
+  ENFORCED_ARGS=(-c "portalRegistryEnforced=$ENFORCED")
+  ENFORCEMENT_PROVENANCE="Portal_Identity enforcement: $ENFORCED (new install)"
 fi
 # The DDA permissions boundary the account was bootstrapped with: every role
 # the app creates must carry it. See scripts/portal-permissions-boundary.sh.
@@ -132,7 +134,7 @@ echo "=== $(date -u '+%FT%TZ') portal deploy start ==="
 echo "  account=$ACCOUNT region=$REGION"
 echo "  trustedUseCaseAccountIds=$TRUSTED"
 echo "  dataBucketAllowlist=${DATA_BUCKET_ALLOWLIST:-<unset>}"
-echo "  portalRegistryEnforced=${ENFORCED:-<CDK default (off)>}"
+echo "  portalRegistryEnforced=$ENFORCED"
 echo "  buildFleetNatGateway=${BUILD_FLEET_NAT:-<CDK default (off)>}"
 echo "  nameSuffix=${NAME_SUFFIX:-<none>}"
 echo "  stacks=$CDK_STACKS"

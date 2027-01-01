@@ -49,7 +49,7 @@ SHADOW_MANAGER = "aws.greengrass.ShadowManager"
 # The portal shadow names (deployments.py module constants; hardcoded here
 # on purpose so the tests pin the CONTRACT, not whatever the constants say).
 PORTAL_SHADOW_NAMES = ["dda-camera-registry", "dda-camera-bindings",
-                       "dda-model-status"]
+                       "dda-model-status", "dda-workflow-tuning"]
 
 # Caller-extra shadow names beyond the portal set (3.2 — must survive).
 EXTRA_SHADOW_POOL = ["custom-shadow", "site-telemetry", "ops-overrides"]
@@ -235,7 +235,7 @@ def submitted_entry_cases(draw):
 
 @st.composite
 def compliant_entry_merge_strings(draw):
-    """A merge document already carrying ALL THREE portal shadow names (any
+    """A merge document already carrying ALL portal shadow names (any
     order, optional caller extras and unknown keys, direction/classic each
     independently PRESENT OR ABSENT — the no-op gate keys on the names
     alone and must not default-fill a compliant document), serialized with
@@ -378,7 +378,7 @@ def test_compliant_input_unchanged_with_byte_identical_merge_string(
     """**Property 3: Fix Checking — compliant no-op.**
     # Validates: Requirements 3.2, 3.3, 3.5
 
-    _For any_ merge document already carrying all three portal shadow
+    _For any_ merge document already carrying all portal shadow
     names (direction/classic each independently present or absent): with
     an explicit componentVersion the helper returns 'unchanged' and the
     ENTIRE entry is untouched — the merge string byte-identical, no
@@ -475,7 +475,7 @@ def parseable_caller_names(entry):
 def merge_documents_for_state(draw, state):
     """A synchronize merge document for a named entry state: 'stale' (a
     strict subset of the portal names), 'extra' (caller extras beyond the
-    portal set), 'compliant' (all three portal names, optional extras)."""
+    portal set), 'compliant' (all portal names, optional extras)."""
     if state == "compliant":
         base = list(PORTAL_SHADOW_NAMES)
         extras = draw(st.lists(st.sampled_from(EXTRA_SHADOW_POOL),

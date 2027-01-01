@@ -5,11 +5,12 @@
 # of a group it points the image's apt sources at the archive as it was at the
 # group's timestamp, so that apt installs what it installed then.
 #
-# The timestamps are those of the image published as version 1.0.5, built on
-# 2026-11-24, whose packages dpkg-packages.list names. A build reuses the
-# layers of its early steps from an earlier build as long as those steps do
-# not change, so that image holds apt layers of 2 builds. Each timestamp is
-# two minutes before the first apt layer of a group was finished:
+# All groups have one and the same timestamp since the refresh of December
+# 2026 (README.md, section 4.9, "The refresh"). The first build of that
+# refresh, a build of 2026-12-27 from the commit 504468b5, read the archive
+# at this moment, and dpkg-packages.list names the packages that it
+# installed. A group is a set of apt steps that read one state of the
+# archive:
 #   early       the apt steps before `COPY requirements.txt`
 #   main        the apt steps after `COPY edgeagent`, the apt calls of the
 #               install scripts included
@@ -25,6 +26,6 @@
 # section 4.9.
 architecture amd64
 release 22.04
-group early ubuntu 20261007T025906Z
-group main ubuntu 20261124T000632Z
-group late ubuntu 20261124T000632Z
+group early ubuntu 20261225T000000Z
+group main ubuntu 20261225T000000Z
+group late ubuntu 20261225T000000Z
