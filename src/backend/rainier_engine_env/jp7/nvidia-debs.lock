@@ -1,0 +1,3 @@
+libcudss0-cuda-13 0.8.0.10-1 https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/sbsa/libcudss0-cuda-13_0.8.0.10-1_arm64.deb 6437324083f1f625159bf48bf0e23d6b96a865ee13874c9e5961f1925d4ad0ba
+libnvpl-blas0 0.6.1-1 https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/sbsa/libnvpl-blas0_0.6.1-1_arm64.deb 447b61708e5b99087820e4e88e8bc86f11d0816a1dd09ddc09c04808974c2bec
+libnvpl-lapack0 0.4.1-1 https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/sbsa/libnvpl-lapack0_0.4.1-1_arm64.deb cc34061704d5c9c44a17bee73ed117d3d385ea880ba2db3c18a7d1b75805bc98
