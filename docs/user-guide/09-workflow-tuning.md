@@ -73,6 +73,8 @@ The **Baseline (deployed prompt)** candidate is the prompt set deployed in the l
 | **Repeats per sample** | 1 to 3. Repeats reveal verdict instability; **1 (no repeats)** is the quickest. |
 | **Device** | For a **VLM on device** or **Nibbler (local server)** node only: the device that exported samples for it and reports the workflow; the run executes on that device, for a Nibbler node against the Nibbler server that device reaches. Bedrock nodes are scored in the cloud. |
 
+A device synchronizes the shadow `dda-workflow-tuning`, through which a score job reaches it, after a deployment such as one with LocalServer or a model component ([13.3](13-deployments.md#133-what-the-portal-adds-for-you)) from a Portal with the release in the [Portal CHANGELOG](../../edge-cv-portal/CHANGELOG.md) entry "Workflow Tuning: a score job reaches the device, and the device takes it also when it arrives after its notification", or a later one. A device whose last such deployment came from an earlier Portal needs one more deployment before a score job reaches it; until then its score runs show no progress and fail after 15 minutes.
+
 **Start … invocations** runs the candidate's prompt against every labelled sample (the button shows how many invocations that is). **Latest run per candidate** lists the runs with **Executed by**, **Invocations** and **Accuracy**.
 
 ### Compare

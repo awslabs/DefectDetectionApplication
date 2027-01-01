@@ -253,6 +253,9 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
   - [x] 9.4 Say in the guide and the changelog what the third review's answer changed
     - `docs/user-guide/09-workflow-tuning.md`, the list "Nibbler Inference nodes", and the bullet "Score runs" of this feature's entry in `edge-cv-portal/CHANGELOG.md`: the message of a device that holds versions of the workflow and runs none of them says first what to do and names the newest three versions with their state and the number of the others, and a device on which every version of the workflow was removed gets the message of a workflow that is not deployed. The bullet "Not tested" of the entry says that each run against a real server ran the code of the entry as it then was.
     - _Requirements: 7.8_
+  - [x] 9.5 Say in the guide and the changelog that a device needs one more deployment before a score job reaches it
+    - `main` has the fix by which a score job reaches a device through the shadow `dda-workflow-tuning`: the Portal names that shadow in ShadowManager's configuration of a deployment, and a device synchronizes it from the next such deployment. The branch took it in with `main` on 2027-01-01. `docs/user-guide/09-workflow-tuning.md`, "Score runs", below the table: a device synchronizes the shadow after a deployment from a Portal with the release of the CHANGELOG entry of that fix, or a later one, and a device whose last such deployment came from an earlier Portal needs one more deployment before a score job reaches it. The bullet "Rollout" of this feature's entry in `edge-cv-portal/CHANGELOG.md` says the same.
+    - _Requirements: 7.8, 10.3_
 
 - [ ] 10. Final verification
   - [x] 10.1 Run every suite the change touches, beside the base
@@ -343,8 +346,9 @@ A test of a property is named `test_property_<N>_<words>` in Python, or sits in 
     { "id": 15, "tasks": ["4.9", "9.3"] },
     { "id": 16, "tasks": ["1.5"] },
     { "id": 17, "tasks": ["4.10", "9.4"] },
-    { "id": 18, "tasks": ["10.1", "10.2"] },
-    { "id": 19, "tasks": ["10.3"] }
+    { "id": 18, "tasks": ["9.5"] },
+    { "id": 19, "tasks": ["10.1", "10.2"] },
+    { "id": 20, "tasks": ["10.3"] }
   ]
 }
 ```
