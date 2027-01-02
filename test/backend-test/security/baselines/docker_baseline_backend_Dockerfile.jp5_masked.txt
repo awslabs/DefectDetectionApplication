@@ -230,8 +230,6 @@ RUN if [ "$VLLM_ENABLE" = "1" ] && [ -n "$VLLM_SPEC" ]; then \
 
 # Build aravis from source (apt deps already installed above)
 RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir meson ninja
-# Downgrade setuptools so g-ir-scanner can find distutils.msvccompiler (removed in setuptools>=71)
-RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir 'setuptools<71'
 # Fix g-ir-scanner to use python3.8 (its _giscanner C extension is built for 3.8)
 RUN cp /usr/bin/g-ir-scanner /usr/bin/g-ir-scanner.bak && \
     echo '#!/usr/bin/python3.8' > /usr/bin/g-ir-scanner && \
@@ -239,7 +237,7 @@ RUN cp /usr/bin/g-ir-scanner /usr/bin/g-ir-scanner.bak && \
     chmod +x /usr/bin/g-ir-scanner && \
     head -1 /usr/bin/g-ir-scanner
 RUN ./edge_ml1_p_camera_management/install_aravis.sh
-# Restore a modern setuptools after the aravis build, but cap below 81: setuptools
+# Keep setuptools below 81 after the aravis build: setuptools
 # 81 removed bundled pkg_resources, which grpc_tools.protoc imports (from-source
 # python has no system pkg_resources fallback).
 RUN PIP_CONSTRAINT=/pip_constraints/jp5/requirements-py311.txt pip install --no-cache-dir 'setuptools<81'

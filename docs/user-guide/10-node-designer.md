@@ -121,7 +121,7 @@ Under **Build targets** choose the **Target architectures**. Click **Review impo
 | **Ports** | The input and output ports, pre-populated from the scaffold or the pad scan. |
 | **Parameters** | Name, type, required, description, example value and allowed values, as in the wizard. |
 | **Element mapping** | The **Element factory** name and the **Element properties**: which GStreamer property each parameter sets (`{parameter}` placeholders). |
-| **Use case scoping** | The **Use cases** whose builders show the node. |
+| **Use case scoping** | The **Use cases** whose builders show the node. The list offers the use cases the node is in already and the use cases in which you hold the UseCaseAdmin role; a PortalAdmin is offered every use case. Adding a use case needs that role in it. Use cases already in the list can stay or be removed. |
 
 After registration the node appears in the Workflow Builder palette and the plugin's **Deployable component** is added to deployments of workflows that use it. A plugin that already backs a node type shows **Already registered** and offers **Update node type** instead.
 

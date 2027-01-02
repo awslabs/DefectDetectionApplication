@@ -663,14 +663,16 @@ DDA_NUCLEUS_PREFIXES = ("aws.edgeml.dda.LocalServer",
 #: Observed synchronize merge of the auto-included / completed
 #: ShadowManager entry (identical to test_deployment_shadow_manager.py's
 #: EXPECTED_SYNC_CONFIG — pinned here independently so this oracle does not
-#: depend on that module's constant).
+#: depend on that module's constant). The probe of 2026-09-10 recorded three
+#: names; dda-workflow-tuning was appended on 2026-12-31, when the portal
+#: list gained it, and is named in the recorded reason below.
 OBSERVED_SHADOW_SYNC_CONFIG = {
     "synchronize": {
         "direction": "betweenDeviceAndCloud",
         "coreThing": {
             "classic": True,
             "namedShadows": ["dda-camera-registry", "dda-camera-bindings",
-                             "dda-model-status"],
+                             "dda-model-status", "dda-workflow-tuning"],
         },
     }
 }
@@ -781,10 +783,11 @@ def expected_auto_included(deployments, requested):
             "component_name": "aws.greengrass.ShadowManager",
             "component_version": deployments.SHADOW_MANAGER_VERSION,
             "reason": (
-                "Syncs the dda-camera-registry, dda-camera-bindings and "
-                "dda-model-status named shadows with IoT Core for camera "
-                "registry synchronization and model GPU-fallback status "
-                "visibility")})
+                "Syncs the dda-camera-registry, dda-camera-bindings, "
+                "dda-model-status and dda-workflow-tuning named shadows "
+                "with IoT Core for camera registry synchronization, model "
+                "GPU-fallback status visibility and workflow tuning score "
+                "jobs")})
     if "aws.greengrass.Nucleus" not in names:
         entries.append({
             "component_name": "aws.greengrass.Nucleus",

@@ -22,7 +22,7 @@ import { APIList } from "config/Interface";
 import { useNavigate } from "react-router-dom";
 import styled from "styled-components";
 import { HistoryResultPageType, InferenceResultHistory } from "./types";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 import { isInferenceResultPage } from "./utils";
 
 interface OutputImageInCardProps {
@@ -43,7 +43,7 @@ export default function OutputImageInCard({
   historyResultPageType,
 }: OutputImageInCardProps): JSX.Element {
 
-  const { token, authEnabled } = useAuth();
+  const mediaToken = useMediaToken();
 
   const getCaptureAPI = APIList.getCapture
     .replace("{workflow_id}", workflowId)
@@ -52,7 +52,7 @@ export default function OutputImageInCard({
   const isInferenceResultPageType = isInferenceResultPage(historyResultPageType);
 
   const getImageSrc = (): string => {
-    return `${getCaptureAPI}/${isInferenceResultPageType ? captureImageType.OUTPUT_IMAGE : captureImageType.INPUT_IMAGE}${authEnabled ? `?token=${encodeURIComponent(token)}` : ""}`;
+    return `${getCaptureAPI}/${isInferenceResultPageType ? captureImageType.OUTPUT_IMAGE : captureImageType.INPUT_IMAGE}${mediaToken !== undefined ? `?token=${encodeURIComponent(mediaToken)}` : ""}`;
   };
   const imageSrc = getImageSrc();
   const navigate = useNavigate();

@@ -37,7 +37,7 @@ import {
   resultCardStyle,
 } from "components/live-result/styles";
 import RefreshDisplayActions from "./RefreshDisplayActions";
-import useAuth from "components/auth/authHook";
+import useMediaToken from "components/auth/useMediaToken";
 
 export type FolderInfo = {
   nextImage: string;
@@ -71,7 +71,7 @@ export default function ResultsLayout({
   digitalInputConfig,
 }: ResultsLayoutProps): JSX.Element {
 
-  const { token, authEnabled } = useAuth();
+  const mediaToken = useMediaToken();
 
   const captureId =
     workflowRun.captureId || getCaptureId(workflowRun.inferenceFilePath);
@@ -90,7 +90,7 @@ export default function ResultsLayout({
   // uses for the mask: when on (default) show the overlay with boxes, when off
   // show the raw input image with no boxes.
   const captureImageSrc = (imageType: captureImageType): string =>
-    `${getCaptureAPI}/${imageType}${authEnabled ? `?token=${encodeURIComponent(token)}` : ""}`;
+    `${getCaptureAPI}/${imageType}${mediaToken !== undefined ? `?token=${encodeURIComponent(mediaToken)}` : ""}`;
   const getImageSrc = (): string =>
     captureImageSrc(
       isDetection && showMask

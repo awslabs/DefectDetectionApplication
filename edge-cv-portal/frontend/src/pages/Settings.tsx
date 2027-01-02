@@ -25,19 +25,22 @@ import AutoLabelingSettings from '../components/AutoLabelingSettings';
 import AssistantSettings from '../components/assistant/AssistantSettings';
 import { assistantConfigured } from '../components/assistant/assistantApi';
 
+// A record of `GET /data-accounts`. The list returns `role_arn`,
+// `external_id`, `created_by` and the message of `connection_test` to a
+// PortalAdmin only.
 interface DataAccount {
   data_account_id: string;
   name: string;
   description?: string;
-  role_arn: string;
-  external_id: string;
+  role_arn?: string;
+  external_id?: string;
   region: string;
   status: string;
   created_at: number;
-  created_by: string;
+  created_by?: string;
   connection_test?: {
     status: string;
-    message: string;
+    message?: string;
   };
 }
 
@@ -103,7 +106,15 @@ export default function Settings() {
     setError('');
     setLoading(true);
     try {
-      await apiService.updateDataAccount(selectedAccount.data_account_id, formData);
+      // A record listed without its role ARN or external ID is saved without
+      // that field unless a value was entered, so the stored value stays as
+      // it is.
+      const { role_arn, external_id, ...otherFields } = formData;
+      await apiService.updateDataAccount(selectedAccount.data_account_id, {
+        ...otherFields,
+        ...(role_arn || selectedAccount.role_arn !== undefined ? { role_arn } : {}),
+        ...(external_id || selectedAccount.external_id !== undefined ? { external_id } : {}),
+      });
       setSuccess('Data Account updated successfully');
       setShowEditModal(false);
       setSelectedAccount(null);
@@ -159,8 +170,8 @@ export default function Settings() {
       data_account_id: account.data_account_id,
       name: account.name,
       description: account.description || '',
-      role_arn: account.role_arn,
-      external_id: account.external_id,
+      role_arn: account.role_arn || '',
+      external_id: account.external_id || '',
       region: account.region,
     });
     setShowEditModal(true);

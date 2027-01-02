@@ -5,7 +5,7 @@ Provides decorators and utilities for role-based access control
 import json
 import logging
 from functools import wraps
-from typing import Dict, Any, List, Optional
+from typing import Callable, Dict, Any, List, Optional
 from shared_utils import (
     create_response, get_user_from_event, log_audit_event,
     rbac_manager, Role, Permission, RegistryUnavailable, attribution_from
@@ -62,9 +62,34 @@ def extract_usecase_id_from_event(event: Dict, usecase_param: str = 'usecase_id'
     return None
 
 
+def usecase_from_body(event: Dict) -> Optional[str]:
+    """Scope source of a route that creates in the use case its JSON body
+    names: the body's ``usecase_id`` exactly as the handler reads it, or
+    None when the body is not a JSON object or the value is not a
+    non-empty string. The path and the query string are not read, so the
+    permission is checked in the use case the handler goes on to write to.
+    """
+    try:
+        body = json.loads(event.get('body') or '{}')
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(body, dict):
+        return None
+    value = body.get('usecase_id')
+    return value if isinstance(value, str) and value else None
+
+
+def no_usecase(event: Dict) -> Optional[str]:
+    """Scope source of a route that acts on no use case (the build
+    routes): with allow_global the permission is checked at the 'global'
+    scope, whatever the request carries."""
+    return None
+
+
 def rbac_check(required_permissions: List[Permission], 
                usecase_param: str = 'usecase_id',
-               allow_global: bool = False):
+               allow_global: bool = False,
+               usecase_resolver: Optional[Callable[[Dict], Optional[str]]] = None):
     """
     Decorator for RBAC permission checking
     
@@ -72,6 +97,18 @@ def rbac_check(required_permissions: List[Permission],
         required_permissions: List of required permissions
         usecase_param: Parameter name containing the use case ID
         allow_global: Whether to allow global permissions for endpoints that don't require specific use case
+        usecase_resolver: Where the route's use case comes from when it is
+            not the request's own parameter. A callable taking the event
+            and returning the use case the route acts in: the use case of
+            the stored record a path id names, or the one a JSON body
+            names (usecase_from_body). With a resolver the permissions are
+            checked in exactly that use case and no ``usecase_id`` of the
+            path, the query string or the body is read here. None means
+            there is no such use case (the record does not exist): the
+            check then runs at the 'global' scope when allow_global is
+            set, and the request is answered 400 otherwise. An error the
+            resolver raises is answered 500, like any other failure of
+            the check.
     """
     def decorator(func):
         @wraps(func)
@@ -86,8 +123,13 @@ def rbac_check(required_permissions: List[Permission],
                 user = get_user_from_event(event)
                 user_id = user['user_id']
                 
-                # Extract use case ID
-                usecase_id = extract_usecase_id_from_event(event, usecase_param)
+                # The use case the permissions are checked in: the one the
+                # route's resolver names (the stored record's, or the
+                # body's), else the request's own parameter.
+                if usecase_resolver is not None:
+                    usecase_id = usecase_resolver(event)
+                else:
+                    usecase_id = extract_usecase_id_from_event(event, usecase_param)
                 
                 # For endpoints that don't require a specific use case
                 if not usecase_id and allow_global:
@@ -512,14 +554,16 @@ def require_builds_submit():
     """Require builds:submit (DataScientist, UseCaseAdmin, PortalAdmin).
 
     Global scope: builds are not Use_Case-scoped (Req 1.6)."""
-    return rbac_check(CommonPermissions.SUBMIT_BUILDS, allow_global=True)
+    return rbac_check(CommonPermissions.SUBMIT_BUILDS, allow_global=True,
+                      usecase_resolver=no_usecase)
 
 
 def require_builds_cancel():
     """Require builds:cancel (DataScientist, UseCaseAdmin, PortalAdmin).
 
     Global scope: builds are not Use_Case-scoped (Req 4.10)."""
-    return rbac_check(CommonPermissions.CANCEL_BUILDS, allow_global=True)
+    return rbac_check(CommonPermissions.CANCEL_BUILDS, allow_global=True,
+                      usecase_resolver=no_usecase)
 
 
 def require_builds_read():
@@ -527,4 +571,5 @@ def require_builds_read():
 
     Global scope: builds are not Use_Case-scoped. Read is restricted to
     Build_Operators too (build logs may contain account identifiers)."""
-    return rbac_check(CommonPermissions.VIEW_BUILDS, allow_global=True)
+    return rbac_check(CommonPermissions.VIEW_BUILDS, allow_global=True,
+                      usecase_resolver=no_usecase)

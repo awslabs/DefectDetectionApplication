@@ -1004,7 +1004,7 @@ DEVICES: Tuple[ToolSpec, ...] = (
                                required=['device_id']),
         backend='cameraRegistry', handler_module='camera_registry',
         handler_function='get_cameras', method='GET',
-        resource='/devices/{id}/cameras', param_map=UC_QUERY,
+        resource='/devices/{id}/cameras',
         permissions=('view_devices',), handler_audits_denials=True,
         result_shape='collection', collection_key='cameras'),
     ToolSpec(
@@ -1016,7 +1016,7 @@ DEVICES: Tuple[ToolSpec, ...] = (
                                required=['device_id']),
         backend='cameraRegistry', handler_module='camera_registry',
         handler_function='get_conflicts', method='GET',
-        resource='/devices/{id}/cameras/conflicts', param_map=UC_QUERY,
+        resource='/devices/{id}/cameras/conflicts',
         permissions=('view_devices',), handler_audits_denials=True,
         result_shape='collection', collection_key='conflicts'),
     ToolSpec(
@@ -1034,7 +1034,7 @@ DEVICES: Tuple[ToolSpec, ...] = (
         backend='cameraRegistry', handler_module='camera_registry',
         handler_function='create_camera', method='POST',
         resource='/devices/{id}/cameras',
-        param_map={'usecase_id': 'usecase_id', 'camera_source_id': 'camera_source_id'},
+        param_map={'camera_source_id': 'camera_source_id'},
         permissions=('manage_devices',), classification=MUTATING, phase=2,
         idempotent=False, handler_audits=True, handler_audits_denials=True,
         resource_id_path='camera_source_id',
@@ -1053,8 +1053,7 @@ DEVICES: Tuple[ToolSpec, ...] = (
         backend='cameraRegistry', handler_module='camera_registry',
         handler_function='update_camera', method='PUT',
         resource='/devices/{id}/cameras/{csid}',
-        param_map={'usecase_id': 'usecase_id', 'camera_id': 'csid'},
-        param_in={'usecase_id': 'query'},
+        param_map={'camera_id': 'csid'},
         permissions=('manage_devices',), classification=MUTATING, phase=2,
         handler_audits=True, handler_audits_denials=True,
         status_tool='portal_devices_cameras_list'),
@@ -1070,7 +1069,7 @@ DEVICES: Tuple[ToolSpec, ...] = (
         backend='cameraRegistry', handler_module='camera_registry',
         handler_function='delete_camera', method='DELETE',
         resource='/devices/{id}/cameras/{csid}',
-        param_map={'usecase_id': 'usecase_id', 'camera_id': 'csid'},
+        param_map={'camera_id': 'csid'},
         permissions=('manage_devices',), classification=MUTATING,
         destructive=True, confirm_target='camera_id', phase=3,
         handler_audits=True, handler_audits_denials=True,
@@ -1082,8 +1081,7 @@ DEVICES: Tuple[ToolSpec, ...] = (
         input_schema=uc_schema({'device_id': DEVICE_ID}, required=['device_id']),
         backend='cameraRegistry', handler_module='camera_registry',
         handler_function='refresh_cameras', method='POST',
-        resource='/devices/{id}/cameras/refresh', param_map=UC_QUERY,
-        param_in={'usecase_id': 'query'},
+        resource='/devices/{id}/cameras/refresh',
         permissions=('manage_devices',), classification=MUTATING, phase=2,
         handler_audits_denials=True, status_tool='portal_devices_cameras_list'),
     ToolSpec(
@@ -1778,8 +1776,10 @@ MODELS: Tuple[ToolSpec, ...] = (
 # disabled stub; Backlog 24).
 
 UC_PATH_ID = {'usecase_id': 'id'}
-# Specs whose job/team/run Use_Case the dispatcher injects with setdefault
-# (Backlog 27): usecase_id is the RBAC scope only and never forwarded.
+# Specs whose route checks its permission in the Use_Case of the stored
+# job, team or run record (rbac_check's usecase_resolver; Backlog 27):
+# usecase_id is the scope of the pre-dispatch check only and is never
+# forwarded.
 INJECTED = {'usecase_not_forwarded': 'injected'}
 TRAINING_MODEL_TYPES = ('classification', 'segmentation', 'classification-robust',
                         'segmentation-robust', 'object_detection')

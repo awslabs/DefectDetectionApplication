@@ -89,7 +89,7 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from endpoints.route.access_log_router import get_api_router  # noqa: E402
-from local_auth import session_tokens  # noqa: E402
+from local_auth import session_revocations, session_tokens  # noqa: E402
 from utils import auth as auth_module  # noqa: E402
 from utils.auth import authorize_credential, authorize_request  # noqa: E402
 
@@ -309,6 +309,28 @@ class TestRowLocalLoginOnly:
             response = build_client().get("/protected", headers=bearer(VALID_BEARER))
         assert response.status_code == 401
         assert introspection.calls == []
+
+    def test_token_of_an_ended_session_is_rejected_and_another_is_authorized(
+        self, tmp_path
+    ):
+        # A sign-out records the id of its session's token; the record here
+        # is over a temporary path and takes the place of the station's.
+        ended = make_local_token()
+        other = make_local_token()
+        revocations = session_revocations.SessionRevocations(
+            str(tmp_path / "local_session_revocations.json")
+        )
+        revocations.revoke(*session_tokens.token_id_and_expiry(ended))
+        with configured(local_login_enabled=True, existing_auth=False), mock.patch(
+            "local_auth.session_revocations.get_default_revocations",
+            return_value=revocations,
+        ):
+            client = build_client()
+            rejected = client.get("/protected", headers=bearer(ended))
+            authorized = client.get("/protected", headers=bearer(other))
+        assert rejected.status_code == 401
+        assert rejected.headers["WWW-Authenticate"] == "Bearer"
+        assert authorized.status_code == 200
 
 
 class TestRowBothMechanisms:

@@ -32,6 +32,7 @@ import {
 } from '@cloudscape-design/components';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { apiService } from '../../services/api';
+import type { MyUsecasesResponse } from '../../services/api';
 import { UseCase } from '../../types';
 import { nodeDesignerApi } from './api';
 import {
@@ -68,6 +69,7 @@ import {
   mappingsStepErrors,
   registrationErrorView,
   scopeStepErrors,
+  scopingChoices,
   successfulBuildArchs,
 } from './registration';
 
@@ -79,6 +81,8 @@ export default function RegistrationWizard() {
 
   const [plugin, setPlugin] = useState<PluginVersionDetail | null>(null);
   const [useCases, setUseCases] = useState<UseCase[]>([]);
+  // The caller's role in each use case, for the scoping step (8.2).
+  const [callerRoles, setCallerRoles] = useState<MyUsecasesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   // Existing registration backed by this plugin: the wizard switches to
@@ -157,6 +161,13 @@ export default function RegistrationWizard() {
         } catch {
           // Scoping falls back to the plugin's own Use_Case.
         }
+
+        try {
+          setCallerRoles(await apiService.getMyUsecases());
+        } catch {
+          // Without the caller's roles the scoping step offers every use
+          // case and the backend decides on submit.
+        }
       } catch (err: any) {
         setLoadError(err.message || 'Failed to load the plugin record');
       } finally {
@@ -170,6 +181,17 @@ export default function RegistrationWizard() {
     () => successfulBuildArchs(plugin?.artifacts),
     [plugin]
   );
+
+  // The scoping step offers the use cases the node type is scoped to
+  // already and the ones the caller can add (8.2).
+  const offeredUseCases = useMemo(() => {
+    const alreadyScoped = existing
+      ? [existing.usecase_id, ...(existing.usecase_ids || [])]
+      : plugin
+        ? [plugin.usecase_id]
+        : [];
+    return scopingChoices(useCases, alreadyScoped, callerRoles);
+  }, [useCases, existing, plugin, callerRoles]);
 
   const stepErrors = useMemo(() => {
     if (!form) return [[], [], [], [], []];
@@ -871,7 +893,10 @@ export default function RegistrationWizard() {
                 {attempted && stepErrors[4].length > 0 && (
                   <Alert type="error">{stepErrors[4].join(' ')}</Alert>
                 )}
-                <FormField label="Use cases">
+                <FormField
+                  label="Use cases"
+                  constraintText="Adding a use case needs the UseCaseAdmin role in that use case, or PortalAdmin. Use cases already in the list can stay or be removed."
+                >
                   <Multiselect
                     selectedOptions={form.usecaseIds.map((id) => ({
                       label: useCases.find((uc) => uc.usecase_id === id)?.name || id,
@@ -879,7 +904,7 @@ export default function RegistrationWizard() {
                     }))}
                     options={
                       useCases.length > 0
-                        ? useCases.map((uc) => ({ label: uc.name, value: uc.usecase_id }))
+                        ? offeredUseCases.map((uc) => ({ label: uc.name, value: uc.usecase_id }))
                         : form.usecaseIds.map((id) => ({ label: id, value: id }))
                     }
                     onChange={({ detail }) =>

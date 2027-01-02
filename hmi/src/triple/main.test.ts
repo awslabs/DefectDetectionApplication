@@ -12,8 +12,10 @@
  * login failure messages — local login disabled (1.6), credentials rejected
  * (1.7), and LocalServer unreachable (1.9) — each leaving nothing stored and
  * the form displayed; the startup `GET /local-auth/status` reporting local
- * login disabled entering the app with no form at all (1.8); and a stored
- * unexpired Session_Token resuming without prompting for credentials (1.5).
+ * login disabled entering the app with no form at all (1.8); a stored
+ * unexpired Session_Token resuming without prompting for credentials (1.5);
+ * and the header's Sign out control ending the session and running the
+ * startup decision again.
  *
  * @vitest-environment jsdom
  */
@@ -27,6 +29,7 @@ import {
   registrationExecutionsUrl,
   registrationsUrl,
   loginUrl,
+  logoutUrl,
 } from "../api/routes";
 import type { Registration } from "../api/types";
 import {
@@ -73,6 +76,8 @@ interface Script {
     | { ok: true; token: string }
     | { ok: false; httpStatus: number }
     | "network-error";
+  /** `POST /local-auth/logout` answer: an HTTP status, or a network failure. */
+  logout: number | "network-error";
 }
 
 function jsonResponse(status: number, body: unknown = {}): Response {
@@ -123,6 +128,12 @@ function scriptedFetch(): typeof fetch {
     }
     if (url === registrationExecutionsUrl("reg-1", 10)) {
       return jsonResponse(200, []);
+    }
+    if (url === logoutUrl()) {
+      if (script.logout === "network-error") throw new TypeError("fetch failed");
+      return script.logout === 204
+        ? new Response(null, { status: 204 })
+        : jsonResponse(script.logout, { detail: "no" });
     }
     return jsonResponse(404);
   };
@@ -198,7 +209,11 @@ beforeEach(() => {
   requests.length = 0;
   localStorage.clear();
   clearRetainedCredentials();
-  script = { status: { localLoginEnabled: true }, login: { ok: true, token: "tok-1" } };
+  script = {
+    status: { localLoginEnabled: true },
+    login: { ok: true, token: "tok-1" },
+    logout: 204,
+  };
   // Storage stays the jsdom default, so the client and the startup session
   // decision read the same store.
   configureApiClient({ fetchFn: scriptedFetch() });
@@ -382,6 +397,195 @@ describe("startTripleApp startup decisions", () => {
     expect(started.getState().auth.screen).toBe("login");
     expect(visible(one(root, ".login-screen"))).toBe(true);
     expect(urls()).toEqual([LOCAL_AUTH_STATUS_URL]);
+  });
+});
+
+describe("startTripleApp sign-out", () => {
+  function signOutButton(root: HTMLElement): HTMLButtonElement {
+    return one(root, ".header .sign-out") as HTMLButtonElement;
+  }
+
+  /** Starts the app resumed from a stored session, and forgets the requests so far. */
+  async function startSignedIn(): Promise<{ app: TripleApp; root: HTMLElement }> {
+    saveSession({ token: "stored-token", expiresAt });
+    const started = start();
+    await started.app.ready;
+    await settle();
+    expect(started.app.getState().auth.screen).toBe("app");
+    requests.length = 0;
+    return started;
+  }
+
+  it("shows no Sign out control on a device with local login disabled", async () => {
+    script.status = { localLoginEnabled: false };
+    const { app: started, root } = start();
+    await started.ready;
+    await settle();
+
+    expect(started.getState().auth.screen).toBe("app");
+    expect(visible(signOutButton(root))).toBe(false);
+    expect(requestsTo(logoutUrl())).toHaveLength(0);
+  });
+
+  it("shows no Sign out control for an expired session stored before local login was disabled", async () => {
+    saveSession({ token: "expired", expiresAt: expiredAt });
+    script.status = { localLoginEnabled: false };
+    const { app: started, root } = start();
+    await started.ready;
+    await settle();
+
+    // The status probe decided it, and the app is entered without a form.
+    expect(urls()[0]).toBe(LOCAL_AUTH_STATUS_URL);
+    expect(started.getState().auth.screen).toBe("app");
+    expect(visible(one(root, ".triple-kiosk"))).toBe(true);
+    expect(visible(signOutButton(root))).toBe(false);
+    expect(requestsTo(logoutUrl())).toHaveLength(0);
+  });
+
+  it("shows Sign out for an unexpired session stored before local login was disabled, until it expires", async () => {
+    // Unexpired at the page load, expired 3 seconds later.
+    saveSession({
+      token: "stored-token",
+      expiresAt: Math.floor(Date.now() / 1000) + 3,
+    });
+    script.status = { localLoginEnabled: false };
+    const { app: started, root } = start();
+    await started.ready;
+    await settle();
+
+    // The page resumed from the stored session without asking the status,
+    // so it does not know that local login is disabled.
+    expect(urls()).not.toContain(LOCAL_AUTH_STATUS_URL);
+    expect(started.getState().auth.screen).toBe("app");
+    expect(visible(signOutButton(root))).toBe(true);
+
+    // The first render after the session's expiry hides the control, and
+    // the app stays as it is.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(visible(signOutButton(root))).toBe(false);
+    expect(started.getState().auth.screen).toBe("app");
+    expect(visible(one(root, ".triple-kiosk"))).toBe(true);
+    expect(visible(one(root, ".login-screen"))).toBe(false);
+    expect(requestsTo(logoutUrl())).toHaveLength(0);
+  });
+
+  it("ends the session on the LocalServer and returns to the login form", async () => {
+    const { app: started, root } = await startSignedIn();
+    expect(visible(signOutButton(root))).toBe(true);
+
+    signOutButton(root).click();
+    await settle();
+
+    // One request ends the session, with the session's own token.
+    expect(requestsTo(logoutUrl())).toEqual([
+      {
+        url: logoutUrl(),
+        method: "POST",
+        authorization: "Bearer stored-token",
+        body: null,
+      },
+    ]);
+    expect(storedSession()).toBeNull();
+
+    // The startup decision ran again: local login is on, so the form stays.
+    expect(urls()).toEqual([logoutUrl(), LOCAL_AUTH_STATUS_URL]);
+    expect(requestsTo(LOCAL_AUTH_STATUS_URL)[0]!.authorization).toBeNull();
+    expect(started.getState().auth.screen).toBe("login");
+    expect(visible(one(root, ".login-screen"))).toBe(true);
+    expect(visible(one(root, ".triple-kiosk"))).toBe(false);
+    expect(one(root, ".login-error").textContent).toBe("");
+  });
+
+  it("stops polling once signed out", async () => {
+    const { root } = await startSignedIn();
+
+    signOutButton(root).click();
+    await settle();
+    requests.length = 0;
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(requests).toHaveLength(0);
+  });
+
+  it("signs in again from the form after a sign-out", async () => {
+    const { app: started, root } = await startSignedIn();
+    signOutButton(root).click();
+    await settle();
+    requests.length = 0;
+
+    submitLogin(root, "made-up-login", "made-up-0000");
+    await settle();
+
+    expect(started.getState().auth.screen).toBe("app");
+    expect(storedSession()).toContain("tok-1");
+    expect(visible(signOutButton(root))).toBe(true);
+    const authenticated = requests.filter((request) => request.url !== loginUrl());
+    expect(authenticated.length).toBeGreaterThan(0);
+    for (const request of authenticated) {
+      expect(request.authorization).toBe("Bearer tok-1");
+    }
+  });
+
+  it.each([
+    ["HTTP 404 (a LocalServer without the route)", 404 as const],
+    ["HTTP 401 (the session had ended already)", 401 as const],
+    ["HTTP 500", 500 as const],
+    ["a network failure", "network-error" as const],
+  ])("signs out all the same on %s", async (_name, answer) => {
+    script.logout = answer;
+    const { app: started, root } = await startSignedIn();
+
+    signOutButton(root).click();
+    await settle();
+
+    expect(requestsTo(logoutUrl())).toHaveLength(1);
+    expect(requestsTo(loginUrl())).toHaveLength(0);
+    expect(storedSession()).toBeNull();
+    expect(started.getState().auth.screen).toBe("login");
+    expect(visible(one(root, ".login-screen"))).toBe(true);
+  });
+
+  it("does not sign in again with the password of the last login", async () => {
+    // Sign in through the form, so the credentials are kept in memory for
+    // the single re-login.
+    const { app: started, root } = start();
+    await started.ready;
+    await settle();
+    submitLogin(root, "made-up-login", "made-up-0000");
+    await settle();
+    expect(started.getState().auth.screen).toBe("app");
+    requests.length = 0;
+
+    signOutButton(root).click();
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(requestsTo(loginUrl())).toHaveLength(0);
+    expect(storedSession()).toBeNull();
+    expect(started.getState().auth.screen).toBe("login");
+  });
+
+  it("enters the app without a session when local login was turned off meanwhile", async () => {
+    const { app: started, root } = await startSignedIn();
+    script.status = { localLoginEnabled: false };
+
+    signOutButton(root).click();
+    await settle();
+
+    expect(requestsTo(logoutUrl())).toHaveLength(1);
+    expect(storedSession()).toBeNull();
+    // The status probe decided it, as at a page load: no form, and the app
+    // is entered with no credentials.
+    expect(urls().slice(0, 2)).toEqual([logoutUrl(), LOCAL_AUTH_STATUS_URL]);
+    expect(started.getState().auth.screen).toBe("app");
+    expect(visible(one(root, ".login-screen"))).toBe(false);
+    expect(visible(one(root, ".triple-kiosk"))).toBe(true);
+    expect(visible(signOutButton(root))).toBe(false);
+    const afterSignOut = requests.filter((request) => request.url !== logoutUrl());
+    expect(urls()).toContain(registrationsUrl());
+    for (const request of afterSignOut) {
+      expect(request.authorization).toBeNull();
+    }
   });
 });
 

@@ -41,6 +41,7 @@ from starlette.status import HTTP_401_UNAUTHORIZED, HTTP_500_INTERNAL_SERVER_ERR
 
 from local_auth import config as local_login_config
 from local_auth import credential_cache, session_tokens
+from local_auth import session_revocations
 from utils import utils
 
 logger = logging.getLogger(__name__)
@@ -183,7 +184,11 @@ def _validate_local_session_token(credential: str):
         )
         return None
     result = session_tokens.validate_token(
-        secret, credential, int(time.time()), credential_cache.get_default_cache()
+        secret,
+        credential,
+        int(time.time()),
+        credential_cache.get_default_cache(),
+        revocations=session_revocations.get_default_revocations(),
     )
     if isinstance(result, session_tokens.AuthError):
         # Reason is logged only; the HTTP response stays uniform (8.7).

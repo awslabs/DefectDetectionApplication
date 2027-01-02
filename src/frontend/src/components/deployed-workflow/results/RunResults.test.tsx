@@ -24,6 +24,7 @@ import type {
   WorkflowExecutionOverlay,
   WorkflowExecutionResults,
 } from "api/WorkflowRegistrationAPI";
+import { LOCAL_SESSION_STORAGE_KEY } from "components/auth/localSession";
 import RunResults, {
   BOUNDING_BOXES_TOGGLE_LABEL,
   OVERLAY_TOGGLE_LABEL,
@@ -130,6 +131,11 @@ beforeEach(() => {
   ).mockResolvedValue({});
 });
 
+afterEach(() => {
+  // Only the local-login case stores a session; no other case sees it.
+  window.sessionStorage.clear();
+});
+
 describe("RunResults", () => {
   it("shows the overlay toggle and passes the mask when a mask exists (5.4, 5.6)", async () => {
     (
@@ -205,6 +211,36 @@ describe("RunResults", () => {
 
     await screen.findByText("This run produced no viewable image results.");
     expect(screen.queryByTestId("interactable-image")).toBeNull();
+  });
+
+  it("carries the session token of the local login", async () => {
+    window.sessionStorage.setItem(
+      LOCAL_SESSION_STORAGE_KEY,
+      JSON.stringify({
+        token: "payload.signature",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        role: "Operator",
+        username: "made-up-login",
+      }),
+    );
+    // The real address builder, so the test reads the address the page uses.
+    (
+      RegistrationAPI.workflowExecutionOutputImageUrl as jest.Mock
+    ).mockImplementation(
+      jest.requireActual<typeof RegistrationAPI>("api/WorkflowRegistrationAPI")
+        .workflowExecutionOutputImageUrl,
+    );
+    (
+      RegistrationAPI.getWorkflowExecutionResults as jest.Mock
+    ).mockResolvedValue(withoutOverlay());
+
+    renderResults();
+
+    await screen.findByTestId("interactable-image");
+    const lastProps = interactableImageProps[interactableImageProps.length - 1];
+    expect(lastProps.imageSrc).toMatch(
+      /\/exec-1\/output-image\?token=payload\.signature$/,
+    );
   });
 });
 

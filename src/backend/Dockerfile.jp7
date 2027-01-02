@@ -777,10 +777,9 @@ RUN PIP_CONSTRAINT=/pip_constraints/jp7/requirements-py311.txt pip install --no-
 # environment's triton compiles its kernels on the device. The layer stands
 # between the calls of use_apt_snapshot.sh, so the two come from the snapshot
 # of the group `main` (see "Pinned system packages" above). They bring two
-# packages of wheels, and they raise that Python and libexpat1 to the
-# versions of that snapshot: apt_snapshot/jp7/dpkg-packages.list names the
-# eleven packages. Then the layer's five steps, each of which stops the build
-# when it fails:
+# packages of wheels: apt_snapshot/jp7/dpkg-packages.list names the four
+# packages. Then the layer's five steps, each of which stops the build when
+# it fails:
 #   1. `/usr/bin/python3.12 -m venv`, and two pip steps from the hash locks
 #      of rainier_engine_env/jp7, each with --no-deps, --require-hashes and
 #      one index: engine-native.lock, the four wheels of the Jetson index,
