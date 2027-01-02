@@ -366,9 +366,10 @@ def start_gpu_power_watch():
     target (rainier-vl-engine-support, design DD19, Requirements 19.6,
     19.11): one daemon thread that reads the GPU's power status once a
     second and takes a power transition that does not end as a Standstill.
-    Then install the watch into the route GET /system/gpu-power and into
-    the report path of the Triton model-load watchdog, which builds every
-    document of the dda-model-status shadow, and return it. On every other
+    Then install the watch into the route GET /system/gpu-power, into the
+    report path of the Triton model-load watchdog, which builds every
+    document of the dda-model-status shadow, and into the feature-config
+    list with its start and stop answers, and return it. On every other
     station this returns None at once and imports nothing. Failures are
     contained: nothing is installed, the route answers `unknown`, no
     surface shows a Standstill, and the vision stack, the runtimes and
@@ -379,12 +380,14 @@ def start_gpu_power_watch():
     try:
         from dda_triton.gpu_power_watch import GpuPowerWatch
         from dda_triton import load_watchdog
+        from utils import feature_configs_utils
 
         # What can fail stands before the setters, which only assign: a
         # start that fails installs nothing.
         watch = GpuPowerWatch(RAINIER_TARGET).start()
         gpu_power.set_watch(watch)
         load_watchdog.set_gpu_power_watch(watch)
+        feature_configs_utils.set_gpu_power_watch(watch)
         logger.info("GPU power watch started.")
         return watch
     except Exception:

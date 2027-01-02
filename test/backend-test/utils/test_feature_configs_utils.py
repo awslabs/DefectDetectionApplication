@@ -18,6 +18,7 @@ from unittest.mock import patch, MagicMock
 from mock_edge_agent_pb2_grpc import edge_agent_pb2_grpc_module
 from local_server_base_test_case import LocalServerBaseTestCase
 from exceptions.api.grpc_exceptions import GrpcException
+from gpu_standstill_fakes import FakeWatch
 import logging
 logger = logging.getLogger(__name__)
 class TestFeatureConfigsUtils(LocalServerBaseTestCase):
@@ -187,3 +188,70 @@ class TestTritonFeatureConfigsUtils(LocalServerBaseTestCase):
     def test_stop_model_triton_no_server(self):
         with self.assertRaises(HTTPException) as e:
             feature_utils.stop_model_triton(None, "model1")
+
+
+class TestStandstillOverlay(LocalServerBaseTestCase):
+    """The Standstill overlay (rainier-vl-engine-support, design DD19) with
+    the functions of the module as a backend image runs them: the cached
+    defaults of a model, and the answers of a start and of a stop."""
+
+    STANDSTILL = {"since": "the time of the first read", "runtimeStatus": "resuming"}
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(feature_utils.set_gpu_power_watch, feature_utils._gpu_power_watch)
+        self.watch = FakeWatch(dict(self.STANDSTILL))
+        feature_utils.set_gpu_power_watch(self.watch)
+
+    @staticmethod
+    def _triton_server():
+        mock_triton_server = MagicMock()
+        mock_triton_server.list_triton_models.return_value = [
+            {"model_component": "model1", "status": "READY"},
+            {"model_component": "model2", "status": "UNAVAILABLE",
+             "reason": "failed to load 'model2', failed to poll from model repository"},
+        ]
+        return mock_triton_server
+
+    def test_get_features_triton_in_a_standstill(self):
+        # Neither model has an Active_Provider_Record here, so each counts
+        # as needing the GPU.
+        result = feature_utils.get_features_triton(self._triton_server())
+        assert [(r.type, r.modelName, r.status) for r in result] == [
+            ("TritonModel", "model1", "UNAVAILABLE"),
+            ("TritonModel", "model2", "UNAVAILABLE"),
+        ]
+        # The reason of the Standstill, also in the place of the reason that
+        # Triton gave for a load that failed.
+        for entry in result:
+            assert entry.defaultConfiguration["failureReason"] == self.watch.reason()
+        # The lru_cached default-config dict must not have been mutated.
+        assert "failureReason" not in feature_utils.get_default_configs_lfv("model1")
+        assert "failureReason" not in feature_utils.get_default_configs_lfv("model2")
+
+    def test_get_features_triton_once_the_standstill_has_ended(self):
+        self.watch.current = None
+        result = feature_utils.get_features_triton(self._triton_server())
+        assert [(r.modelName, r.status) for r in result] == [
+            ("model1", "READY"), ("model2", "UNAVAILABLE")]
+        assert "failureReason" not in result[0].defaultConfiguration
+        assert result[1].defaultConfiguration["failureReason"] == \
+            "failed to load 'model2', failed to poll from model repository"
+
+    def test_the_answer_of_a_start_and_of_a_stop_carries_the_status_alone(self):
+        mock_triton_server = MagicMock()
+        mock_triton_server.get_model_status.return_value = "UNKNOWN"
+        mock_triton_server.start_triton_model.return_value = "LOADING"
+        mock_triton_server.get_model_description.return_value = {"status": "READY"}
+        mock_triton_server.stop_triton_model.return_value = {"status": "STOPPED"}
+        started = feature_utils.start_model_triton(mock_triton_server, "model1")
+        stopped = feature_utils.stop_model_triton(mock_triton_server, "model1")
+
+        overlaid = feature_utils.standstill_overlay([started, stopped])
+
+        assert [entry.model_dump() for entry in overlaid] == [
+            {"type": "TritonModel", "modelName": "model1", "status": "UNAVAILABLE"}] * 2
+        # The functions did what they do: the overlay changes an answer.
+        assert (started.status, stopped.status) == ("LOADING", "STOPPED")
+        mock_triton_server.start_triton_model.assert_called_once_with("model1")
+        mock_triton_server.stop_triton_model.assert_called_once_with("model1")

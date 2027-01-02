@@ -218,6 +218,74 @@ def get_features_vllm():
     return results
 
 
+# --- The Standstill overlay (rainier-vl-engine-support, design DD19) --------
+
+_gpu_power_watch = None
+
+
+def set_gpu_power_watch(watch):
+    """Install the started GPU_Power_Watch whose Standstill the
+    feature-config list and its start and stop answers show (app.py calls
+    this on a station whose recipe names a Rainier-VL target; ``None``
+    uninstalls it). With no watch installed, which is every other station,
+    feature-config behavior is identical to pre-feature."""
+    global _gpu_power_watch
+    _gpu_power_watch = watch
+
+
+def _needs_gpu(entry, watch):
+    """Whether the model of a feature-config entry needs the GPU. The rule
+    fails closed. A ``TritonModel`` entry needs it unless the model's
+    Active_Provider_Record reads ``gpuActive: false``, by the watch's
+    ``needs_gpu``, so a model without a record needs it. An entry of any
+    other type needs it, which is every ``VllmModel`` entry."""
+    if entry.type != "TritonModel":
+        return True
+    return watch.needs_gpu(read_active_provider_record(entry.modelName))
+
+
+def standstill_overlay(entries):
+    """``entries`` as the feature-config list and its start and stop
+    answers report them. A Standstill is a power transition of the GPU that
+    does not end: everything that needs the GPU waits until the device is
+    rebooted (design DD19).
+
+    While no GPU_Power_Watch is installed, or the watch reports no
+    Standstill, this returns ``entries`` as they are. During a Standstill
+    it returns a list in which the entry of each model that needs the GPU
+    (:func:`_needs_gpu`) is a copy with the status ``UNAVAILABLE``. A list
+    entry also gets a ``failureReason`` that names the status, how long it
+    has lasted and the reboot that ends it, in place of any reason that it
+    had. A start or stop answer carries the status alone. No entry that
+    was passed in is changed."""
+    watch = _gpu_power_watch
+    if watch is None:
+        return entries
+    # The text is None once a Standstill has ended: asked once, it says
+    # both whether one lasts and what to report.
+    reason = watch.reason()
+    if reason is None:
+        return entries
+    overlaid = []
+    for entry in entries:
+        if _needs_gpu(entry, watch):
+            changes = {"status": "UNAVAILABLE"}
+            if isinstance(entry, ListFeatureConfigurationAPIModel):
+                changes["defaultConfiguration"] = dict(
+                    entry.defaultConfiguration or {}, failureReason=reason)
+            entry = entry.model_copy(update=changes)
+        overlaid.append(entry)
+    return overlaid
+
+
+def get_features_text_generation():
+    """The feature-config entries of the station's text-generation models,
+    with the Standstill overlay applied (:func:`standstill_overlay`): the
+    entries of :func:`get_features_vllm`. Both branches of the
+    feature-config list end with it."""
+    return standstill_overlay(get_features_vllm())
+
+
 def get_features_triton(triton_server=None):
     results = []
     if triton_server is not None:
@@ -297,7 +365,11 @@ def get_features_triton(triton_server=None):
                 )
         except Exception as e:
             logger.warning(f"Record-backed model entries skipped: {e}")
-        results.extend(get_features_vllm())
+        # During a Standstill the Triton entries of the models that need the
+        # GPU read UNAVAILABLE, after each was computed as before, and so do
+        # the text-generation entries (rainier-vl-engine-support, DD19).
+        results = standstill_overlay(results)
+        results.extend(get_features_text_generation())
     else:
         logger.info("Triton server instance is not provided")
         raise HTTPException(

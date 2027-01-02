@@ -96,14 +96,17 @@ def list_feature_configs() -> ListFeatureConfigsResponse:
         # (longstanding hang on this endpoint when no models are deployed —
         # the native server never reaches readiness with nothing to load).
         # With no Triton models, skip server creation and still surface any
-        # vLLM models the runtime manager tracks.
+        # vLLM models the runtime manager tracks. Both branches end with
+        # the text-generation entries, so both show a Standstill of the
+        # GPU's power management (rainier-vl-engine-support, design DD19).
         if feature_configs_utils.triton_repo_has_models():
             triton_entries = feature_configs_utils.get_features_triton(
                 __get_triton_instance()
             )
             feature_configs.extend(triton_entries)
         else:
-            feature_configs.extend(feature_configs_utils.get_features_vllm())
+            feature_configs.extend(
+                feature_configs_utils.get_features_text_generation())
     else:
         feature_configs.extend(feature_configs_utils.get_features_lfv(lfv_edge_agent))
     # GPU-fallback visibility handoff (spec: model-gpu-fallback-visibility,
@@ -167,9 +170,15 @@ def start_feature_config(modelName : str) -> FeatureConfigurationAPIModel:
     __validate_model_name(modelName)
     triton_server = __get_triton_instance()
     if triton_server:
-        return feature_configs_utils.start_model_triton(triton_server, modelName)
+        answer = feature_configs_utils.start_model_triton(triton_server, modelName)
     else:
-        return feature_configs_utils.start_model_lfv(lfv_edge_agent, modelName)
+        answer = feature_configs_utils.start_model_lfv(lfv_edge_agent, modelName)
+    # The answer reports the model as the list does: during a Standstill of
+    # the GPU's power management a model that needs the GPU reads UNAVAILABLE
+    # (rainier-vl-engine-support, design DD19). The model-control listener
+    # calls this function and the one below, so its load and its unload
+    # answer the same.
+    return feature_configs_utils.standstill_overlay([answer])[0]
 
 
 @router.get("/feature-configurations/models/{modelName}/stop")
@@ -177,9 +186,10 @@ def stop_feature_configs(modelName : str) -> FeatureConfigurationAPIModel:
     __validate_model_name(modelName)
     triton_server = __get_triton_instance()
     if triton_server:
-        return feature_configs_utils.stop_model_triton(triton_server, modelName)
+        answer = feature_configs_utils.stop_model_triton(triton_server, modelName)
     else:    
-        return feature_configs_utils.stop_model_lfv(lfv_edge_agent, modelName)
+        answer = feature_configs_utils.stop_model_lfv(lfv_edge_agent, modelName)
+    return feature_configs_utils.standstill_overlay([answer])[0]
 
 
 def __validate_model_name(modelName : str):

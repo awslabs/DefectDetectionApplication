@@ -33,10 +33,13 @@ Greengrass. So every test takes what it tests out of the file's source, as
   records that it was called and starts no thread: the real thread would
   read this host's ``/sys``. The route's module is a stand-in that records
   what its setter is given, and the setter of the Load_Watchdog's report
-  path is replaced in the real module by a function that records it. One
-  case runs the function with the real route module and a real thread over
-  a sysfs of the test's own, and one with the real Load_Watchdog module,
-  whose snapshot builder then asks the watch that the function started.
+  path is replaced in the real module by a function that records it. The
+  module of the feature-config list needs the backend's packages, so the
+  function finds a stand-in of it, whose one setter is held against the
+  module's source. One case runs the function with the real route module
+  and a real thread over a sysfs of the test's own, and one with the real
+  Load_Watchdog module, whose snapshot builder then asks the watch that
+  the function started.
 * The route is the real router of ``endpoints/gpu_power.py`` on an app of
   the test's own, with no watch, with a stand-in and with a real watch over
   a sysfs of the test's own.
@@ -74,7 +77,7 @@ import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-import dda_triton
+import utils
 from dda_triton import gpu_power_watch as watch_module
 from dda_triton import load_watchdog
 from endpoints import gpu_power
@@ -98,6 +101,7 @@ ROUTER_IMPORT = "from endpoints import gpu_power"
 ROUTER_REGISTRATION = "app.include_router(gpu_power.router)"
 WATCH_IMPORT = "from dda_triton.gpu_power_watch import GpuPowerWatch"
 WATCHDOG_IMPORT = "from dda_triton import load_watchdog"
+FEATURE_CONFIGS_IMPORT = "from utils import feature_configs_utils"
 START = "gpu_power_watch = start_gpu_power_watch()"
 STARTED_LINE = "GPU power watch started."
 FAILED_LINE = "[GPU POWER WATCH STARTUP FAILED]"
@@ -570,6 +574,18 @@ class _Events(logging.Handler):
         self.events.append(("log", record.levelname, record.getMessage()))
 
 
+def feature_configs_stand_in(monkeypatch, set_gpu_power_watch):
+    """Puts a stand-in of ``utils.feature_configs_utils`` where an import
+    statement of ``app.py`` finds it, with the one setter that the function
+    calls. The real module imports the client of Greengrass, which only a
+    backend image holds."""
+    module = types.ModuleType("utils.feature_configs_utils")
+    module.set_gpu_power_watch = set_gpu_power_watch
+    monkeypatch.setitem(sys.modules, "utils.feature_configs_utils", module)
+    monkeypatch.setattr(utils, "feature_configs_utils", module, raising=False)
+    return module
+
+
 class Wiring:
     """What ``start_gpu_power_watch`` reaches, with every step recorded in
     ``events`` in order, and the function itself.
@@ -581,7 +597,9 @@ class Wiring:
     when a test sets one. The Load_Watchdog's module is the real one, which
     the function imports, with its ``set_gpu_power_watch`` replaced by a
     function that records what it is given, so nothing is installed in the
-    module. ``imports`` holds the name of every module an ``import``
+    module. The module of the feature-config list is a stand-in
+    (:func:`feature_configs_stand_in`) that records what its setter is
+    given. ``imports`` holds the name of every module an ``import``
     statement of the function asked for.
     """
 
@@ -620,6 +638,9 @@ class Wiring:
             load_watchdog, "set_gpu_power_watch",
             lambda watch: self.events.append(
                 ("load_watchdog.set_gpu_power_watch", watch)))
+        feature_configs_stand_in(
+            monkeypatch, lambda watch: self.events.append(
+                ("feature_configs_utils.set_gpu_power_watch", watch)))
 
         self.logger = logging.Logger("app")
         self.logger.addHandler(_Events(self.events))
@@ -695,6 +716,7 @@ def test_with_a_target_it_starts_the_watch_installs_it_and_returns_it(wiring, ta
         "watch started",
         ("gpu_power.set_watch", watch),
         ("load_watchdog.set_gpu_power_watch", watch),
+        ("feature_configs_utils.set_gpu_power_watch", watch),
         ("log", "INFO", STARTED_LINE),
     ]
     # The watch of the station's target, with its production defaults: this
@@ -703,18 +725,20 @@ def test_with_a_target_it_starts_the_watch_installs_it_and_returns_it(wiring, ta
     assert watch.target == target
     # The watch's module is imported inside the function, and so is the
     # module of each surface that app.py has under no name of its own.
-    assert wiring.imports == ["dda_triton.gpu_power_watch", "dda_triton"]
+    assert wiring.imports == ["dda_triton.gpu_power_watch", "dda_triton", "utils"]
 
 
 @pytest.mark.parametrize("module", [
     "dda_triton.gpu_power_watch",
     "dda_triton.load_watchdog",
+    "utils.feature_configs_utils",
 ])
 def test_an_import_that_raises_is_contained(wiring, monkeypatch, module):
     # None in sys.modules makes the import of that module raise, once the
     # package no longer holds it as an attribute.
+    package, _, name = module.rpartition(".")
     monkeypatch.setitem(sys.modules, module, None)
-    monkeypatch.delattr(dda_triton, module.rpartition(".")[2])
+    monkeypatch.delattr(sys.modules[package], name)
     start = wiring.function(JP6)
 
     assert start() is None
@@ -769,9 +793,11 @@ def test_the_function_installs_the_watch_behind_everything_that_can_fail():
     assert [ast.unparse(node) for node in attempt.body] == [
         WATCH_IMPORT,
         WATCHDOG_IMPORT,
+        FEATURE_CONFIGS_IMPORT,
         "watch = GpuPowerWatch(RAINIER_TARGET).start()",
         "gpu_power.set_watch(watch)",
         "load_watchdog.set_gpu_power_watch(watch)",
+        "feature_configs_utils.set_gpu_power_watch(watch)",
         "logger.info('GPU power watch started.')",
         "return watch",
     ]
@@ -783,6 +809,20 @@ def test_the_function_installs_the_watch_behind_everything_that_can_fail():
             if not isinstance(node, ast.Try)
             and not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))] == [
         "if RAINIER_TARGET is None:\n    return None"]
+
+
+def test_the_module_of_the_feature_config_list_has_the_setter_of_its_stand_in():
+    """The stand-in has one function, which ``app.py`` calls. The real
+    module, read and not imported, has a function of that name, which
+    takes the watch."""
+    path = APP_PATH.parent / "utils" / "feature_configs_utils.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+    [setter] = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                and node.name == "set_gpu_power_watch"]
+    assert [argument.arg for argument in setter.args.args] == ["watch"]
+    assert not (setter.args.posonlyargs or setter.args.kwonlyargs
+                or setter.args.vararg or setter.args.kwarg)
 
 
 @pytest.mark.parametrize("target", TARGETS)
@@ -803,6 +843,7 @@ def test_the_started_watch_serves_the_route(
     # The function installs the watch in the real module of the
     # Load_Watchdog as well: what that module held is put back.
     monkeypatch.setattr(load_watchdog, "_gpu_power_watch", None)
+    feature_configs_stand_in(monkeypatch, lambda watch: None)
     namespace = run([module_function("start_gpu_power_watch")], {
         "RAINIER_TARGET": target, "logger": logging.Logger("app"),
         "traceback": traceback, "gpu_power": gpu_power})
@@ -849,6 +890,7 @@ def test_the_report_path_asks_the_watch_that_the_function_started(
     monkeypatch.setattr(watch_module, "GpuPowerWatch", Started)
     monkeypatch.setattr(load_watchdog, "_gpu_power_watch", None)
     monkeypatch.setattr(load_watchdog, "_WATCHDOG", None)
+    feature_configs_stand_in(monkeypatch, lambda watch: None)
     namespace = run([module_function("start_gpu_power_watch")], {
         "RAINIER_TARGET": target, "logger": logging.Logger("app"),
         "traceback": traceback,
