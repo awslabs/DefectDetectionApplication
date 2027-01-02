@@ -54,6 +54,7 @@ import * as WorkflowAPI from "api/WorkflowAPI";
 import * as AuthAPI from "api/AuthAPI";
 import * as LocalAuthAPI from "api/LocalAuthAPI";
 import * as StationAPI from "api/Station";
+import * as SystemHealthAPI from "api/SystemHealthAPI";
 import * as FeatureConfigurationAPI from "api/FeatureConfigurationAPI";
 import * as ImageSourceAPI from "api/ImageSourceAPI";
 import SideNav from "components/layout/SideNav";
@@ -108,6 +109,11 @@ jest.mock("api/AuthAPI");
 // gate resolves "local login disabled" and route pages render as before.
 jest.mock("api/LocalAuthAPI");
 jest.mock("api/Station");
+// The layout (rainier-vl-engine-support feature) reads GET /system/gpu-power
+// when the application opens and every 20 s after; mock it at the module
+// boundary so no render sends that request, and the reading resolves to
+// null, as on a station without the route, which shows no banner.
+jest.mock("api/SystemHealthAPI");
 // Used by the real EditWorkflow page.
 jest.mock("api/FeatureConfigurationAPI");
 jest.mock("api/ImageSourceAPI");
@@ -208,6 +214,8 @@ beforeEach(() => {
     deviceId: "device-1",
     webuxUrl: "",
   });
+  // "No such route" -> the layout shows no banner.
+  (SystemHealthAPI.getGpuPower as jest.Mock).mockResolvedValue(null);
   (WorkflowAPI.listWorkflows as jest.Mock).mockResolvedValue([]);
   (WorkflowAPI.getWorkflow as jest.Mock).mockResolvedValue(LEGACY_WORKFLOW);
   (FeatureConfigurationAPI.listFeatureConfigurations as jest.Mock).mockResolvedValue([]);
@@ -530,6 +538,10 @@ describe("legacy API client and config/Interface exports (3.1, 3.3)", () => {
       workflowCaptureTaskAPI: `${E}/workflows/{workflow_id}/capture-task`,
       workflowResultAPI: `${E}/workflows/{workflow_id}/results/{capture_id}`,
       systemHealth: `${E}/system-health`,
+      // Observed-baseline update (suite maintenance convention): the
+      // rainier-vl-engine-support feature added this entry to
+      // config/Interface.tsx; the baseline was re-observed and updated.
+      gpuPower: `${E}/system/gpu-power`,
       snapshot: `${E}/snapshot`,
       restartDda: `${E}/restart-dda`,
       getDdaComponentStatus: `${E}/dda-component-status`,

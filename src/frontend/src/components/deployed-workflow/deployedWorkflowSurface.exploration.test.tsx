@@ -87,6 +87,15 @@ jest.mock("api/LocalAuthAPI", () => ({
     .mockResolvedValue({ localLoginEnabled: false }),
 }));
 
+// The layout (rainier-vl-engine-support feature) reads GET /system/gpu-power
+// when the application opens and every 20 s after; mock it at the module
+// boundary so no render sends that request, and the reading resolves to
+// null, as on a station without the route, which shows no banner.
+jest.mock("api/SystemHealthAPI", () => ({
+  ...jest.requireActual("api/SystemHealthAPI"),
+  getGpuPower: jest.fn().mockResolvedValue(null),
+}));
+
 /**
  * The real application (router built in App.tsx), loaded once for this file
  * at /deployed-workflows. App.tsx creates its browser router at module scope
@@ -141,6 +150,9 @@ beforeEach(() => {
   (localAuthAPI.fetchLocalAuthStatus as jest.Mock).mockResolvedValue({
     localLoginEnabled: false,
   });
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const systemHealthAPI = require("api/SystemHealthAPI");
+  (systemHealthAPI.getGpuPower as jest.Mock).mockResolvedValue(null);
 });
 
 afterEach(() => {

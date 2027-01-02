@@ -25,12 +25,43 @@ import React, { useEffect } from "react";
 import { useMatches, Outlet, useNavigate, useLocation } from "react-router-dom";
 import SideNav from "./SideNav";
 import { AppLayoutContext } from "./AppLayoutContext";
-import { RouteHandle } from "./types";
+import { Notification, RouteHandle } from "./types";
 import TopNav from "./TopNav";
 import { isDynamicRouter } from "components/utils";
 import { useQuery } from "@tanstack/react-query";
 import { getStation } from "api/Station";
+import { getGpuPower } from "api/SystemHealthAPI";
+import { GpuPower } from "components/application-health/types";
 import { TableTypes, styleConstants } from "./constants";
+
+/**
+ * The banner of a Standstill (rainier-vl-engine-support, design DD19): a
+ * power transition of the GPU that does not end, during which nothing of the
+ * station that needs the GPU can run. The banner names the status, since
+ * when, and the reboot of the device that ends it, which the operator
+ * triggers. It cannot be dismissed: it shows as long as the station reports
+ * the Standstill.
+ *
+ * No banner for a reading of null, which a station without the route gives,
+ * before the first reading, and outside a Standstill.
+ */
+function standstillNotifications(gpuPower?: GpuPower | null): Notification[] {
+  if (!gpuPower?.standstill_since) {
+    return [];
+  }
+  return [
+    {
+      id: "gpu-standstill",
+      type: "error",
+      dismissible: false,
+      content:
+        `The GPU's power status has read ${gpuPower.runtime_status} since ` +
+        `${gpuPower.standstill_since}. That is a power transition of the GPU ` +
+        "that does not end, which a backend restart does not end: reboot the " +
+        "device.",
+    },
+  ];
+}
 
 export default function Layout(): JSX.Element {
   const location = useLocation();
@@ -56,6 +87,19 @@ export default function Layout(): JSX.Element {
   const { data: station } = useQuery({
     queryKey: ["getStation"],
     queryFn: () => getStation(),
+  });
+
+  // The GPU's power status, read when the application opens and every 20 s
+  // after while the page is visible. A station without the route answers
+  // 404 once, after which getGpuPower() gives null without a request. A read
+  // that fails in another way is repeated at the next 20 s and not before:
+  // without `retry: false` the application's QueryClient would send three
+  // more requests within seconds after each request that fails.
+  const { data: gpuPower } = useQuery({
+    queryKey: ["getGpuPower"],
+    queryFn: () => getGpuPower(),
+    retry: false,
+    refetchInterval: 20000,
   });
 
   /**
@@ -97,7 +141,14 @@ export default function Layout(): JSX.Element {
         navigationOpen={openNavigation}
         onNavigationChange={(): void => setOpenNavigation(!openNavigation)}
         stickyNotifications
-        notifications={<Flashbar items={notifications} stackItems />}
+        notifications={
+          // The banner stands first: of stacked items the first is the one
+          // that shows while the stack is closed.
+          <Flashbar
+            items={[...standstillNotifications(gpuPower), ...notifications]}
+            stackItems
+          />
+        }
         maxContentWidth={styleConstants.MAX_CONTENT_WIDTH}
       />
     </>

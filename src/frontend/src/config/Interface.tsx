@@ -79,6 +79,7 @@ export const APIList = {
   workflowCaptureTaskAPI: `${Connection.ENDPOINT}/workflows/{workflow_id}/capture-task`,
   workflowResultAPI: `${Connection.ENDPOINT}/workflows/{workflow_id}/results/{capture_id}`,
   systemHealth: `${Connection.ENDPOINT}/system-health`,
+  gpuPower: `${Connection.ENDPOINT}/system/gpu-power`,
   snapshot: `${Connection.ENDPOINT}/snapshot`,
   restartDda: `${Connection.ENDPOINT}/restart-dda`,
   getDdaComponentStatus: `${Connection.ENDPOINT}/dda-component-status`,

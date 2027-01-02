@@ -17,7 +17,7 @@
  */
 import axios, { AxiosResponse } from "axios";
 import { APIList } from "../config/Interface";
-import { SystemHealth } from "components/application-health/types";
+import { GpuPower, SystemHealth } from "components/application-health/types";
 
 
 export async function getSystemHealth(timeout?: number): Promise<SystemHealth | null> {
@@ -36,4 +36,50 @@ export async function getSystemHealth(timeout?: number): Promise<SystemHealth | 
     return response.data;
   }
   return null;
+}
+
+/**
+ * Whether GET /system/gpu-power has answered 404 since the application was
+ * loaded. Only a station of a Rainier-VL target has the route, and the
+ * backend of every other station answers 404 on its path.
+ *
+ * The flag lasts as long as this module, which is until the application is
+ * loaded again. The state of the query that reads the route cannot hold the
+ * 404 in its place: the application's calls of queryClient.clear() drop the
+ * state of every query, and the reads would begin again after each of them.
+ */
+let gpuPowerRouteAbsent = false;
+
+/**
+ * The GPU's power status (rainier-vl-engine-support, design DD19), or null
+ * on a station that has no such route.
+ *
+ * At an answer of 404 the function returns null, and from then on it
+ * returns null without a request, so such a station answers one request for
+ * each load of the application, whatever calls the function after it. A
+ * request that fails in any other way rejects and leaves the next call to
+ * send a request.
+ */
+export async function getGpuPower(): Promise<GpuPower | null> {
+  if (gpuPowerRouteAbsent) {
+    return null;
+  }
+  try {
+    const { data } = await axios.get<GpuPower>(APIList.gpuPower);
+    return data;
+  } catch (error: any) {
+    if (error?.response?.status === 404) {
+      gpuPowerRouteAbsent = true;
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
+ * For the tests alone: lets getGpuPower() send a request again after a 404.
+ * No code of the application calls it.
+ */
+export function resetGpuPowerRouteAbsent(): void {
+  gpuPowerRouteAbsent = false;
 }

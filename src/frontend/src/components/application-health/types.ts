@@ -26,6 +26,23 @@ export interface SystemHealth {
   opencvVersion: string;
   localServerVersion: string;
 }
+
+/**
+ * What GET /system/gpu-power answers: the last reading of the GPU's power
+ * status (rainier-vl-engine-support, design DD19).
+ */
+export interface GpuPower {
+  /** What the GPU's power/runtime_status read last, or "unknown". */
+  runtime_status: string;
+  /**
+   * Null outside a Standstill. During one, the time in UTC at which it
+   * began, as the station writes it: ISO 8601 to the second, with a Z. A
+   * Standstill is a power transition of the GPU that does not end.
+   */
+  standstill_since: string | null;
+  /** What the Railgating switch read last: "0", "1" or "unknown". */
+  railgating: string;
+}
 export interface Snapshot {
   archivePath: string;
 }
