@@ -36,10 +36,14 @@ Greengrass. So every test takes what it tests out of the file's source, as
   path is replaced in the real module by a function that records it. The
   module of the feature-config list needs the backend's packages, so the
   function finds a stand-in of it, whose one setter is held against the
-  module's source. One case runs the function with the real route module
-  and a real thread over a sysfs of the test's own, and one with the real
-  Load_Watchdog module, whose snapshot builder then asks the watch that
-  the function started.
+  module's source. The router of the Text_Generation_API is the real
+  module, reached as a name of ``app.py`` where either engine is
+  available, with its setter replaced by a function that records. One
+  case runs the function with the real route module and a real thread over
+  a sysfs of the test's own, one with the real Load_Watchdog module, whose
+  snapshot builder then asks the watch that the function started, and one
+  with the real router of the Text_Generation_API, whose list then
+  answers that watch's Standstill.
 * The route is the real router of ``endpoints/gpu_power.py`` on an app of
   the test's own, with no watch, with a stand-in and with a real watch over
   a sysfs of the test's own.
@@ -80,7 +84,7 @@ from fastapi.testclient import TestClient
 import utils
 from dda_triton import gpu_power_watch as watch_module
 from dda_triton import load_watchdog
-from endpoints import gpu_power
+from endpoints import gpu_power, text_generation
 from endpoints.route.access_log_router import get_api_router
 from test_gpu_power_watch import (
     EPOCH, JP6, JP7, TARGETS, Station, Sysfs, iso, set_status, wait_for, watch_threads)
@@ -102,6 +106,14 @@ ROUTER_REGISTRATION = "app.include_router(gpu_power.router)"
 WATCH_IMPORT = "from dda_triton.gpu_power_watch import GpuPowerWatch"
 WATCHDOG_IMPORT = "from dda_triton import load_watchdog"
 FEATURE_CONFIGS_IMPORT = "from utils import feature_configs_utils"
+TEXT_GENERATION_REGISTRATION = "app.include_router(text_generation.router)"
+TEXT_GENERATION_SETTER = "text_generation.set_gpu_power_watch(watch)"
+
+#: What the probe of the two engines can give: an image has the vLLM
+#: runtime, the llama.cpp runtime, or neither. Where it has one, ``app.py``
+#: imports and registers the router of the Text_Generation_API.
+ENGINES = [(False, False), (True, False), (False, True)]
+ENGINE_IDS = ["no-engine", "vllm", "llamacpp"]
 START = "gpu_power_watch = start_gpu_power_watch()"
 STARTED_LINE = "GPU power watch started."
 FAILED_LINE = "[GPU POWER WATCH STARTUP FAILED]"
@@ -599,8 +611,10 @@ class Wiring:
     function that records what it is given, so nothing is installed in the
     module. The module of the feature-config list is a stand-in
     (:func:`feature_configs_stand_in`) that records what its setter is
-    given. ``imports`` holds the name of every module an ``import``
-    statement of the function asked for.
+    given. The router of the Text_Generation_API is the real module, with
+    its ``set_gpu_power_watch`` replaced by a function that records.
+    ``imports`` holds the name of every module an ``import`` statement of
+    the function asked for.
     """
 
     def __init__(self, monkeypatch):
@@ -641,6 +655,10 @@ class Wiring:
         feature_configs_stand_in(
             monkeypatch, lambda watch: self.events.append(
                 ("feature_configs_utils.set_gpu_power_watch", watch)))
+        monkeypatch.setattr(
+            text_generation, "set_gpu_power_watch",
+            lambda watch: self.events.append(
+                ("text_generation.set_gpu_power_watch", watch)))
 
         self.logger = logging.Logger("app")
         self.logger.addHandler(_Events(self.events))
@@ -649,18 +667,24 @@ class Wiring:
         self.imports.append(name)
         return builtins.__import__(name, *args, **kwargs)
 
-    def function(self, target):
+    def function(self, target, vllm=False, llamacpp=False):
         """The real ``start_gpu_power_watch``, bound to a namespace in which
-        ``RAINIER_TARGET`` is ``target``. Without a target the namespace
-        has no ``gpu_power``, as ``app.py`` has none on such a station."""
+        ``RAINIER_TARGET`` is ``target`` and the flags of the two engines
+        are ``vllm`` and ``llamacpp``. Without a target the namespace has
+        no ``gpu_power``, and without an engine it has no
+        ``text_generation``, as ``app.py`` has none on such a station."""
         namespace = {
             "__builtins__": dict(vars(builtins), __import__=self._import),
             "RAINIER_TARGET": target,
+            "VLLM_AVAILABLE": vllm,
+            "LLAMACPP_AVAILABLE": llamacpp,
             "logger": self.logger,
             "traceback": traceback,
         }
         if target is not None:
             namespace["gpu_power"] = self.gpu_power
+        if vllm or llamacpp:
+            namespace["text_generation"] = text_generation
         run([module_function("start_gpu_power_watch")], namespace)
         return namespace["start_gpu_power_watch"]
 
@@ -726,6 +750,52 @@ def test_with_a_target_it_starts_the_watch_installs_it_and_returns_it(wiring, ta
     # The watch's module is imported inside the function, and so is the
     # module of each surface that app.py has under no name of its own.
     assert wiring.imports == ["dda_triton.gpu_power_watch", "dda_triton", "utils"]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("vllm, llamacpp", ENGINES, ids=ENGINE_IDS)
+def test_the_router_of_the_text_generation_api_gets_the_watch_where_it_is_registered(
+        wiring, target, vllm, llamacpp):
+    start = wiring.function(target, vllm=vllm, llamacpp=llamacpp)
+
+    watch = start()
+
+    assert wiring.watches == [watch]
+    # Behind the other surfaces, and only on an image that has an engine:
+    # on any other, app.py has not imported the router's module.
+    assert wiring.steps()[2:] == [
+        ("gpu_power.set_watch", watch),
+        ("load_watchdog.set_gpu_power_watch", watch),
+        ("feature_configs_utils.set_gpu_power_watch", watch),
+    ] + ([("text_generation.set_gpu_power_watch", watch)] if vllm or llamacpp else [])
+    # The function imports nothing for it: it reaches the router's module
+    # through the name that the one import statement of app.py binds.
+    assert wiring.imports == ["dda_triton.gpu_power_watch", "dda_triton", "utils"]
+
+
+def test_the_router_gets_the_watch_under_the_condition_of_its_registration():
+    """One statement of ``app.py`` imports the router's module, under the
+    flags of the two engines, and a test of the llama.cpp runtime holds it
+    to be the only one. So the function calls the setter under the same
+    condition, and has no import of the module."""
+    function = module_function("start_gpu_power_watch")
+    [setter] = [node for node in ast.walk(function) if isinstance(node, ast.If)
+                and any(ast.unparse(child) == TEXT_GENERATION_SETTER for child in node.body)]
+    [registration] = conditions_of(TEXT_GENERATION_REGISTRATION)
+
+    assert [ast.unparse(node) for node in setter.body] == [TEXT_GENERATION_SETTER]
+    assert setter.orelse == []
+    assert ast.unparse(setter.test) == ast.unparse(registration.test)
+    assert names_read(setter.test) == {"VLLM_AVAILABLE", "LLAMACPP_AVAILABLE"}
+    for vllm, llamacpp in ENGINES + [(True, True)]:
+        assert value_of(setter.test, VLLM_AVAILABLE=vllm, LLAMACPP_AVAILABLE=llamacpp) is (
+            vllm or llamacpp)
+    # The setter stands in that one place, and no statement of the function
+    # imports the module of the router.
+    assert occurrences(TEXT_GENERATION_SETTER) == 1
+    assert not [ast.unparse(node) for node in ast.walk(function)
+                if isinstance(node, (ast.Import, ast.ImportFrom))
+                and "text_generation" in ast.unparse(node)]
 
 
 @pytest.mark.parametrize("module", [
@@ -798,6 +868,7 @@ def test_the_function_installs_the_watch_behind_everything_that_can_fail():
         "gpu_power.set_watch(watch)",
         "load_watchdog.set_gpu_power_watch(watch)",
         "feature_configs_utils.set_gpu_power_watch(watch)",
+        "if VLLM_AVAILABLE or LLAMACPP_AVAILABLE:\n    " + TEXT_GENERATION_SETTER,
         "logger.info('GPU power watch started.')",
         "return watch",
     ]
@@ -845,8 +916,8 @@ def test_the_started_watch_serves_the_route(
     monkeypatch.setattr(load_watchdog, "_gpu_power_watch", None)
     feature_configs_stand_in(monkeypatch, lambda watch: None)
     namespace = run([module_function("start_gpu_power_watch")], {
-        "RAINIER_TARGET": target, "logger": logging.Logger("app"),
-        "traceback": traceback, "gpu_power": gpu_power})
+        "RAINIER_TARGET": target, "VLLM_AVAILABLE": False, "LLAMACPP_AVAILABLE": False,
+        "logger": logging.Logger("app"), "traceback": traceback, "gpu_power": gpu_power})
     assert client.get(ROUTE).json() == NO_WATCH
     assert not watch_threads()
 
@@ -892,8 +963,8 @@ def test_the_report_path_asks_the_watch_that_the_function_started(
     monkeypatch.setattr(load_watchdog, "_WATCHDOG", None)
     feature_configs_stand_in(monkeypatch, lambda watch: None)
     namespace = run([module_function("start_gpu_power_watch")], {
-        "RAINIER_TARGET": target, "logger": logging.Logger("app"),
-        "traceback": traceback,
+        "RAINIER_TARGET": target, "VLLM_AVAILABLE": False, "LLAMACPP_AVAILABLE": False,
+        "logger": logging.Logger("app"), "traceback": traceback,
         "gpu_power": types.SimpleNamespace(set_watch=lambda watch: None)})
 
     def document():
@@ -911,6 +982,54 @@ def test_the_report_path_asks_the_watch_that_the_function_started(
         "since": iso(first), "runtimeStatus": "suspending"}
     station.poll("active")
     assert document()["gpuStandstill"] is None
+
+
+@pytest.mark.parametrize("vllm, llamacpp", ENGINES, ids=ENGINE_IDS)
+def test_the_list_of_the_text_generation_api_answers_the_started_watch(
+        tmp_path, monkeypatch, vllm, llamacpp):
+    """The function of ``app.py`` with the real module of the
+    Text_Generation_API's router. On an image with an engine the list of
+    that router answers the Standstill of the watch that the function
+    started. On an image without one the function does not reach for the
+    module, which ``app.py`` has not imported there."""
+    station = Station(tmp_path / "station", JP6)
+
+    class Started:
+        """Stands in for the class: it gives the watch of the test's
+        station, whose reads the test makes, and starts no thread."""
+
+        def __init__(self, target):
+            assert target == station.target
+
+        def start(self):
+            return station.watch
+
+    monkeypatch.setattr(watch_module, "GpuPowerWatch", Started)
+    monkeypatch.setattr(load_watchdog, "_gpu_power_watch", None)
+    monkeypatch.setattr(text_generation, "_gpu_power_watch", None)
+    feature_configs_stand_in(monkeypatch, lambda watch: None)
+    names = {"RAINIER_TARGET": JP6, "VLLM_AVAILABLE": vllm, "LLAMACPP_AVAILABLE": llamacpp,
+             "logger": logging.Logger("app"), "traceback": traceback,
+             "gpu_power": types.SimpleNamespace(set_watch=lambda watch: None)}
+    if vllm or llamacpp:
+        names["text_generation"] = text_generation
+    namespace = run([module_function("start_gpu_power_watch")], names)
+    app = FastAPI()
+    app.include_router(text_generation.router)
+    app.dependency_overrides[text_generation.get_runtime] = lambda: types.SimpleNamespace(
+        list_models=lambda: {"llm": "READY"})
+    listed = served(app)
+    as_before = [{"model_name": "llm", "state": "ready"}]
+
+    assert namespace["start_gpu_power_watch"]() is station.watch
+
+    assert listed.get("/text-generation/models").json() == as_before
+    station.into_standstill()
+    assert listed.get("/text-generation/models").json() == (
+        [{"model_name": "llm", "state": "unavailable", "reason": station.watch.reason()}]
+        if vllm or llamacpp else as_before)
+    station.poll("active")
+    assert listed.get("/text-generation/models").json() == as_before
 
 
 # ---------------------------------------------------------------------------

@@ -57,6 +57,17 @@ model. Otherwise it is answered 422 with a finding on the field, so a
 video is never dropped and a level never ignored. The vLLM manager has
 neither method and never receives the fields, and a request without
 them is validated, invoked and answered exactly as before.
+
+On a station that runs the GPU_Power_Watch, app.py installs the watch
+through :func:`set_gpu_power_watch` (rainier-vl-engine-support, design
+DD19, DD20). While the watch reports a Standstill, a power transition
+of the GPU that does not end, a generate request would wait on a GPU
+that does not answer. Both generate handlers then answer 503 with the
+watch's text, which tells the operator to reboot the device, before
+anything of the request reaches the runtime, and the list reports
+every model as ``unavailable`` with that text. With no watch installed,
+which is every other station, and outside a Standstill, the three
+routes answer exactly as before.
 """
 
 # System Modules
@@ -528,6 +539,60 @@ def get_runtime() -> Any:
 
 
 # ---------------------------------------------------------------------------
+# The GPU_Power_Watch: a Standstill (rainier-vl-engine-support, design DD19)
+# ---------------------------------------------------------------------------
+
+_gpu_power_watch: Optional[Any] = None
+
+#: The start of the Standstill for which a refused request was logged last.
+_standstill_logged_since: Optional[str] = None
+
+
+def set_gpu_power_watch(watch: Optional[Any]) -> None:
+    """Install the started GPU_Power_Watch whose Standstill the routes
+    show (app.py calls this on a station whose recipe names a Rainier-VL
+    target, where this router is registered; ``None`` uninstalls it).
+    With no watch installed the routes answer as before."""
+    global _gpu_power_watch
+    _gpu_power_watch = watch
+
+
+def _standstill_reason() -> Optional[str]:
+    """What an operator is told while the installed GPU_Power_Watch
+    reports a Standstill: the GPU's power status, how long it has lasted,
+    and that a reboot of the device ends it. None outside a Standstill
+    and where no watch is installed."""
+    watch = _gpu_power_watch
+    return watch.reason() if watch is not None else None
+
+
+def _standstill_response(model_name: str) -> Optional[JSONResponse]:
+    """503 with the model's name and the Standstill's text while the
+    installed GPU_Power_Watch reports a Standstill, None otherwise.
+    Evaluated before anything else of a generate request, so that no
+    request reaches a runtime whose GPU does not answer (DD20). The first
+    request that each Standstill refuses is logged at WARNING."""
+    global _standstill_logged_since
+    watch = _gpu_power_watch
+    # The watch's text is None outside a Standstill: asked once, it says
+    # both whether one lasts and what to answer, as for the list.
+    reason = watch.reason() if watch is not None else None
+    if reason is None:
+        return None
+    # A Standstill is told from the one before it by its start.
+    standstill = watch.standstill()
+    if standstill is not None and standstill["since"] != _standstill_logged_since:
+        _standstill_logged_since = standstill["since"]
+        logger.warning(
+            "Text generation is refused while the GPU's power management "
+            "stands still; the requests are answered 503. %s", reason)
+    return JSONResponse(
+        status_code=503,
+        content={"model_name": model_name, "reason": reason},
+    )
+
+
+# ---------------------------------------------------------------------------
 # Small pure helpers
 # ---------------------------------------------------------------------------
 
@@ -826,7 +891,18 @@ def list_text_generation_models(
     runtime: Any = Depends(get_runtime),
 ) -> List[Dict[str, Any]]:
     """Every vLLM model known to the device with its serving state
-    (name + state list, design section 11)."""
+    (name + state list, design section 11).
+
+    While the GPU_Power_Watch reports a Standstill, no model can serve:
+    every entry reads ``unavailable``, with the Standstill's text as its
+    reason (rainier-vl-engine-support, design DD19)."""
+    standstill_reason = _standstill_reason()
+    if standstill_reason is not None:
+        return [
+            {"model_name": name, "state": "unavailable",
+             "reason": standstill_reason}
+            for name in sorted(runtime.list_models())
+        ]
     return [
         _status_content(name, status)
         for name, status in sorted(runtime.list_models().items())
@@ -877,7 +953,17 @@ async def generate_text(
     ``image``, ``reference_image`` or ``system_prompt``, as before, so
     one whose only optional argument is ``reasoning_effort`` gains no
     key (llamacpp-engine-support Requirements 4.17, 9.4, 9.5, 9.7).
+
+    While the GPU_Power_Watch reports a Standstill, the request is
+    answered 503 with the model's name and the Standstill's text, before
+    it is validated and before anything of it reaches the runtime
+    (:func:`_standstill_response`; rainier-vl-engine-support, design
+    DD19, DD20).
     """
+    standstill = _standstill_response(model_name)
+    if standstill is not None:
+        return standstill
+
     effective = _validate(runtime, model_name, body)
     if isinstance(effective, JSONResponse):
         return effective
@@ -1041,7 +1127,15 @@ async def generate_text_stream(
     (llamacpp-engine-support Requirement 4.9). Every other error, and
     every error of a runtime without that method, which the vLLM
     manager is, gives the event and the log lines it gave before.
+
+    While the GPU_Power_Watch reports a Standstill, the request is
+    answered 503 as in :func:`generate_text`, and no stream is opened
+    (rainier-vl-engine-support, design DD19, DD20).
     """
+    standstill = _standstill_response(model_name)
+    if standstill is not None:
+        return standstill
+
     effective = _validate(runtime, model_name, body)
     if isinstance(effective, JSONResponse):
         return effective

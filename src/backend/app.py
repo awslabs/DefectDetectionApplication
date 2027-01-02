@@ -368,8 +368,9 @@ def start_gpu_power_watch():
     second and takes a power transition that does not end as a Standstill.
     Then install the watch into the route GET /system/gpu-power, into the
     report path of the Triton model-load watchdog, which builds every
-    document of the dda-model-status shadow, and into the feature-config
-    list with its start and stop answers, and return it. On every other
+    document of the dda-model-status shadow, into the feature-config list
+    with its start and stop answers and, where the Text_Generation_API
+    router is registered, into that router, and return it. On every other
     station this returns None at once and imports nothing. Failures are
     contained: nothing is installed, the route answers `unknown`, no
     surface shows a Standstill, and the vision stack, the runtimes and
@@ -388,6 +389,8 @@ def start_gpu_power_watch():
         gpu_power.set_watch(watch)
         load_watchdog.set_gpu_power_watch(watch)
         feature_configs_utils.set_gpu_power_watch(watch)
+        if VLLM_AVAILABLE or LLAMACPP_AVAILABLE:
+            text_generation.set_gpu_power_watch(watch)
         logger.info("GPU power watch started.")
         return watch
     except Exception:
