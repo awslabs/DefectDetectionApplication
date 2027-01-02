@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""How ``app.py`` starts the GPU_Power_Watch and registers its route
-(rainier-vl-engine-support, design DD19).
+"""How ``app.py`` starts the GPU_Power_Watch, registers its route and installs
+the watch in the surfaces that show a Standstill (rainier-vl-engine-support,
+design DD19).
 
 ``app.py`` cannot be imported off a device: its import connects to
 Greengrass. So every test takes what it tests out of the file's source, as
@@ -31,8 +32,11 @@ Greengrass. So every test takes what it tests out of the file's source, as
   watch is the real class with its construction recorded. Its ``start``
   records that it was called and starts no thread: the real thread would
   read this host's ``/sys``. The route's module is a stand-in that records
-  what its setter is given. One case runs the function with the real route
-  module and a real thread over a sysfs of the test's own.
+  what its setter is given, and the setter of the Load_Watchdog's report
+  path is replaced in the real module by a function that records it. One
+  case runs the function with the real route module and a real thread over
+  a sysfs of the test's own, and one with the real Load_Watchdog module,
+  whose snapshot builder then asks the watch that the function started.
 * The route is the real router of ``endpoints/gpu_power.py`` on an app of
   the test's own, with no watch, with a stand-in and with a real watch over
   a sysfs of the test's own.
@@ -70,7 +74,9 @@ import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import dda_triton
 from dda_triton import gpu_power_watch as watch_module
+from dda_triton import load_watchdog
 from endpoints import gpu_power
 from endpoints.route.access_log_router import get_api_router
 from test_gpu_power_watch import (
@@ -91,6 +97,7 @@ PROBE_IMPORT = "from utils import text_generation_engines"
 ROUTER_IMPORT = "from endpoints import gpu_power"
 ROUTER_REGISTRATION = "app.include_router(gpu_power.router)"
 WATCH_IMPORT = "from dda_triton.gpu_power_watch import GpuPowerWatch"
+WATCHDOG_IMPORT = "from dda_triton import load_watchdog"
 START = "gpu_power_watch = start_gpu_power_watch()"
 STARTED_LINE = "GPU power watch started."
 FAILED_LINE = "[GPU POWER WATCH STARTUP FAILED]"
@@ -571,8 +578,11 @@ class Wiring:
     ``start`` records ``"watch started"`` and starts no thread, and raises
     ``start_error`` when a test sets one. The route's module is a stand-in:
     its ``set_watch`` records what it is given, and raises ``setter_error``
-    when a test sets one. ``imports`` holds the name of every module an
-    ``import`` statement of the function asked for.
+    when a test sets one. The Load_Watchdog's module is the real one, which
+    the function imports, with its ``set_gpu_power_watch`` replaced by a
+    function that records what it is given, so nothing is installed in the
+    module. ``imports`` holds the name of every module an ``import``
+    statement of the function asked for.
     """
 
     def __init__(self, monkeypatch):
@@ -604,6 +614,12 @@ class Wiring:
             self.events.append(("gpu_power.set_watch", watch))
 
         self.gpu_power = types.SimpleNamespace(set_watch=set_watch)
+        # The name has to be there: a setter that the module lacks fails
+        # the test here.
+        monkeypatch.setattr(
+            load_watchdog, "set_gpu_power_watch",
+            lambda watch: self.events.append(
+                ("load_watchdog.set_gpu_power_watch", watch)))
 
         self.logger = logging.Logger("app")
         self.logger.addHandler(_Events(self.events))
@@ -673,29 +689,38 @@ def test_with_a_target_it_starts_the_watch_installs_it_and_returns_it(wiring, ta
 
     assert wiring.watches == [watch]
     # The watch is started before it is installed, so a surface never asks a
-    # watch that does not run.
+    # watch that does not run. Each surface is given the one watch.
     assert wiring.events == [
         "watch created",
         "watch started",
         ("gpu_power.set_watch", watch),
+        ("load_watchdog.set_gpu_power_watch", watch),
         ("log", "INFO", STARTED_LINE),
     ]
     # The watch of the station's target, with its production defaults: this
     # host's /sys and the two clocks of the process.
     assert watch.arguments == ((target,), {})
     assert watch.target == target
-    # The watch's module is imported inside the function.
-    assert wiring.imports == ["dda_triton.gpu_power_watch"]
+    # The watch's module is imported inside the function, and so is the
+    # module of each surface that app.py has under no name of its own.
+    assert wiring.imports == ["dda_triton.gpu_power_watch", "dda_triton"]
 
 
-def test_an_import_that_raises_is_contained(wiring, monkeypatch):
-    # None in sys.modules makes the import of that module raise.
-    monkeypatch.setitem(sys.modules, "dda_triton.gpu_power_watch", None)
+@pytest.mark.parametrize("module", [
+    "dda_triton.gpu_power_watch",
+    "dda_triton.load_watchdog",
+])
+def test_an_import_that_raises_is_contained(wiring, monkeypatch, module):
+    # None in sys.modules makes the import of that module raise, once the
+    # package no longer holds it as an attribute.
+    monkeypatch.setitem(sys.modules, module, None)
+    monkeypatch.delattr(dda_triton, module.rpartition(".")[2])
     start = wiring.function(JP6)
 
     assert start() is None
 
-    assert_contained(wiring, "dda_triton.gpu_power_watch")
+    # Every import stands before the watch is made: nothing was started.
+    assert_contained(wiring, module)
     assert wiring.steps() == []
 
 
@@ -735,16 +760,18 @@ def test_a_setter_that_raises_is_contained(wiring):
 
 
 def test_the_function_installs_the_watch_behind_everything_that_can_fail():
-    """In the body of the ``try``: the import, then the watch made and
-    started, then the setter, then the line that says so. A start that
-    fails before the setter installs nothing."""
+    """In the body of the ``try``: the imports, then the watch made and
+    started, then the setters, then the line that says so. A start that
+    fails before the setters installs nothing."""
     function = module_function("start_gpu_power_watch")
     [attempt] = [node for node in function.body if isinstance(node, ast.Try)]
 
     assert [ast.unparse(node) for node in attempt.body] == [
         WATCH_IMPORT,
+        WATCHDOG_IMPORT,
         "watch = GpuPowerWatch(RAINIER_TARGET).start()",
         "gpu_power.set_watch(watch)",
+        "load_watchdog.set_gpu_power_watch(watch)",
         "logger.info('GPU power watch started.')",
         "return watch",
     ]
@@ -773,6 +800,9 @@ def test_the_started_watch_serves_the_route(
 
     monkeypatch.setattr(watch_module, "GpuPowerWatch", OnTheTestsSysfs)
     install(None)
+    # The function installs the watch in the real module of the
+    # Load_Watchdog as well: what that module held is put back.
+    monkeypatch.setattr(load_watchdog, "_gpu_power_watch", None)
     namespace = run([module_function("start_gpu_power_watch")], {
         "RAINIER_TARGET": target, "logger": logging.Logger("app"),
         "traceback": traceback, "gpu_power": gpu_power})
@@ -793,6 +823,52 @@ def test_the_started_watch_serves_the_route(
         if watch is not None:
             watch.stop()
     assert wait_for(lambda: not watch_threads())
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_the_report_path_asks_the_watch_that_the_function_started(
+        tmp_path, monkeypatch, target):
+    """The function of ``app.py`` with the real module of the Load_Watchdog,
+    whose snapshot builder makes every document of the shadow
+    ``dda-model-status``. Before the start a document has no key of a
+    Standstill, as on a station without a target. After it every document
+    has the key, with what the started watch reports, through a Standstill
+    and its end."""
+    station = Station(tmp_path / "station", target)
+
+    class Started:
+        """Stands in for the class: it gives the watch of the test's
+        station, whose reads the test makes, and starts no thread."""
+
+        def __init__(self, target):
+            assert target == station.target
+
+        def start(self):
+            return station.watch
+
+    monkeypatch.setattr(watch_module, "GpuPowerWatch", Started)
+    monkeypatch.setattr(load_watchdog, "_gpu_power_watch", None)
+    monkeypatch.setattr(load_watchdog, "_WATCHDOG", None)
+    namespace = run([module_function("start_gpu_power_watch")], {
+        "RAINIER_TARGET": target, "logger": logging.Logger("app"),
+        "traceback": traceback,
+        "gpu_power": types.SimpleNamespace(set_watch=lambda watch: None)})
+
+    def document():
+        return load_watchdog.build_model_status_snapshot(
+            {}, records_dir=str(tmp_path), repo_dir=str(tmp_path))
+
+    assert "gpuStandstill" not in document()
+
+    assert namespace["start_gpu_power_watch"]() is station.watch
+
+    assert document()["gpuStandstill"] is None
+    first = station.clock.wall() + 1.0
+    station.into_standstill()
+    assert document()["gpuStandstill"] == {
+        "since": iso(first), "runtimeStatus": "suspending"}
+    station.poll("active")
+    assert document()["gpuStandstill"] is None
 
 
 # ---------------------------------------------------------------------------

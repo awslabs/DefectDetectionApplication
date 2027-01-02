@@ -53,6 +53,19 @@
   transition, and a process with a task that waits for the GPU cannot end
   while one lasts. Once a read of the file comes back, self-heal decides by
   its other rules again.
+* **A Standstill on the report path (rainier-vl-engine-support, design
+  DD19).** On a station that runs the GPU_Power_Watch, ``app.py`` installs
+  the watch with :func:`set_gpu_power_watch`. While the watch reports a
+  Standstill, a power transition of the GPU that does not end, every
+  ``dda-model-status`` document reports each model that needs the GPU as
+  ``UNAVAILABLE``, and wherever a watch is installed every document has the
+  key ``gpuStandstill``. :func:`build_model_status_snapshot`, which every
+  writer of the shadow calls, applies the rule, and
+  :meth:`LoadWatchdog._maybe_report` takes it into what makes a report due.
+  Only the copy of the statuses on the report path changes: the watchdog's
+  observation, its decisions and its self-heal take Triton's own statuses.
+  With no watch installed, which is every other station, the documents and
+  the reports are what they were.
 
 Importing this module has no side effects and imports no ``panorama``.
 """
@@ -2300,11 +2313,24 @@ class LoadWatchdog:
 
     def _maybe_report(self, statuses: Mapping[str, str], now: float) -> None:
         try:
+            # A Standstill (rainier-vl-engine-support, design DD19): Triton's
+            # statuses stay READY when one starts, so the report compares the
+            # statuses as the shadow shows them, and the key gpuStandstill.
+            # Its start and its end then each make a report due. Only this
+            # copy changes: the tick's decisions took Triton's own statuses.
+            watch = _gpu_power_watch
+            standstill = watch.standstill() if watch is not None else None
+            if standstill is not None:
+                records = {name: provider_visibility.read_active_provider_record(name)
+                           for name in statuses}
+                statuses = watch.overlay_statuses(statuses, records)
             readiness, self_heal = readiness_parts(statuses, self.view, self.records_dir,
                                                    self.repo_dir, now_mono=self._clock(),
                                                    now_wall=self._wall())
-            signature = _canonical({"modelReadiness": dict(readiness, updatedAt=None),
-                                    "selfHeal": self_heal})
+            compared = {"modelReadiness": dict(readiness, updatedAt=None), "selfHeal": self_heal}
+            if watch is not None:
+                compared["gpuStandstill"] = standstill
+            signature = _canonical(compared)
             due = signature != self._last_report_signature
             if not due and readiness.get("notReady") and (
                     self._last_report_mono is None
@@ -2334,6 +2360,19 @@ def _flush_logging() -> None:
 # ---------------------------------------------------------------- the surfaces
 
 _WATCHDOG: Optional[LoadWatchdog] = None
+
+#: The GPU_Power_Watch of a station that runs one, or None (DD19).
+_gpu_power_watch: Optional[Any] = None
+
+
+def set_gpu_power_watch(watch: Optional[Any]) -> None:
+    """Install the started GPU_Power_Watch whose Standstill the report path
+    shows (``app.py`` calls this on a station whose recipe names a
+    Rainier-VL target; ``None`` uninstalls it). The watch arrives through
+    this setter because its module imports constants of this one. With no
+    watch installed the documents and the reports are what they were."""
+    global _gpu_power_watch
+    _gpu_power_watch = watch
 
 
 def current() -> Optional[LoadWatchdog]:
@@ -2712,10 +2751,29 @@ def build_model_status_snapshot(statuses: Mapping[str, Any], records_dir: Option
     """The ``dda-model-status`` snapshot (D8): the unchanged
     ``device_gpu_status`` document plus ``modelReadiness`` and ``selfHeal``.
     Never creates Triton: ``statuses`` (model -> Triton status) is passed
-    in, everything else comes from the running watchdog and the records."""
+    in, everything else comes from the running watchdog and the records.
+
+    Where a GPU_Power_Watch is installed (:func:`set_gpu_power_watch`), the
+    document also has the key ``gpuStandstill``: ``{"since",
+    "runtimeStatus"}`` during a Standstill and ``None`` outside one, which
+    takes the key out of the shadow's reported state. During a Standstill
+    every key of the document is built from the statuses as the watch
+    overlays them, in which each model that needs the GPU reads
+    ``UNAVAILABLE`` (rainier-vl-engine-support, design DD19). Every writer
+    of the shadow calls this function, so each of them shows a Standstill.
+    With no watch installed the document is what it was, without the key."""
     statuses = dict(statuses or {})
     records = {name: provider_visibility.read_active_provider_record(name) for name in statuses}
+    watch = _gpu_power_watch
+    if watch is not None:
+        # The key is read before the statuses are overlaid. If a Standstill
+        # begins between the two, the document shows the models that need
+        # the GPU as UNAVAILABLE without the key, and not as usable with it.
+        standstill = watch.standstill()
+        statuses = watch.overlay_statuses(statuses, records)
     document = provider_visibility.device_gpu_status(records, statuses)
+    if watch is not None:
+        document["gpuStandstill"] = standstill
     watchdog = watchdog if watchdog is not None else _WATCHDOG
     try:
         for name in (watchdog.retirements if watchdog is not None else ()):
