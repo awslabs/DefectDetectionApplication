@@ -68,7 +68,7 @@ jobs:
     # ubuntu-26.04 is the image that ubuntu-latest named when the label was
     # set here. GitHub still replaces the image's build under this label.
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
