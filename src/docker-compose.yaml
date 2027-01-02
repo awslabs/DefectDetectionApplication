@@ -138,6 +138,14 @@ services:
       # if huggingface.co is unreachable in that window). HF_HOME (not the
       # deprecated TRANSFORMERS_CACHE) covers the hub cache, token, and modules.
       - HF_HOME=/aws_dda/hf_cache
+      # The station's Rainier-VL target (rainier-vl-engine-support). The
+      # Startup step of the JetPack 6 and of the JetPack 7 recipe sets
+      # DDA_RAINIER_TARGET, and where it names a target the backend starts
+      # the GPU_Power_Watch and serves GET /system/gpu-power. Every other
+      # recipe sets nothing: the empty default gives the backend an empty
+      # value there, without Compose's warning for a variable that is not
+      # set, and the backend then starts and serves neither.
+      - DDA_RAINIER_TARGET=${DDA_RAINIER_TARGET:-}
     # On Jetson/L4T, GPU access is provided by the NVIDIA Container Runtime, not
     # by the Compose `deploy.resources.reservations.devices` (--gpus / CDI)
     # mechanism. The latter invokes the NVIDIA Container Runtime Hook directly,

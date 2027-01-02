@@ -168,7 +168,8 @@
         "PYTHONPATH=/opt/tritonserver/backends/python:/",
         "ARGUS_HEADLESS=1",
         "NVARGUS_ENABLE_HEADLESS=1",
-        "HF_HOME=/aws_dda/hf_cache"
+        "HF_HOME=/aws_dda/hf_cache",
+        "DDA_RAINIER_TARGET=${DDA_RAINIER_TARGET:-}"
       ],
       "expose": [
         "5000",

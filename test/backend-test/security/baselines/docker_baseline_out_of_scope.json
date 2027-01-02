@@ -1,6 +1,6 @@
 {
   "src/backend/Dockerfile": "52b47c9b09a2e3be9635ffc9b2320dbe536d5c3ef53009d485848325d00c5492",
-  "src/docker-compose.yaml": "f7f38c445aca6cacb52dd6c2b476216c53079319e364483bd2a96436524b7ae6",
+  "src/docker-compose.yaml": "504662d6142bca2b68c788675af28a7648ad25c3ef2e8eb68fbd366b570d3614",
   "src/edgemlsdk/Dockerfile": "2ebce3d55bb4732a059e9b799abc84a068739f8169cb8220c363c3ce62e1246e",
   "src/frontend/Dockerfile": "ad97daaff16e92614fa9308f3c7b6472da327c91ca5b219572dbf5bb5dd5ab66"
 }

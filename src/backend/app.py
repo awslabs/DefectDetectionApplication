@@ -149,6 +149,14 @@ if VLLM_AVAILABLE and text_generation_engines.engine_binary_executable(os.access
         "engine binary are present; only the vLLM runtime starts")
 if VLLM_AVAILABLE or LLAMACPP_AVAILABLE:
     from endpoints import text_generation
+# Rainier-VL target probe (rainier-vl-engine-support, Requirements 19.11,
+# 20.1, 20.3): the Startup step of the JetPack 6 and of the JetPack 7 recipe
+# names the station's target in DDA_RAINIER_TARGET, and the compose file
+# hands the variable to this container. Every other recipe leaves it empty,
+# so RAINIER_TARGET is None there, and such a station imports, registers and
+# starts nothing of what stands under it below. The probe reads the
+# environment and no file.
+RAINIER_TARGET = text_generation_engines.rainier_target(os.environ)
 
 import dao.sqlite_db.models as models
 from dao.sqlite_db.sqlite_db_operations import SessionLocal, engine
@@ -225,6 +233,13 @@ if VLLM_AVAILABLE or LLAMACPP_AVAILABLE:
 if LLAMACPP_AVAILABLE:
     from endpoints import text_generation_settings
     app.include_router(text_generation_settings.router)
+# GPU power status (rainier-vl-engine-support, design DD19): the one route
+# GET /system/gpu-power, which answers the last reading of the
+# GPU_Power_Watch, only on a station whose recipe names a Rainier-VL target.
+# Every other station keeps its router set and answers 404 on the path.
+if RAINIER_TARGET is not None:
+    from endpoints import gpu_power
+    app.include_router(gpu_power.router)
 
 # Quality Station HMI static bundle (quality-station-hmi, Requirement 6.7):
 # serve the pre-built HMI single-page app same-origin with the API it
@@ -344,6 +359,35 @@ def setup_triton():
     except Exception as e:
         logger.error("[TRITON SETUP during startup FAILED]")
         logger.error(traceback.format_exc())
+
+def start_gpu_power_watch():
+    """
+    Start the GPU_Power_Watch on a station whose recipe names a Rainier-VL
+    target (rainier-vl-engine-support, design DD19, Requirements 19.6,
+    19.11): one daemon thread that reads the GPU's power status once a
+    second and takes a power transition that does not end as a Standstill.
+    Then install the watch into the route GET /system/gpu-power, and return
+    it. On every other station this returns None at once and imports
+    nothing. Failures are contained: nothing is installed, the route answers
+    `unknown`, and the vision stack, the runtimes and every existing router
+    start exactly as before (Requirement 20.3).
+    """
+    if RAINIER_TARGET is None:
+        return None
+    try:
+        from dda_triton.gpu_power_watch import GpuPowerWatch
+
+        # What can fail stands before the setter, which only assigns: a
+        # start that fails installs nothing.
+        watch = GpuPowerWatch(RAINIER_TARGET).start()
+        gpu_power.set_watch(watch)
+        logger.info("GPU power watch started.")
+        return watch
+    except Exception:
+        logger.error("[GPU POWER WATCH STARTUP FAILED]")
+        logger.error(traceback.format_exc())
+        return None
+
 
 def start_vllm_runtime():
     """
@@ -530,6 +574,13 @@ if __name__ == "__main__":  # pragma: no cover
     # contained inside start_workflow_engine: LocalServer and every
     # Pipeline_Configuration continue exactly as before (Requirement 13.6).
     workflow_engine_runtime.start_workflow_engine()
+
+    # Start the GPU_Power_Watch before the runtimes (rainier-vl-engine-support,
+    # design DD19). It is a no-op on every station whose recipe names no
+    # Rainier-VL target, which run exactly the startup sequence of before
+    # (Requirement 20.1). Contained: a watch that cannot be started leaves
+    # GET /system/gpu-power at `unknown`, and LocalServer starts as before.
+    gpu_power_watch = start_gpu_power_watch()
 
     # Start the companion vLLM runtime (no-op on images without the vllm
     # wheel — arm64 CPU, jp5-default, x86 — which run exactly the pre-feature

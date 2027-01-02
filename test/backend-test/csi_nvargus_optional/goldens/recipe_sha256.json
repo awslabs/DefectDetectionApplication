@@ -2,9 +2,9 @@
   "recipe-amd64-nvidia.yaml": "76f98be10c7201821882b20eece5d73772e87f0546b6dab2e8fd9dd831120723",
   "recipe-amd64.yaml": "207a3039e9cdb57103114b964a211e5b4d44861dda18a21c66fefa0ad9a4ebeb",
   "recipe-arm64-jp5.yaml": "5ee8cfa92018d905ff3a93fc6dd10ba0b6fa54db784b31c02e6015932af74fd6",
-  "recipe-arm64-jp6.yaml": "3a926dcee37bbdd71e751d3526097bf3d75d17cf86197cbfd4ae6be5e7f1775b",
-  "recipe-arm64-jp7.yaml": "b56f95cab03c3c588ef532028b46d538e4f8e3baed6305ec2a19a0ca9a04604d",
+  "recipe-arm64-jp6.yaml": "8e3eda3a826e96041407cd9ddffcdd35e98925e48082477ad384b0d295b834ee",
+  "recipe-arm64-jp7.yaml": "c9fe2fbbb98bbcb13f4721ded208cb50c7a4278a095b09bdd47af9c4c5aa1a60",
   "recipe-arm64-nvidia.yaml": "290526a871cd19237d4cee22f7eb5beb0b9d7651d0192fa483e127a4ba8858b0",
   "recipe-arm64.yaml": "efdb9716e161acece7f0499e56706b8cd9ec7d3ac6cc938b8e9965a17ab3c738",
-  "recipe.yaml": "3a926dcee37bbdd71e751d3526097bf3d75d17cf86197cbfd4ae6be5e7f1775b"
+  "recipe.yaml": "8e3eda3a826e96041407cd9ddffcdd35e98925e48082477ad384b0d295b834ee"
 }

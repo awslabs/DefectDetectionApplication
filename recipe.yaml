@@ -117,6 +117,7 @@ Manifests:
           KERNEL_ROOT_PATH: "{kernel:rootPath}"
           INFERENCE_COMPONENT_DECOMPRESED_PATH: "{aws.edgeml.dda.InferenceApp:artifacts:decompressedPath}"
           LOCAL_SERVER_COMPONENT_DECOMPRESSED_PATH: "{artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.arm64JP6-aarch64"
+          DDA_RAINIER_TARGET: "arm64_jp6"
         Script: |
           STARTUP_EPOCH=$(date +%s)
           bash {artifacts:decompressedPath}/aws.edgeml.dda.LocalServer.arm64JP6-aarch64/custom-build/aws.edgeml.dda.LocalServer.arm64JP6/host_scripts/setup_dda_users.sh ;
