@@ -468,6 +468,8 @@ The name stands for these commands. Each runs from the repository's root. The fi
 | `HMI_VITEST` | In `hmi`, after `npm ci`: `npm test`, then `npx tsc --noEmit` | 37 test files and 465 tests pass. The compiler reports no error |
 | `HMI_BUILD` | In `hmi`: `npm ci && npm run build` | The build passes and writes the bundle |
 
+One test file of `main` among the Jest tests of the web UI, `src/frontend/src/components/deployed-workflow/deployedWorkflowSurface.exploration.test.tsx`, does not mock the station read of the application's shell. So each run of it sends one request to the web UI's default API port on the loopback of the machine that runs it. In the run at the base that request was refused, as the run's output shows. On a machine that is no runner of the required checks the suite, the compiler and the build therefore run in a network namespace of their own, with a loopback alone, and the install runs apart from them, with the network (the orchestrator's ruling of 2027-01-02).
+
 ### What did not pass at the base
 
 Nothing of `PIN_SUITES`, of `LAYER_PYTEST`, of `CDK_TEST`, of the frontend's tree, of the two shell tests, of `WEBUI_JEST`, of `WEBUI_BUILD`, of `HMI_VITEST` or of `HMI_BUILD`, and no type check reports an error. 17 of the 604 test files of the Portal's backend do not pass, each alone in its process as well. No workflow of `main` runs them. A later task takes none of these for its own.
@@ -515,6 +517,14 @@ No entry yet. Tasks 8.1 to 8.12 write it.
 - **What was not verified.**
 - **What the round settled,** of what the design could not settle.
 - **The merge of the stage into the integration branch.**
+
+What the tasks of the stage saw on `main` before the round. None of it is of the feature, and the stage changes none of it (the orchestrator's rulings of 2027-01-02).
+
+- **The hand-off of the list route names a model that Triton's index does not name, and the two other writers of the shadow do not.** Such a model was published after the backend started and was never loaded since, and its Startup recorded a load outcome. For one that has an Active_Provider_Record, the per-model map of the GPU fallback therefore has an entry in the list route's document alone, and that document counts one GPU-chain model more, with no watch installed as well. The feature's overlay for such a model is of `modelReadiness`, where every writer names it (task 6.3).
+- **Tests of `main` that fail by chance,** each on the tree before a change of the feature, and each passing in another run of the same tree. By its draw: `test_a_name_that_fails_the_check_answers_400_and_calls_no_operation` of `test/backend-test/sign_in_model_control/test_property_model_control_answers.py`, in a directory that the required check runs, and the property test of `edge-cv-portal/frontend/src/pages/workflows/requirementsReconciliation.property.test.ts`, in about one run in six when the file runs alone. By its timing: one test of `edge-cv-portal/frontend/src/pages/CreateDeployment.archFilter.test.tsx`, once in three runs of the frontend's tree and in none of ten runs of the file alone. A run in which only such tests fail is run again.
+- **Tests of `main` that do not pass where no workflow runs them.** The two of `test/backend-test/vllm_latency/test_example_catalog_max_image_dimension.py`, which expect one parameter of that name in the catalog and find three. The seven of `test/backend-test/triton_cleanup_wedge/test_dio_run_registration.py` outside a backend image, for a package that the virtual environment of the required check lacks. And in a backend image one test of `test_load_tracker.py` of that directory, which fails or passes by the moment at which a thread of the backend logs.
+- **The frontend's tree of the Portal** has 298 test files since `main` was taken into the work branch before task 6, with 3,194 tests before task 6.7 and 3,200 with it. Run in a network namespace, the tree opens no connection and sends no datagram.
+- **Where the suites of tasks 6.3 to 6.5 run.** The directory of the Load_Watchdog's suites runs without the conftests: in the virtual environment of the required check all of it but `test_dio_run_registration.py`, and whole in a backend image. The feature-config files and `test_model_control_backend_operations.py` run in a backend image, but for `test_feature_configs_vllm_merge.py`, which needs none. The text-generation directory runs in both.
 
 ## Stage 2: the Engine_Runtime on the device
 
