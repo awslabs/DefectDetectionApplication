@@ -62,6 +62,8 @@
   key ``gpuStandstill``. :func:`build_model_status_snapshot`, which every
   writer of the shadow calls, applies the rule, and
   :meth:`LoadWatchdog._maybe_report` takes it into what makes a report due.
+  A model that Triton's index does not name, which :func:`readiness_parts`
+  adds for its load outcome record, passes the same rule there.
   Only the copy of the statuses on the report path changes: the watchdog's
   observation, its decisions and its self-heal take Triton's own statuses.
   With no watch installed, which is every other station, the documents and
@@ -2589,6 +2591,25 @@ def _cut_entry(entry: dict, limit: int) -> dict:
     return _cut_all(entry, limit)
 
 
+def _overlay_unlisted(unlisted: Mapping[str, str]) -> Mapping[str, str]:
+    """``unlisted`` (model -> ``UNKNOWN``): the models that Triton's index
+    does not name and that :func:`readiness_parts` adds for their load
+    outcome records, as the status surfaces report them. During a
+    Standstill that is the GPU_Power_Watch's overlay of them, in which each
+    model that needs the GPU reads ``UNAVAILABLE`` (rainier-vl-engine-support,
+    design DD19). A writer of the shadow overlays the statuses that it has,
+    and such a model is not among them, but for the hand-off of the list
+    route, which names it. With the overlay here every writer's document
+    shows the model with the same state. Outside a Standstill, and with no
+    watch installed, it is ``unlisted`` itself, and no record is read."""
+    watch = _gpu_power_watch
+    if watch is None or not unlisted or watch.standstill() is None:
+        return unlisted
+    records = {name: provider_visibility.read_active_provider_record(name)
+               for name in unlisted}
+    return watch.overlay_statuses(unlisted, records)
+
+
 def readiness_parts(statuses: Mapping[str, Any], view: Optional[WatchdogView],
                     records_dir: Optional[str] = None, repo_dir: Optional[str] = None,
                     now_mono: Optional[float] = None, now_wall: Optional[float] = None
@@ -2604,9 +2625,11 @@ def readiness_parts(statuses: Mapping[str, Any], view: Optional[WatchdogView],
     except Exception:  # noqa: BLE001
         records = {}
     try:
-        for name, record in model_status_records.unlisted_recorded_models(
-                list(statuses), repo, records_dir=directory):
-            components.setdefault(name, STATE_UNKNOWN)
+        unlisted = {name: STATE_UNKNOWN
+                    for name, _record in model_status_records.unlisted_recorded_models(
+                        list(statuses), repo, records_dir=directory)}
+        for name, state in _overlay_unlisted(unlisted).items():
+            components.setdefault(name, state)
     except Exception:  # noqa: BLE001
         logger.debug("Could not list record-backed models", exc_info=True)
     health = view.health if view is not None else {}

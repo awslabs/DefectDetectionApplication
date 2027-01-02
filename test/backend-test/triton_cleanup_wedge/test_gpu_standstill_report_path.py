@@ -29,6 +29,9 @@ The cases:
 
 * with a watch in a Standstill, the three writers hand the reporter the
   same overlaid statuses and the same ``gpuStandstill``;
+* a model that Triton's index does not name, which the documents name for
+  its load outcome record, reads the same in the three documents, in a
+  Standstill and outside one;
 * with a watch and no Standstill the key is ``None``, which takes it out of
   the shadow's reported state, and the statuses are Triton's own;
 * a Standstill that starts while Triton's statuses stay ``READY`` makes the
@@ -257,6 +260,93 @@ def test_with_a_watch_and_no_standstill_the_key_is_null(station, install):
         assert states(document) == TRITON
         assert gpu_statuses(document) == {ON_GPU: "READY", ON_CPU: "READY"}
         assert document["modelReadiness"]["notReady"] == []
+
+
+#: A model that Triton's index does not name: it was published after the
+#: backend started and was never loaded since. Its entry stands in the
+#: repository, and its Startup recorded a load outcome, for which the
+#: feature-config list and ``readiness_parts`` name it.
+UNLISTED = "model-late"
+
+
+def add_unlisted_model(station, record=None):
+    """Puts such a model on the station, with ``record`` as its
+    Active_Provider_Record where one is given."""
+    write_entry(station.scenario.repo, UNLISTED)
+    write_provider_record(station.scenario.repo, UNLISTED, record)
+    assert msr.write_load_outcome(UNLISTED, state=None, reason="the backend did not answer",
+                                  records_dir=station.scenario.records)
+
+
+def not_ready(document):
+    """model -> status, of the document's entries that are not ready."""
+    return {entry["model"]: entry["status"] for entry in document["modelReadiness"]["notReady"]}
+
+
+def three_documents(station):
+    """The documents of the tick, of the list route's hand-off and of the
+    GPU-status route, each made once."""
+    station.tick()
+    station.api.list_feature_configs()
+    station.api.get_gpu_status()
+    tick, list_route, status_route = station.documents()
+    return tick, list_route, status_route
+
+
+def test_a_model_that_triton_does_not_list_reads_the_same_in_the_three_documents(
+        station, install):
+    """The hand-off of the list route names such a model in its statuses,
+    so the builder overlays it there. The tick and the GPU-status route
+    have Triton's index, which does not name it: ``readiness_parts`` adds
+    it, and takes the same overlay for it."""
+    add_unlisted_model(station)
+    watch = FakeWatch(STANDSTILL)
+    install(watch)
+    tick, list_route, status_route = three_documents(station)
+    for document in (tick, list_route, status_route):
+        assert document["gpuStandstill"] == STANDSTILL
+        # It has no record, so it needs the GPU: the rule fails closed.
+        assert states(document) == dict(OVERLAID, **{UNLISTED: "UNAVAILABLE"})
+        assert not_ready(document)[UNLISTED] == "UNAVAILABLE"
+    assert without_times(tick) == without_times(list_route) == without_times(status_route)
+    # Triton's index does not name it, as before.
+    assert UNLISTED not in station.index.index_states()
+
+    # The Standstill ends: the model reads what it read before.
+    watch.current = None
+    station.clock.sleep(30.0)
+    station.tick()
+    ended = station.documents()[-1]
+    assert ended["gpuStandstill"] is None
+    assert states(ended) == dict(TRITON, **{UNLISTED: "UNKNOWN"})
+    assert not_ready(ended) == {UNLISTED: "UNKNOWN"}
+
+
+@pytest.mark.parametrize("watch", [None, FakeWatch()], ids=["no-watch", "no-standstill"])
+def test_a_model_that_triton_does_not_list_reads_unknown_outside_a_standstill(
+        station, install, watch):
+    add_unlisted_model(station)
+    install(watch)
+    tick, list_route, status_route = three_documents(station)
+    for document in (tick, list_route, status_route):
+        assert states(document) == dict(TRITON, **{UNLISTED: "UNKNOWN"})
+        assert not_ready(document) == {UNLISTED: "UNKNOWN"}
+    assert without_times(tick) == without_times(list_route) == without_times(status_route)
+
+
+def test_a_model_that_triton_does_not_list_and_that_runs_on_the_cpu_keeps_its_state(
+        station, install):
+    """Its record says that it does not run on the GPU, so a Standstill
+    leaves it as it is, in each document. The three are not held equal
+    here: the hand-off of the list route names the model in its statuses,
+    so its document alone has the model in the per-model map of the GPU
+    fallback, with a watch and without one."""
+    add_unlisted_model(station, RECORDS[ON_CPU])
+    install(FakeWatch(STANDSTILL))
+    for document in three_documents(station):
+        assert document["gpuStandstill"] == STANDSTILL
+        assert states(document) == dict(OVERLAID, **{UNLISTED: "UNKNOWN"})
+        assert not_ready(document)[UNLISTED] == "UNKNOWN"
 
 
 @pytest.mark.parametrize("standstill", [None, STANDSTILL], ids=["none", "standstill"])
