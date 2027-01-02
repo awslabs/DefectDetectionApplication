@@ -62,8 +62,7 @@ import {
   listRegistrationClips,
   registrationClipMediaUrl,
 } from "api/WorkflowRegistrationAPI";
-import useAuth from "components/auth/authHook";
-import { loadStoredSession } from "components/auth/localSession";
+import useMediaToken from "components/auth/useMediaToken";
 import {
   DATE_SECOND_WITHOUT_TZ,
   DATE_TZ_OFFSET,
@@ -375,11 +374,10 @@ function ClipsSection({
   registrationId: string;
   list: WorkflowClipList;
 }): JSX.Element | null {
-  const { token, authEnabled } = useAuth();
   // The token of whichever sign-in is on: the existing token sign-in, else
   // the local login's session. A `video` element cannot send a header, so
   // it goes into the media address.
-  const mediaToken = authEnabled ? token : loadStoredSession()?.token;
+  const mediaToken = useMediaToken();
   const [selected, setSelected] = React.useState<WorkflowClip | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [kind, setKind] = React.useState<string | null>(null);

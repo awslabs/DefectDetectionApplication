@@ -28,9 +28,20 @@
  * - On successful login the token is stored in sessionStorage and attached
  *   as `Authorization: Bearer` to all API calls; any API 401 clears the
  *   token and returns to the login screen (token expiry mid-session).
+ * - The app gets the session and a `signOut` through LocalSessionContext.
+ *   `signOut` asks the station to end the session, drops it in the browser
+ *   whatever the station answers, and fetches the status again, so the
+ *   login screen shows while local login is enabled.
  */
 import axios, { AxiosError } from "axios";
-import { ReactNode, useCallback, useEffect, useState } from "react";
+import {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Button,
@@ -46,9 +57,14 @@ import AuthLayout from "components/layout/AuthLayout";
 import {
   fetchLocalAuthStatus,
   localLoginAPI,
+  localLogoutAPI,
   LocalLoginResponse,
 } from "api/LocalAuthAPI";
 import { APIList } from "config/Interface";
+import {
+  LocalSessionContext,
+  LocalSessionContextValue,
+} from "./LocalSessionContext";
 import {
   LocalSession,
   clearLocalSessionAuthHeader,
@@ -184,6 +200,7 @@ export default function LoginGate({
 }): JSX.Element {
   const [status, setStatus] = useState<GateStatus>("loading");
   const [session, setSession] = useState<LocalSession | null>(null);
+  const queryClient = useQueryClient();
 
   const initStatus = useCallback((): void => {
     setStatus("loading");
@@ -216,6 +233,33 @@ export default function LoginGate({
     clearLocalSessionAuthHeader(activeToken);
     setSession(null);
   }, []);
+
+  // Sign-out of the local session. The station is asked to end it, so that
+  // its token is refused from then on. The session is dropped here whatever
+  // the station answers: a station that cannot be reached must not keep a
+  // person signed in at a shared computer. The cached answers go with it.
+  // The status is then fetched as at a page load: the login screen shows
+  // while local login is enabled, and the app renders directly when local
+  // login was disabled meanwhile.
+  const signOut = useCallback(async (): Promise<void> => {
+    if (!session) return;
+    try {
+      await localLogoutAPI(session.token);
+    } catch {
+      // The session ends in the browser all the same.
+    }
+    queryClient.clear();
+    handleUnauthorized(session.token);
+    initStatus();
+  }, [session, queryClient, handleUnauthorized, initStatus]);
+
+  const localSession = useMemo(
+    (): LocalSessionContextValue => ({
+      session: status === "enabled" ? session : null,
+      signOut,
+    }),
+    [status, session, signOut],
+  );
 
   // While a local session is active, any API 401 (expired, revoked, or
   // disabled account, 8.5-8.7) clears the token and returns to the login
@@ -274,5 +318,9 @@ export default function LoginGate({
     );
   }
 
-  return <>{children}</>;
+  return (
+    <LocalSessionContext.Provider value={localSession}>
+      {children}
+    </LocalSessionContext.Provider>
+  );
 }

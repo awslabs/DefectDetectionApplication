@@ -122,6 +122,50 @@ def handler(event, context):
         return create_response(500, {'error': 'Internal server error'})
 
 
+def _holds_node_designer_manage(user, usecase_id):
+    """PortalAdmin, or node-designer:manage in the use case."""
+    return is_super_user(user['user_id']) or rbac_manager.has_permission(
+        user['user_id'], usecase_id, Permission.NODE_DESIGNER_MANAGE,
+        user_info=user)
+
+
+def _require_device_in_usecase_account(usecase_id, device_id):
+    """A device gets its record in a use case whose account holds it.
+
+    Looks the device's AWS IoT thing up in the account and region of the
+    use case. Returns the response to answer with when the use case or the
+    thing does not exist (404) or when the lookup fails (502), and None
+    when the thing exists.
+    """
+    not_found = create_response(404, {
+        'error': 'Device not found in the use case account'})
+    if not THING_NAME_PATTERN.match(device_id or ''):
+        return not_found
+    try:
+        usecase = get_usecase(usecase_id)
+    except ValueError:
+        return create_response(404, {'error': 'Use case not found'})
+    try:
+        credentials = assume_cross_account_role(
+            usecase['cross_account_role_arn'], usecase['external_id'])
+        region = usecase.get('region', os.environ.get('AWS_REGION', 'us-east-1'))
+        iot_client = create_boto3_client('iot', credentials, region)
+        iot_client.describe_thing(thingName=device_id)
+    except ClientError as e:
+        if _error_code(e) == 'ResourceNotFoundException':
+            return not_found
+        logger.error(f"Could not look up {device_id} in the account of "
+                     f"use case {usecase_id}: {e}")
+        return create_response(502, {
+            'error': 'Could not look up the device in the use case account'})
+    except Exception as e:  # noqa: BLE001 - the use case's role or its fields
+        logger.error(f"Could not look up {device_id} in the account of "
+                     f"use case {usecase_id}: {e}", exc_info=True)
+        return create_response(502, {
+            'error': 'Could not look up the device in the use case account'})
+    return None
+
+
 def update_device_flags(device_id, user, query_params, body):
     """
     PUT /api/v1/devices/{id}
@@ -138,6 +182,18 @@ def update_device_flags(device_id, user, query_params, body):
 
     Body: {"usecase_id": "...", "test_device": true|false,
            "target_architecture": "x86_64"|...|null}
+
+    The device record also names the device's use case:
+
+    - a record that names the request's use case is updated;
+    - a record that names another use case changes its use case only for
+      a caller who holds node-designer:manage in that use case too (403
+      otherwise);
+    - a device without a recorded use case gets its record when the
+      account of the request's use case holds its AWS IoT thing (404
+      otherwise, 502 when the lookup fails);
+    - a record that changed between the read and the write is left as it
+      is (409).
     """
     try:
         usecase_id = body.get('usecase_id') or query_params.get('usecase_id')
@@ -149,9 +205,7 @@ def update_device_flags(device_id, user, query_params, body):
         # node-designer:manage, which this flag exists to serve (the
         # test-state deployment gate). Operator-held device permissions
         # (manage_devices) deliberately do not grant it.
-        if not is_super_user(user['user_id']) and not rbac_manager.has_permission(
-                user['user_id'], usecase_id, Permission.NODE_DESIGNER_MANAGE,
-                user_info=user):
+        if not _holds_node_designer_manage(user, usecase_id):
             log_audit_event(
                 user['user_id'], 'update_device_flags', 'device', device_id,
                 'denied', {'usecase_id': usecase_id,
@@ -181,6 +235,34 @@ def update_device_flags(device_id, user, query_params, body):
                               f"{list(TARGET_ARCHITECTURES)} or null")})
             updates['target_architecture'] = target_architecture
 
+        # The device record names the device's use case. A record that names
+        # the request's use case is updated in place. A record that names
+        # another use case changes only for a caller who holds the
+        # permission in that use case as well. A device without a recorded
+        # use case gets its record in a use case whose account holds it.
+        table = dynamodb.Table(DEVICES_TABLE)
+        stored = table.get_item(
+            Key={'device_id': device_id}, ConsistentRead=True).get('Item') or {}
+        recorded_usecase_id = str(stored.get('usecase_id') or '')
+        audit_details = {'usecase_id': usecase_id, **updates}
+        if not recorded_usecase_id:
+            refusal = _require_device_in_usecase_account(usecase_id, device_id)
+            if refusal:
+                return refusal
+        elif recorded_usecase_id != str(usecase_id):
+            if not _holds_node_designer_manage(user, recorded_usecase_id):
+                log_audit_event(
+                    user['user_id'], 'update_device_flags', 'device', device_id,
+                    'denied', {'usecase_id': usecase_id,
+                               'recorded_usecase_id': recorded_usecase_id,
+                               'required_permissions': [
+                                   Permission.NODE_DESIGNER_MANAGE.value]}
+                )
+                return create_response(403, {
+                    'error': ('Access denied: the device is recorded in '
+                              'another use case')})
+            audit_details['previous_usecase_id'] = recorded_usecase_id
+
         set_parts = ['usecase_id = :uid', 'updated_at = :at', 'updated_by = :by']
         values = {
             ':uid': usecase_id,
@@ -191,17 +273,32 @@ def update_device_flags(device_id, user, query_params, body):
             set_parts.append(f"{attr} = :v{index}")
             values[f":v{index}"] = value
 
-        result = dynamodb.Table(DEVICES_TABLE).update_item(
-            Key={'device_id': device_id},
-            UpdateExpression='SET ' + ', '.join(set_parts),
-            ExpressionAttributeValues=values,
-            ReturnValues='ALL_NEW'
-        )
+        # The write holds only while the record still names the use case
+        # that was read above.
+        if 'usecase_id' in stored:
+            condition = 'usecase_id = :seen'
+            values[':seen'] = stored['usecase_id']
+        else:
+            condition = 'attribute_not_exists(usecase_id)'
+        try:
+            result = table.update_item(
+                Key={'device_id': device_id},
+                UpdateExpression='SET ' + ', '.join(set_parts),
+                ConditionExpression=condition,
+                ExpressionAttributeValues=values,
+                ReturnValues='ALL_NEW'
+            )
+        except ClientError as e:
+            if _error_code(e) != 'ConditionalCheckFailedException':
+                raise
+            return create_response(409, {
+                'error': ('The device record changed while it was being '
+                          'updated; try again')})
         record = result.get('Attributes', {})
 
         log_audit_event(
             user['user_id'], 'update_device_flags', 'device', device_id,
-            'success', {'usecase_id': usecase_id, **updates}
+            'success', audit_details
         )
 
         return create_response(200, {

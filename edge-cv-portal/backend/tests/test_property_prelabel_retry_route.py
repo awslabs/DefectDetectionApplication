@@ -4,8 +4,8 @@ POST /labeling/{id}/rerun-prelabels route property tests.
 Spec: grounded-sam-prompt-guardrails-and-prelabel-retry, task 1.3.
 
 Two properties over the real `rerun_prelabels` route in dda_labeling.py
-(driven through the module handler's router, so `_inject_job_usecase_scope`
-and the real @rbac_check path run), against the moto-backed stack from
+(driven through the module handler's router, so the real @rbac_check
+path, with its `_job_usecase_id` scope, runs), against the moto-backed stack from
 conftest.py — the test_dda_labeling_create_job.py module-scoped-fixture
 scaffolding with a fake Lambda client installed at
 `dda_labeling.lambda_client` capturing the `_invoke_labeling_worker`

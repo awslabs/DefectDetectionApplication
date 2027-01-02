@@ -1,10 +1,11 @@
 import fc from "fast-check";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   apiFetch,
   configureApiClient,
   login,
+  logout,
   resetApiClient,
 } from "./client";
 import { resetApiBase, setApiBase } from "./base";
@@ -12,11 +13,13 @@ import {
   executionMetadataUrl,
   executionResultsUrl,
   loginUrl,
+  logoutUrl,
   registrationExecutionsUrl,
   registrationsUrl,
 } from "./routes";
 import {
   clearRetainedCredentials,
+  getRetainedCredentials,
   retainCredentials,
   saveSession,
   SESSION_STORAGE_KEY,
@@ -362,6 +365,248 @@ describe("login response handling (1.2, 1.6, 1.7)", () => {
     const requests = setup(() => jsonResponse(401));
     await login({ username: "op", password: "pw" });
     expect(requests).toHaveLength(1);
+  });
+});
+
+// --------------------------------------------------------------------------
+// Sign-out: `logout()` asks the LocalServer to end the stored session and
+// signs the kiosk out whatever the answer is.
+// --------------------------------------------------------------------------
+
+describe("logout", () => {
+  const LOGOUT = "/local-auth/logout";
+
+  /** A fetch whose answer to one URL waits until the test releases it. */
+  function makeHeldFetch(
+    heldUrl: string,
+    responder: Responder,
+  ): {
+    fetchFn: typeof fetch;
+    requests: RecordedRequest[];
+    release: () => void;
+  } {
+    const requests: RecordedRequest[] = [];
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchFn: typeof fetch = async (input, init) => {
+      const headers = new Headers(init?.headers);
+      const request: RecordedRequest = {
+        url: String(input),
+        method: init?.method ?? "GET",
+        authorization: headers.get("Authorization"),
+        body: typeof init?.body === "string" ? init.body : null,
+      };
+      requests.push(request);
+      if (request.url === heldUrl) await held;
+      const result = responder(request);
+      if (result === "network-error") {
+        throw new TypeError("fetch failed");
+      }
+      return result;
+    };
+    return { fetchFn, requests, release };
+  }
+
+  it("posts once to the logout route with the session's bearer token and no body", async () => {
+    saveSession({ token: "tok-1", expiresAt: 9e9 }, storage);
+    const requests = setup(() => new Response(null, { status: 204 }));
+
+    await logout();
+
+    expect(requests).toEqual([
+      { url: LOGOUT, method: "POST", authorization: "Bearer tok-1", body: null },
+    ]);
+    expect(requests[0]!.url).toBe(logoutUrl());
+  });
+
+  it("discards the session and the retained credentials and surfaces the login screen", async () => {
+    saveSession({ token: "tok-1", expiresAt: 9e9 }, storage);
+    retainCredentials({ username: "made-up-login", password: "made-up-0000" });
+    setup(() => new Response(null, { status: 204 }));
+
+    await logout();
+
+    expect(storage.data.has(SESSION_STORAGE_KEY)).toBe(false);
+    expect(getRetainedCredentials()).toBeNull();
+    expect(authExpiredCalls).toBe(1);
+  });
+
+  it.each([
+    ["HTTP 401 (the session had ended already)", (): Response => jsonResponse(401)],
+    ["HTTP 404 (a LocalServer without the route)", (): Response => jsonResponse(404)],
+    ["HTTP 500", (): Response => jsonResponse(500)],
+    ["a network failure", (): "network-error" => "network-error"],
+  ])("signs out all the same on %s", async (_name, answer) => {
+    saveSession({ token: "tok-1", expiresAt: 9e9 }, storage);
+    retainCredentials({ username: "made-up-login", password: "made-up-0000" });
+    const requests = setup(answer);
+
+    await expect(logout()).resolves.toBeUndefined();
+
+    // One request, and no sign-in after it.
+    expect(requests.map((r) => r.url)).toEqual([LOGOUT]);
+    expect(storage.data.has(SESSION_STORAGE_KEY)).toBe(false);
+    expect(getRetainedCredentials()).toBeNull();
+    expect(authExpiredCalls).toBe(1);
+  });
+
+  it("signs out all the same when the LocalServer does not answer in time", async () => {
+    saveSession({ token: "tok-1", expiresAt: 9e9 }, storage);
+    retainCredentials({ username: "made-up-login", password: "made-up-0000" });
+    configureApiClient({
+      storage,
+      timeoutMs: 5,
+      onAuthExpired: () => {
+        authExpiredCalls += 1;
+      },
+      fetchFn: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+    });
+
+    await expect(logout()).resolves.toBeUndefined();
+
+    expect(storage.data.has(SESSION_STORAGE_KEY)).toBe(false);
+    expect(getRetainedCredentials()).toBeNull();
+    expect(authExpiredCalls).toBe(1);
+  });
+
+  it("posts nothing without a stored session, and still drops the credentials", async () => {
+    retainCredentials({ username: "made-up-login", password: "made-up-0000" });
+    const requests = setup(() => new Response(null, { status: 204 }));
+
+    await logout();
+
+    expect(requests).toHaveLength(0);
+    expect(getRetainedCredentials()).toBeNull();
+    expect(authExpiredCalls).toBe(1);
+  });
+
+  it("starts no sign-in on a 401 that follows it", async () => {
+    saveSession({ token: "tok-1", expiresAt: 9e9 }, storage);
+    retainCredentials({ username: "made-up-login", password: "made-up-0000" });
+    const requests = setup((request) =>
+      request.url === LOGOUT ? new Response(null, { status: 204 }) : jsonResponse(401),
+    );
+
+    await logout();
+    const result = await apiFetch("/workflows/registrations");
+
+    expect(result).toEqual({ ok: false, kind: "http-401", status: 401 });
+    expect(requests.map((r) => r.url)).toEqual([LOGOUT, "/workflows/registrations"]);
+    expect(requests[1]!.authorization).toBeNull();
+    expect(storage.data.has(SESSION_STORAGE_KEY)).toBe(false);
+  });
+
+  it("starts no sign-in on a 401 of a request that is under way while it runs", async () => {
+    saveSession({ token: "tok-1", expiresAt: 9e9 }, storage);
+    retainCredentials({ username: "made-up-login", password: "made-up-0000" });
+    const { fetchFn, requests, release } = makeHeldFetch(LOGOUT, (request) =>
+      request.url === LOGOUT ? new Response(null, { status: 204 }) : jsonResponse(401),
+    );
+    configureApiClient({
+      fetchFn,
+      storage,
+      onAuthExpired: () => {
+        authExpiredCalls += 1;
+      },
+    });
+
+    // The logout request is held; a poll that was sent with the same token
+    // comes back 401 meanwhile.
+    const signedOut = logout();
+    const polled = await apiFetch("/workflows/registrations");
+    release();
+    await signedOut;
+
+    expect(polled).toEqual({ ok: false, kind: "http-401", status: 401 });
+    expect(requests.filter((r) => r.url === "/local-auth/login")).toHaveLength(0);
+    expect(storage.data.has(SESSION_STORAGE_KEY)).toBe(false);
+    expect(getRetainedCredentials()).toBeNull();
+  });
+
+  it("ends the session that a re-login under way brings, and keeps none", async () => {
+    saveSession({ token: "stale", expiresAt: 9e9 }, storage);
+    retainCredentials({ username: "made-up-login", password: "made-up-0000" });
+    const { fetchFn, requests, release } = makeHeldFetch("/local-auth/login", (request) => {
+      if (request.url === "/local-auth/login") {
+        return jsonResponse(200, { token: "fresh", expiresAt: 9e9 });
+      }
+      if (request.url === LOGOUT) {
+        return new Response(null, { status: 204 });
+      }
+      return request.authorization === "Bearer fresh"
+        ? jsonResponse(200, {})
+        : jsonResponse(401);
+    });
+    configureApiClient({
+      fetchFn,
+      storage,
+      onAuthExpired: () => {
+        authExpiredCalls += 1;
+      },
+    });
+
+    // A poll with the stale token starts the single re-login, whose answer
+    // is held. The sign-out starts before that answer arrives.
+    const polled = apiFetch("/workflows/registrations");
+    await vi.waitFor(() =>
+      expect(requests.some((r) => r.url === "/local-auth/login")).toBe(true),
+    );
+    const signedOut = logout();
+    release();
+    await Promise.all([polled, signedOut]);
+
+    // The session the re-login stored is the one the LocalServer was asked
+    // to end, and nothing of it is left in the kiosk.
+    const logoutRequests = requests.filter((r) => r.url === LOGOUT);
+    expect(logoutRequests).toHaveLength(1);
+    expect(logoutRequests[0]!.authorization).toBe("Bearer fresh");
+    expect(storage.data.has(SESSION_STORAGE_KEY)).toBe(false);
+    expect(getRetainedCredentials()).toBeNull();
+    expect(authExpiredCalls).toBe(1);
+  });
+
+  it("neither sends nor discards a session another LocalServer issued", async () => {
+    const STATION_A = "http://192.0.2.10:5000";
+    const STATION_B = "http://192.0.2.20:5000";
+    setApiBase(STATION_A);
+    saveSession({ token: "tok-A", expiresAt: 9e9 }, storage);
+    setApiBase(STATION_B);
+    const requests = setup(() => new Response(null, { status: 204 }));
+
+    await logout();
+
+    expect(requests).toHaveLength(0);
+    expect(JSON.parse(storage.data.get(SESSION_STORAGE_KEY)!)).toMatchObject({
+      token: "tok-A",
+      origin: STATION_A,
+    });
+    expect(authExpiredCalls).toBe(1);
+  });
+
+  it("goes to the LocalServer that the API base names", async () => {
+    const STATION = "http://192.0.2.10:5000";
+    setApiBase(STATION);
+    saveSession({ token: "tok-A", expiresAt: 9e9 }, storage);
+    const requests = setup(() => new Response(null, { status: 204 }));
+
+    await logout();
+
+    expect(requests).toEqual([
+      {
+        url: `${STATION}/local-auth/logout`,
+        method: "POST",
+        authorization: "Bearer tok-A",
+        body: null,
+      },
+    ]);
+    expect(storage.data.has(SESSION_STORAGE_KEY)).toBe(false);
   });
 });
 

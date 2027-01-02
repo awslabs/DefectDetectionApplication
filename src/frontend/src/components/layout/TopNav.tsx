@@ -18,6 +18,7 @@
 
 import { TopNavigation } from "@cloudscape-design/components";
 import useAuth from "components/auth/authHook";
+import { useLocalSession } from "components/auth/LocalSessionContext";
 import { Station } from "components/station/types";
 import { useNavigate } from "react-router-dom";
 import { TitleContainer, Title, AWSLogo } from "./TopNavStyles";
@@ -29,7 +30,19 @@ interface TopNavProps {
 export default function TopNav({ station }: TopNavProps): JSX.Element {
   const navigate = useNavigate();
   const { signout, authEnabled } = useAuth();
+  const { session: localSession, signOut: localSignOut } = useLocalSession();
   const { tenantId = "-" } = station || {};
+
+  // "Sign out" ends whichever sign-in is held: the local login session
+  // first, which asks the station to end it, then the token sign-in.
+  async function signOutOfStation(): Promise<void> {
+    if (localSession !== null) {
+      await localSignOut();
+    }
+    if (authEnabled) {
+      await signout();
+    }
+  }
 
   return (
     <TopNavigation
@@ -55,22 +68,22 @@ export default function TopNav({ station }: TopNavProps): JSX.Element {
         overflowMenuDismissIconAriaLabel: "Close menu",
       }}
       utilities={[
-        authEnabled ? {
+        authEnabled || localSession !== null ? {
           type: "menu-dropdown",
           iconName: "user-profile",
           onItemClick: (({ detail }): void => {
             switch (detail?.id) {
               case "signout":
-                signout();
+                void signOutOfStation();
                 break;
               default: break;
             }
           }),
           text: tenantId,
-          items: authEnabled ? [{
+          items: [{
             id: "signout",
             text: "Sign out",
-          }] : []
+          }]
         } : {
           type: "button",
           iconName: "user-profile",

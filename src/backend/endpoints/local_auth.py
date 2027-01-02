@@ -46,19 +46,31 @@ dependency; that exemption is wired where the routers are assembled
 decision that admitted the request, ``{username, role, source, expiresAt?}``,
 from ``request.state.auth_decision``. The Edge MCP child resolves its
 principal through it.
+
+``POST /local-auth/logout`` lives on ``authenticated_router`` too. It ends
+the one Local_Session_Token session whose token the request carries as its
+bearer credential: the token's id is recorded in ``session_revocations``
+until the token's expiry, and ``authorize_request`` refuses that token from
+then on, also after a restart of the backend. Other sessions of the same
+account go on. The route answers 204 with no body. For a request that holds
+no local session (open access, or a bearer of the Existing_Token_Auth) it
+answers 204 and does nothing; a request without a valid credential, while
+one is required, is answered 401 by ``authorize_request`` before the route
+runs.
 """
 import logging
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from starlette.status import HTTP_401_UNAUTHORIZED, HTTP_403_FORBIDDEN
 
 from endpoints.route.access_log_router import AccessLogRoute, get_api_router
 from local_auth import config as local_login_config
 from local_auth import credential_cache, lockout, session_tokens
-from utils.auth import ANONYMOUS_DECISION
+from local_auth import session_revocations
+from utils.auth import ANONYMOUS_DECISION, optional_oauth2_scheme
 
 logger = logging.getLogger(__name__)
 
@@ -173,3 +185,25 @@ def local_auth_whoami(request: Request) -> Dict[str, Any]:
     if decision.source != ANONYMOUS_DECISION.source:
         body["expiresAt"] = decision.expires_at
     return body
+
+
+@authenticated_router.post("/local-auth/logout", status_code=204)
+def local_logout(
+    request: Request, token: Optional[str] = Depends(optional_oauth2_scheme)
+) -> Response:
+    """End the Local_Session_Token session whose token this request carries.
+
+    ``authorize_request`` has validated the bearer credential and stored its
+    decision. When that decision is a local session, the token's id is
+    recorded until the token's expiry, so the token is refused from then on;
+    other sessions of the account are not touched. A request that holds no
+    local session changes nothing. The answer is 204 in every case.
+    """
+    decision = getattr(request.state, "auth_decision", None) or ANONYMOUS_DECISION
+    if decision.source == "local_session":
+        ended = session_tokens.token_id_and_expiry(token)
+        if ended is not None:
+            token_id, expires_at = ended
+            session_revocations.get_default_revocations().revoke(token_id, expires_at)
+            logger.info("Local session ended for account %s", decision.username)
+    return Response(status_code=204)

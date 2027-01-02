@@ -79,8 +79,9 @@ job's Use_Case scope — the stop-route posture):
 Skip-verification Admin_Review routes (task 11.3, permission:
 manage_labeling_jobs via @rbac_check plus an explicit
 UseCaseAdmin/PortalAdmin role check matching skip-verification job
-creation, Req 9.1; the job's Use_Case scope is injected like the team
-routes — labeling.py's /labeling/{id}/stop pattern):
+creation, Req 9.1; the job's Use_Case scope is taken from the job
+record, like the team routes — labeling.py's /labeling/{id}/stop
+pattern):
 
     GET  /labeling/{id}/review               paginated auto-label
                                              results covering every
@@ -163,7 +164,7 @@ from shared_utils import (
     InvalidS3Uri,
     REMEDY_NOT_ALLOWED,
 )
-from rbac_middleware import rbac_check
+from rbac_middleware import rbac_check, usecase_from_body
 # `podium_ranking` is the one shared Podium_Ranking implementation
 # (labeling-job-cleanup-work-stealing-and-podium Req 7.6), consumed
 # here by the labeler pool route and by labeling.py's job detail.
@@ -416,13 +417,11 @@ def handler(event, context):
         team_id = path_params.get('teamId')
         member_user_id = path_params.get('userId')
 
-        # Team-scoped routes carry no usecase_id of their own: resolve it
-        # from the team record and inject it into the event so @rbac_check
-        # authorizes against the team's Use_Case scope (Req 3.7). When the
-        # team does not exist the scope falls back to 'global'
-        # (allow_global) and the handler answers 404 after authorization.
-        if team_id:
-            _inject_team_usecase_scope(event, team_id)
+        # Team-scoped routes carry no usecase_id of their own: @rbac_check
+        # takes the team's Use_Case from the team record (_team_usecase_id,
+        # Req 3.7). When the team does not exist the scope falls back to
+        # 'global' (allow_global) and the handler answers 404 after
+        # authorization.
 
         if '/labeling-teams' in resource:
             is_members_route = '/members' in resource
@@ -467,7 +466,7 @@ def handler(event, context):
 
         # Prompt_Tuning_Preview routes (task 8.2 start; task 8.3 status).
         # The Use_Case scope for @rbac_check comes from the request body
-        # (POST) or the run record (GET), injected inside each route so the
+        # (POST) or the run record (GET), resolved inside each route so the
         # authorization check runs before every other validation
         # (llm-autolabel-prompt-tuning Req 8.6).
         if resource.startswith('/labeling-preview/runs'):
@@ -479,17 +478,15 @@ def handler(event, context):
                 return get_preview_run(event, context)
 
         # Skip-verification Admin_Review routes (task 11.3). Like the
-        # team routes, the job's usecase_id is injected so @rbac_check
-        # authorizes MANAGE_LABELING_JOBS in the job's Use_Case scope
-        # (labeling.py's /labeling/{id}/stop pattern).
+        # team routes, @rbac_check takes the job's Use_Case from the job
+        # record (_job_usecase_id) and authorizes MANAGE_LABELING_JOBS in
+        # it (labeling.py's /labeling/{id}/stop pattern).
         review_job_id = path_params.get('id')
         if review_job_id and resource.startswith('/labeling/'):
-            _inject_job_usecase_scope(event, review_job_id)
             # Job deletion request (spec labeling-job-cleanup-work-
             # stealing-and-podium, Req 1.1, 1.6) — authorized with
-            # MANAGE_LABELING_JOBS in the job's Use_Case scope, which
-            # the injection above just resolved (the stop-route
-            # pattern).
+            # MANAGE_LABELING_JOBS in the job's Use_Case scope (the
+            # stop-route pattern).
             if (http_method == 'DELETE'
                     and resource == '/labeling/{id}'):
                 return request_job_deletion(event, context)
@@ -529,35 +526,31 @@ def _get_team_meta(team_id: str) -> Optional[Dict]:
     return response.get('Item')
 
 
-def _inject_team_usecase_scope(event: Dict, team_id: str) -> None:
-    """Make the team's usecase_id visible to @rbac_check via the query
-    string, so team-scoped routes are authorized in the team's Use_Case
-    scope rather than 'global'."""
-    meta = _get_team_meta(team_id)
-    if meta:
-        params = event.get('queryStringParameters') or {}
-        params.setdefault('usecase_id', meta['usecase_id'])
-        event['queryStringParameters'] = params
+def _team_usecase_id(event: Dict) -> Optional[str]:
+    """The @rbac_check scope of the team-scoped routes: the Use_Case the
+    team record of the path's {teamId} carries. The request names no
+    Use_Case for these routes and none it carries is read. None when the
+    team does not exist: the check then runs at the 'global' scope
+    (allow_global) and the handler answers 404 after authorization."""
+    team_id = (event.get('pathParameters') or {}).get('teamId')
+    meta = _get_team_meta(team_id) if team_id else None
+    return (meta or {}).get('usecase_id') or None
 
 
-def _inject_job_usecase_scope(event: Dict, job_id: str) -> None:
-    """Make the job's usecase_id visible to @rbac_check via the query
-    string, so job-scoped routes (the /labeling/{id}/review* set) are
-    authorized in the job's Use_Case scope rather than 'global'
-    (labeling.py's /labeling/{id}/stop pattern). When the job does not
-    exist the scope falls back to 'global' (allow_global) and the
-    handler answers 404 after authorization."""
-    try:
-        response = labeling_jobs_table.get_item(Key={'job_id': job_id})
-    except Exception as e:  # noqa: BLE001 — scope falls back to global
-        logger.warning(f"Could not resolve usecase scope for job "
-                       f"{job_id}: {e}")
-        return
-    job = response.get('Item')
-    if job and job.get('usecase_id'):
-        params = event.get('queryStringParameters') or {}
-        params.setdefault('usecase_id', job['usecase_id'])
-        event['queryStringParameters'] = params
+def _job_usecase_id(event: Dict) -> Optional[str]:
+    """The @rbac_check scope of the job-scoped routes (DELETE
+    /labeling/{id}, the /labeling/{id}/review* set and
+    /labeling/{id}/rerun-prelabels): the Use_Case the job record of the
+    path's {id} carries (labeling.py's /labeling/{id}/stop pattern). The
+    request names no Use_Case for these routes and none it carries is
+    read. None when the job does not exist: the check then runs at the
+    'global' scope (allow_global) and the handler answers 404 after
+    authorization."""
+    job_id = (event.get('pathParameters') or {}).get('id')
+    if not job_id:
+        return None
+    job = labeling_jobs_table.get_item(Key={'job_id': job_id}).get('Item')
+    return (job or {}).get('usecase_id') or None
 
 
 def _query_team_items(team_id: str) -> List[Dict]:
@@ -1029,7 +1022,8 @@ def list_labeling_teams(event, context):
         return create_response(500, {'error': 'Failed to list labeling teams'})
 
 
-@rbac_check([Permission.MANAGE_LABELING_TEAMS])
+@rbac_check([Permission.MANAGE_LABELING_TEAMS],
+            usecase_resolver=usecase_from_body)
 def create_labeling_team(event, context):
     """POST /labeling-teams  body: {usecase_id, team_name}
 
@@ -1111,7 +1105,8 @@ def create_labeling_team(event, context):
         return create_response(500, {'error': 'Failed to create labeling team'})
 
 
-@rbac_check([Permission.MANAGE_LABELING_TEAMS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_TEAMS], allow_global=True,
+            usecase_resolver=_team_usecase_id)
 def delete_labeling_team(event, context):
     """DELETE /labeling-teams/{teamId}
 
@@ -1164,7 +1159,8 @@ def delete_labeling_team(event, context):
         return create_response(500, {'error': 'Failed to delete labeling team'})
 
 
-@rbac_check([Permission.MANAGE_LABELING_TEAMS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_TEAMS], allow_global=True,
+            usecase_resolver=_team_usecase_id)
 def add_team_member(event, context):
     """POST /labeling-teams/{teamId}/members  body: {user_id}
 
@@ -1277,7 +1273,8 @@ def add_team_member(event, context):
         return create_response(500, {'error': 'Failed to add team member'})
 
 
-@rbac_check([Permission.MANAGE_LABELING_TEAMS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_TEAMS], allow_global=True,
+            usecase_resolver=_team_usecase_id)
 def remove_team_member(event, context):
     """DELETE /labeling-teams/{teamId}/members/{userId}
 
@@ -3444,12 +3441,13 @@ def get_labeler_job_pool(event, context):
 # ---------------------------------------------------------------------------
 
 
-@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True,
+            usecase_resolver=_job_usecase_id)
 def request_job_deletion(event, context):
     """DELETE /labeling/{id} — request the deletion of a resting DDA
     labeling job (spec labeling-job-cleanup-work-stealing-and-podium,
-    Requirements 1.1-1.8; the stop route's authorization posture — the
-    router injected the job's Use_Case scope for @rbac_check, Req 1.6).
+    Requirements 1.1-1.8; the stop route's authorization posture —
+    @rbac_check runs in the Use_Case of the job record, Req 1.6).
 
     - Missing job: 404 with nothing changed (Req 1.2). Ground Truth
       job: 400 — its lifecycle is SageMaker-managed (Req 1.3).
@@ -3624,7 +3622,7 @@ def request_job_deletion(event, context):
 # 9.7, 9.8, 9.9, 9.10, 11.6)
 # ---------------------------------------------------------------------------
 # Authorization model: @rbac_check([MANAGE_LABELING_JOBS]) gates the
-# routes (the job's Use_Case scope is injected by the router), then an
+# routes (in the Use_Case of the job record, _job_usecase_id), then an
 # explicit UseCaseAdmin/PortalAdmin role check — the same check
 # skip-verification job creation applies (Req 9.1) — rejects
 # non-admin holders of the permission with 403 plus an
@@ -3753,7 +3751,8 @@ def _review_item_payload(job: Dict, task: Dict) -> Dict:
     return item
 
 
-@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True,
+            usecase_resolver=_job_usecase_id)
 def get_admin_review(event, context):
     """GET /labeling/{id}/review?limit=&next_token=
 
@@ -3820,7 +3819,8 @@ def get_admin_review(event, context):
         return create_response(500, {'error': 'Failed to list the review'})
 
 
-@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True,
+            usecase_resolver=_job_usecase_id)
 def save_review_decisions(event, context):
     """POST /labeling/{id}/review/decisions
     body: {decisions: {task_id: 'accepted'|'rejected'}}
@@ -3926,7 +3926,8 @@ def save_review_decisions(event, context):
             'error': 'Failed to save review decisions'})
 
 
-@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True,
+            usecase_resolver=_job_usecase_id)
 def finalize_admin_review(event, context):
     """POST /labeling/{id}/review/finalize
 
@@ -4047,8 +4048,8 @@ def finalize_admin_review(event, context):
 # and-prelabel-retry task 1.1 — Requirements 5.1-5.10)
 # ---------------------------------------------------------------------------
 # Authorization model mirrors the Admin_Review routes: @rbac_check
-# gates MANAGE_LABELING_JOBS in the job's Use_Case scope (injected by
-# the router), and skip-verification jobs additionally require the
+# gates MANAGE_LABELING_JOBS in the job's Use_Case scope (taken from
+# the job record), and skip-verification jobs additionally require the
 # UseCaseAdmin/PortalAdmin role (Req 5.2, 5.3). The route validates and
 # persists; the reset/re-enqueue mechanics run async in
 # dda_labeling_worker's `retry_prelabels` action, which re-checks
@@ -4115,7 +4116,8 @@ def _rerun_refused_few_shot_refs(job: Dict) -> List[str]:
     return refused
 
 
-@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True,
+            usecase_resolver=_job_usecase_id)
 def rerun_prelabels(event, context):
     """POST /labeling/{id}/rerun-prelabels
     body (optional): {prompt_overrides: {label: prompt}} — grounded-sam
@@ -5925,28 +5927,22 @@ def _preview_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def _inject_preview_run_usecase_scope(event: Dict, run_id: str) -> None:
-    """Make the run's usecase_id the @rbac_check scope for the status
-    route.
+def _preview_run_usecase_id(event: Dict) -> Optional[str]:
+    """The @rbac_check scope of the status route: the Use_Case the run
+    record of the path's {runId} carries.
 
-    Same shape as `_inject_job_usecase_scope`: when the run cannot be
-    resolved the scope falls back to 'global' (allow_global) so the
-    permission check still runs *first* and the handler answers 404
-    afterwards — resolving the scope must never become an existence
-    oracle that answers ahead of authorization.
+    Same shape as `_job_usecase_id`: the request names no Use_Case for
+    this route and none it carries is read; when the run does not exist
+    the scope falls back to 'global' (allow_global) so the permission
+    check still runs *first* and the handler answers 404 afterwards —
+    resolving the scope must never become an existence oracle that
+    answers ahead of authorization.
     """
+    run_id = ((event or {}).get('pathParameters') or {}).get('runId') or ''
     if not run_id:
-        return
-    try:
-        run = _read_preview_run_item(run_id)
-    except Exception as e:  # noqa: BLE001 — scope falls back to global
-        logger.warning(f"Could not resolve usecase scope for preview run "
-                       f"{run_id}: {e}")
-        return
-    if run and run.get('usecase_id'):
-        params = event.get('queryStringParameters') or {}
-        params.setdefault('usecase_id', run['usecase_id'])
-        event['queryStringParameters'] = params
+        return None
+    run = _read_preview_run_item(run_id)
+    return (run or {}).get('usecase_id') or None
 
 
 def _preview_result_entry(item: Dict) -> Dict[str, Any]:
@@ -5994,8 +5990,6 @@ def get_preview_run(event, context):
     and the resolved scope, which would describe the run's Use_Case to a
     caller who is not allowed to see it.
     """
-    run_id = ((event or {}).get('pathParameters') or {}).get('runId') or ''
-    _inject_preview_run_usecase_scope(event, run_id)
     response = _get_preview_run(event, context)
     if response.get('statusCode') == 403:
         # The implementation below never answers 403 itself.
@@ -6004,7 +5998,8 @@ def get_preview_run(event, context):
     return response
 
 
-@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True,
+            usecase_resolver=_preview_run_usecase_id)
 def _get_preview_run(event, context):
     """The authorized body of GET /labeling-preview/runs/{runId}.
 

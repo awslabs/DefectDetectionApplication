@@ -13,6 +13,7 @@ import {
   mappingsStepErrors,
   registrationErrorView,
   scopeStepErrors,
+  scopingChoices,
   shouldPromptRegistration,
   successfulBuildArchs,
 } from './registration';
@@ -186,6 +187,65 @@ describe('step validation', () => {
     form.usecaseIds = [];
     expect(scopeStepErrors(form)).toHaveLength(1);
     expect(scopeStepErrors(baseForm())).toEqual([]);
+  });
+});
+
+describe('scopingChoices (8.1, 8.2)', () => {
+  const useCases = [
+    { usecase_id: 'uc-own', name: 'Line A' },
+    { usecase_id: 'uc-admin', name: 'Line B' },
+    { usecase_id: 'uc-viewer', name: 'Line C' },
+    { usecase_id: 'uc-unnamed', name: 'Line D' },
+  ];
+  const roles = {
+    is_super_user: false,
+    usecases: [
+      { usecase_id: 'uc-own', user_role: 'UseCaseAdmin' },
+      { usecase_id: 'uc-admin', user_role: 'UseCaseAdmin' },
+      { usecase_id: 'uc-viewer', user_role: 'Viewer' },
+    ],
+  };
+  const ids = (choices: { usecase_id: string }[]) =>
+    choices.map((choice) => choice.usecase_id);
+
+  it('offers the use cases in which the caller holds the UseCaseAdmin role', () => {
+    expect(ids(scopingChoices(useCases, ['uc-own'], roles))).toEqual([
+      'uc-own',
+      'uc-admin',
+      'uc-unnamed',
+    ]);
+  });
+
+  it('keeps offering a use case the node type is scoped to already', () => {
+    expect(ids(scopingChoices(useCases, ['uc-own', 'uc-viewer'], roles))).toEqual([
+      'uc-own',
+      'uc-admin',
+      'uc-viewer',
+      'uc-unnamed',
+    ]);
+  });
+
+  it('does not offer a use case in which the caller has no role', () => {
+    const noRole = {
+      is_super_user: false,
+      usecases: [{ usecase_id: 'uc-admin', user_role: null }],
+    };
+    expect(ids(scopingChoices(useCases, ['uc-own'], noRole))).toEqual([
+      'uc-own',
+      'uc-viewer',
+      'uc-unnamed',
+    ]);
+  });
+
+  it('offers every use case to a PortalAdmin', () => {
+    expect(
+      scopingChoices(useCases, ['uc-own'], { is_super_user: true, usecases: [] })
+    ).toEqual(useCases);
+  });
+
+  it('offers every use case when the roles are not known', () => {
+    expect(scopingChoices(useCases, ['uc-own'], null)).toEqual(useCases);
+    expect(scopingChoices(useCases, ['uc-own'], undefined)).toEqual(useCases);
   });
 });
 

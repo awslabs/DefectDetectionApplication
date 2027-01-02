@@ -16,16 +16,22 @@
 Feature: portal-user-manager (Requirements 8.2, 8.5, 8.6, 8.7).
 """
 import base64
+import hashlib
+import hmac
 import json
 import os
 import stat
 
+import pytest
+
+from local_auth.session_revocations import SessionRevocations
 from local_auth.session_tokens import (
     SECRET_NUM_BYTES,
     TOKEN_LIFETIME_SECONDS,
     AuthError,
     get_or_create_secret,
     issue_token,
+    token_id_and_expiry,
     validate_token,
 )
 
@@ -141,6 +147,185 @@ class TestValidateToken:
         store = Store({"operator1": {"role": "Operator", "enabled": True}})
         assert not isinstance(validate_token(SECRET, token, NOW, store), AuthError)
         assert isinstance(validate_token(SECRET, token, NOW, Store({})), AuthError)
+
+
+ACCOUNT = "made-up-login"
+
+
+def encode_segment(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def encode_payload(payload):
+    return encode_segment(json.dumps(payload).encode("utf-8"))
+
+
+def sign_payload(secret, payload_b64):
+    """A token over ``payload_b64`` in the format ``issue_token`` documents."""
+    signature = hmac.new(secret, payload_b64.encode("ascii"), hashlib.sha256).digest()
+    return payload_b64 + "." + encode_segment(signature)
+
+
+class _MustNotBeAsked:
+    """Stands in for the record of ended sessions where validation must
+    have decided before it comes to the record."""
+
+    def is_revoked(self, token_id, now=None):
+        raise AssertionError("the record of ended sessions was asked")
+
+
+class _RecordingRevocations:
+    """Stands in for the record of ended sessions and notes what it is
+    asked."""
+
+    def __init__(self):
+        self.asked = []
+
+    def is_revoked(self, token_id, now=None):
+        self.asked.append((token_id, now))
+        return False
+
+
+class TestValidateTokenOfAnEndedSession:
+    @pytest.fixture
+    def revocations(self, tmp_path):
+        return SessionRevocations(
+            str(tmp_path / "local_session_revocations.json"), clock=lambda: NOW
+        )
+
+    def test_token_whose_id_is_recorded_is_refused(self, revocations):
+        cache = make_cache(username=ACCOUNT)
+        token = issue_token(SECRET, ACCOUNT, "Operator", NOW)
+        valid = validate_token(SECRET, token, NOW + 100, cache, revocations=revocations)
+        assert valid == cache["accounts"][ACCOUNT]
+
+        revocations.revoke(*token_id_and_expiry(token))
+        result = validate_token(SECRET, token, NOW + 100, cache, revocations=revocations)
+        assert isinstance(result, AuthError)
+        assert result.reason == "session ended"
+
+    def test_another_token_of_the_same_account_is_not_refused(self, revocations):
+        cache = make_cache(username=ACCOUNT)
+        ended = issue_token(SECRET, ACCOUNT, "Operator", NOW)
+        other = issue_token(SECRET, ACCOUNT, "Operator", NOW)
+        revocations.revoke(*token_id_and_expiry(ended))
+
+        result = validate_token(SECRET, other, NOW + 100, cache, revocations=revocations)
+        assert result == cache["accounts"][ACCOUNT]
+
+    def test_without_a_record_the_result_is_what_it_was(self, revocations):
+        cache = make_cache(username=ACCOUNT)
+        token = issue_token(SECRET, ACCOUNT, "Operator", NOW)
+        revocations.revoke(*token_id_and_expiry(token))
+
+        account = cache["accounts"][ACCOUNT]
+        assert validate_token(SECRET, token, NOW + 100, cache) == account
+        assert validate_token(SECRET, token, NOW + 100, cache, revocations=None) == account
+
+    def test_record_is_asked_for_the_token_id_at_the_given_time(self):
+        revocations = _RecordingRevocations()
+        token = issue_token(SECRET, ACCOUNT, "Operator", NOW)
+        validate_token(
+            SECRET, token, NOW + 100, make_cache(username=ACCOUNT), revocations=revocations
+        )
+        assert revocations.asked == [(decode_payload(token)["jti"], NOW + 100)]
+
+    def test_expired_token_is_refused_as_expired_without_asking_the_record(self):
+        token = issue_token(SECRET, ACCOUNT, "Operator", NOW)
+        result = validate_token(
+            SECRET,
+            token,
+            NOW + TOKEN_LIFETIME_SECONDS,
+            make_cache(username=ACCOUNT),
+            revocations=_MustNotBeAsked(),
+        )
+        assert result == AuthError("token expired")
+
+    def test_token_of_another_secret_is_refused_without_asking_the_record(self):
+        token = issue_token(OTHER_SECRET, ACCOUNT, "Operator", NOW)
+        result = validate_token(
+            SECRET, token, NOW, make_cache(username=ACCOUNT), revocations=_MustNotBeAsked()
+        )
+        assert result == AuthError("invalid signature")
+
+    def test_ended_session_is_refused_before_the_account_is_looked_up(self, revocations):
+        class _MustNotBeRead:
+            def get_account(self, username):
+                raise AssertionError("the account was looked up")
+
+        token = issue_token(SECRET, ACCOUNT, "Operator", NOW)
+        revocations.revoke(*token_id_and_expiry(token))
+        result = validate_token(
+            SECRET, token, NOW + 100, _MustNotBeRead(), revocations=revocations
+        )
+        assert result == AuthError("session ended")
+
+    def test_token_without_an_id_is_valid_as_before(self):
+        payload = {"sub": ACCOUNT, "role": "Operator", "iat": NOW, "exp": NOW + 60}
+        token = sign_payload(SECRET, encode_payload(payload))
+        cache = make_cache(username=ACCOUNT)
+
+        result = validate_token(SECRET, token, NOW, cache, revocations=_MustNotBeAsked())
+        assert result == cache["accounts"][ACCOUNT]
+
+
+class TestTokenIdAndExpiry:
+    def test_gives_the_id_and_the_expiry_of_an_issued_token(self):
+        token = issue_token(SECRET, ACCOUNT, "Operator", NOW)
+        payload = decode_payload(token)
+        assert token_id_and_expiry(token) == (payload["jti"], NOW + TOKEN_LIFETIME_SECONDS)
+
+    def test_reads_the_payload_and_leaves_the_signature_to_the_caller(self):
+        token = issue_token(SECRET, ACCOUNT, "Operator", NOW)
+        payload_b64 = token.split(".")[0]
+        payload = decode_payload(token)
+        assert token_id_and_expiry(payload_b64 + ".c2lnbmF0dXJl") == (
+            payload["jti"],
+            payload["exp"],
+        )
+
+    @pytest.mark.parametrize(
+        "token",
+        [None, 17, b"a.b", "", "onesegment", "a.b.c", ".", "x.", ".y", "not base64!.sig"],
+    )
+    def test_gives_none_for_a_token_without_the_two_segments_or_a_payload(self, token):
+        assert token_id_and_expiry(token) is None
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            [],
+            "text",
+            7,
+            None,
+            {},
+            {"exp": NOW + 60},
+            {"jti": "", "exp": NOW + 60},
+            {"jti": 7, "exp": NOW + 60},
+            {"jti": "0123456789abcdef"},
+            {"jti": "0123456789abcdef", "exp": "soon"},
+            {"jti": "0123456789abcdef", "exp": True},
+            {"jti": "0123456789abcdef", "exp": 1.5},
+        ],
+        ids=[
+            "list",
+            "text",
+            "number",
+            "null",
+            "empty-object",
+            "no-id",
+            "empty-id",
+            "id-is-a-number",
+            "no-expiry",
+            "expiry-is-text",
+            "expiry-is-true",
+            "expiry-is-a-fraction",
+        ],
+    )
+    def test_gives_none_for_a_payload_without_a_text_id_and_an_integer_expiry(
+        self, payload
+    ):
+        assert token_id_and_expiry(encode_payload(payload) + ".c2lnbmF0dXJl") is None
 
 
 class TestGetOrCreateSecret:
