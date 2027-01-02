@@ -24,8 +24,11 @@
  * axios's `get` is replaced, so a case counts the requests that the
  * function sends. Each case begins with the module's flag unset: the first
  * because nothing has set it yet, and the others because they set it back.
+ *
+ * One case holds the function's timeout, under Jest's clock: a request that
+ * gets no answer is cancelled once the timeout has passed.
  */
-import axios from "axios";
+import axios, { AxiosRequestConfig } from "axios";
 import { GpuPower } from "components/application-health/types";
 import { APIList, Connection } from "config/Interface";
 import { getGpuPower, resetGpuPowerRouteAbsent } from "./SystemHealthAPI";
@@ -37,6 +40,17 @@ const READING: GpuPower = {
 };
 
 const NOT_FOUND = { response: { status: 404, data: { detail: "Not Found" } } };
+
+/** A timeout of a case, in milliseconds. */
+const TIMEOUT_MS = 5000;
+
+/** Let the promises that are due run, without moving the clock. */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 10; turn += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await Promise.resolve();
+  }
+}
 
 let getSpy: jest.SpyInstance;
 
@@ -66,7 +80,14 @@ describe("getGpuPower()", () => {
     getSpy.mockResolvedValue({ data: READING });
     await getGpuPower();
     expect(APIList.gpuPower).toBe(`${Connection.ENDPOINT}/system/gpu-power`);
-    expect(getSpy.mock.calls).toEqual([[APIList.gpuPower]]);
+    // Beside the address the call names the token by which the function can
+    // cancel it, and nothing else.
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    const [address, config, ...more] = getSpy.mock.calls[0];
+    expect(address).toBe(APIList.gpuPower);
+    expect(Object.keys(config)).toEqual(["cancelToken"]);
+    expect(config.cancelToken).toBeInstanceOf(axios.CancelToken);
+    expect(more).toEqual([]);
   });
 
   it("gives the reading of a 200, and asks again at each call", async () => {
@@ -118,5 +139,44 @@ describe("getGpuPower()", () => {
     getSpy.mockResolvedValue({ data: READING });
     await expect(getGpuPower()).resolves.toEqual(READING);
     expect(getSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels a request that has not ended after the timeout, and the next call sends a request", async () => {
+    jest.useFakeTimers();
+    try {
+      // The request gets no answer. It ends when its token is cancelled, as
+      // axios's own adapters reject a request whose token is cancelled.
+      getSpy.mockImplementation(
+        (_url: string, config?: AxiosRequestConfig) =>
+          new Promise((_resolve, reject) => {
+            config?.cancelToken?.promise.then(reject);
+          }),
+      );
+      let outcome = "pending";
+      const read = getGpuPower(TIMEOUT_MS).then(
+        () => {
+          outcome = "resolved";
+        },
+        (error: unknown) => {
+          outcome = axios.isCancel(error) ? "cancelled" : "rejected";
+        },
+      );
+
+      jest.advanceTimersByTime(TIMEOUT_MS - 1);
+      await settle();
+      expect(outcome).toBe("pending");
+
+      jest.advanceTimersByTime(1);
+      await read;
+      expect(outcome).toBe("cancelled");
+      expect(getSpy).toHaveBeenCalledTimes(1);
+
+      // It was no 404: the flag is unset, and the next call sends a request.
+      getSpy.mockResolvedValue({ data: READING });
+      await expect(getGpuPower(TIMEOUT_MS)).resolves.toEqual(READING);
+      expect(getSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

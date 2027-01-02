@@ -26,18 +26,20 @@
  * api/SystemHealthAPI runs for real, with its flag, and a case counts the
  * requests that reach the route. Each case begins with the flag unset.
  *
- * The clock is Jest's: the 20 s between two reads, and the 5 min after which
- * react-query drops a query that nothing reads, pass when a case says so.
+ * The clock is Jest's: the 20 s between two reads, the time limit of a read,
+ * and the 5 min after which react-query drops a query that nothing reads,
+ * pass when a case says so.
  */
 import { act, render, RenderResult, screen } from "@testing-library/react";
 import createWrapper from "@cloudscape-design/components/test-utils/dom";
 import FlashbarWrapper from "@cloudscape-design/components/test-utils/dom/flashbar";
 import { disableMotion } from "@cloudscape-design/global-styles";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import axios from "axios";
+import axios, { AxiosRequestConfig } from "axios";
 import React, { useEffect } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { resetGpuPowerRouteAbsent } from "api/SystemHealthAPI";
+import { HEALTH_PAGE_API_TIMEOUT } from "components/application-health/constants";
 import { GpuPower } from "components/application-health/types";
 import { createQueryClient } from "components/react-query";
 import { Station } from "components/station/types";
@@ -133,7 +135,7 @@ function bannerOf(status: string): string {
 const NOT_FOUND = { response: { status: 404, data: { detail: "Not Found" } } };
 
 /** What a request to GET /system/gpu-power comes to. */
-type Answer = () => Promise<{ data: unknown }>;
+type Answer = (config?: AxiosRequestConfig) => Promise<{ data: unknown }>;
 
 /** The route answers 200 with a reading. */
 function answers(reading: GpuPower): Answer {
@@ -143,6 +145,17 @@ function answers(reading: GpuPower): Answer {
 /** The request fails, as axios rejects it. */
 function failsWith(error: unknown): Answer {
   return () => Promise.reject(error);
+}
+
+/**
+ * The request gets no answer. It ends only when the read cancels it, as
+ * axios's own adapters reject a request whose token is cancelled.
+ */
+function neverEnds(): Answer {
+  return (config) =>
+    new Promise((_resolve, reject) => {
+      config?.cancelToken?.promise.then(reject);
+    });
 }
 
 /** What GET /system/gpu-power does in a case, from now on. */
@@ -171,9 +184,12 @@ beforeEach(() => {
   jest.useFakeTimers();
   queryClient = createQueryClient();
   gpuPower = answers(ACTIVE);
-  getSpy = jest.spyOn(axios, "get").mockImplementation(((url: string) => {
+  getSpy = jest.spyOn(axios, "get").mockImplementation(((
+    url: string,
+    config?: AxiosRequestConfig,
+  ) => {
     if (url === APIList.gpuPower) {
-      return gpuPower();
+      return gpuPower(config);
     }
     if (url === APIList.getStation) {
       return Promise.resolve({ data: STATION });
@@ -277,6 +293,16 @@ function notifications(): string[] {
 /** What the layout's query holds: undefined before a reading, and once its state is dropped. */
 function reading(): unknown {
   return queryClient.getQueryData(["getGpuPower"]);
+}
+
+/** Whether a read of the layout's query is under way. */
+function readUnderWay(): boolean {
+  return queryClient.getQueryState(["getGpuPower"])?.fetchStatus === "fetching";
+}
+
+/** The error that ended the layout's last read, or null where an answer ended it. */
+function readError(): unknown {
+  return queryClient.getQueryState(["getGpuPower"])?.error ?? null;
 }
 
 /** The name of the page that the layout shows. */
@@ -526,5 +552,71 @@ describe("the layout's read of GET /system/gpu-power", () => {
     await pass(1);
     expect(requests()).toBe(3);
     expect(notifications()).toEqual([bannerOf("suspending")]);
+  });
+
+  it("gives up a read that does not end after the time limit, shows meanwhile what it shows for a read that failed, and reads again at the next 20 s", async () => {
+    const networkError = new Error("Network Error");
+    // react-query prints each failure of a read. The reads that the time
+    // limit ends, and the one failure that the case sets, are the case's own.
+    const printError = console.error;
+    jest.spyOn(console, "error").mockImplementation((...told: unknown[]) => {
+      if (!axios.isCancel(told[0]) && told[0] !== networkError) {
+        printError(...told);
+      }
+    });
+
+    // Before any reading: no banner, as after a read that failed.
+    gpuPower = neverEnds();
+    renderLayout();
+    await settle();
+    expect(requests()).toBe(1);
+    expect(readUnderWay()).toBe(true);
+    expect(notifications()).toEqual([]);
+
+    // The time limit is the one of the application-health page's reads.
+    await pass(HEALTH_PAGE_API_TIMEOUT - 1);
+    expect(readUnderWay()).toBe(true);
+    await pass(1);
+    expect(readUnderWay()).toBe(false);
+    expect(axios.isCancel(readError())).toBe(true);
+    expect(requests()).toBe(1);
+    expect(notifications()).toEqual([]);
+
+    // The next read goes out 20 s after the one that was given up. Without
+    // the time limit the first would still be under way, and none would.
+    gpuPower = answers(SUSPENDING);
+    await pass(READ_INTERVAL_MS - 1);
+    expect(requests()).toBe(1);
+    await pass(1);
+    expect(requests()).toBe(2);
+    expect(readError()).toBeNull();
+    expect(notifications()).toEqual([bannerOf("suspending")]);
+
+    // After a reading: the layout keeps the reading, and the banner with it,
+    // while a read does not end and once it is given up ...
+    gpuPower = neverEnds();
+    await pass(READ_INTERVAL_MS);
+    expect(requests()).toBe(3);
+    expect(readUnderWay()).toBe(true);
+    expect(notifications()).toEqual([bannerOf("suspending")]);
+    await pass(HEALTH_PAGE_API_TIMEOUT);
+    expect(readUnderWay()).toBe(false);
+    expect(axios.isCancel(readError())).toBe(true);
+    expect(reading()).toEqual(SUSPENDING);
+    expect(notifications()).toEqual([bannerOf("suspending")]);
+
+    // ... as it keeps both after a read that failed.
+    gpuPower = failsWith(networkError);
+    await pass(READ_INTERVAL_MS);
+    expect(requests()).toBe(4);
+    expect(readError()).toBe(networkError);
+    expect(reading()).toEqual(SUSPENDING);
+    expect(notifications()).toEqual([bannerOf("suspending")]);
+
+    // The reads go on, so the banner goes once the station reports no Standstill.
+    gpuPower = answers(ACTIVE);
+    await pass(READ_INTERVAL_MS);
+    expect(requests()).toBe(5);
+    expect(notifications()).toEqual([]);
   });
 });

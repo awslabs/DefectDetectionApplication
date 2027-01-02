@@ -59,13 +59,24 @@ let gpuPowerRouteAbsent = false;
  * each load of the application, whatever calls the function after it. A
  * request that fails in any other way rejects and leaves the next call to
  * send a request.
+ *
+ * With a timeout, a request that has not ended after so many milliseconds
+ * is cancelled, as getSystemHealth() cancels its own. It then rejects as a
+ * request that failed in another way, and the flag stays unset.
  */
-export async function getGpuPower(): Promise<GpuPower | null> {
+export async function getGpuPower(timeout?: number): Promise<GpuPower | null> {
   if (gpuPowerRouteAbsent) {
     return null;
   }
+  // The query that calls this function sends no request while one is
+  // pending, so a request that never ended would stop its reads until the
+  // application is loaded again.
+  const source = axios.CancelToken.source();
+  if (timeout !== undefined && timeout > 0) {
+    setTimeout(() => source.cancel(), timeout);
+  }
   try {
-    const { data } = await axios.get<GpuPower>(APIList.gpuPower);
+    const { data } = await axios.get<GpuPower>(APIList.gpuPower, { cancelToken: source.token });
     return data;
   } catch (error: any) {
     if (error?.response?.status === 404) {

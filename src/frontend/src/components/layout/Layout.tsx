@@ -31,6 +31,7 @@ import { isDynamicRouter } from "components/utils";
 import { useQuery } from "@tanstack/react-query";
 import { getStation } from "api/Station";
 import { getGpuPower } from "api/SystemHealthAPI";
+import { HEALTH_PAGE_API_TIMEOUT } from "components/application-health/constants";
 import { GpuPower } from "components/application-health/types";
 import { TableTypes, styleConstants } from "./constants";
 
@@ -94,10 +95,13 @@ export default function Layout(): JSX.Element {
   // 404 once, after which getGpuPower() gives null without a request. A read
   // that fails in another way is repeated at the next 20 s and not before:
   // without `retry: false` the application's QueryClient would send three
-  // more requests within seconds after each request that fails.
+  // more requests within seconds after each request that fails. A read that
+  // does not end is given up after the time limit of the application-health
+  // page's reads, and is then a read that failed: while one is pending no
+  // other is sent, so the reads would stop until the page is loaded again.
   const { data: gpuPower } = useQuery({
     queryKey: ["getGpuPower"],
-    queryFn: () => getGpuPower(),
+    queryFn: () => getGpuPower(HEALTH_PAGE_API_TIMEOUT),
     retry: false,
     refetchInterval: 20000,
   });
