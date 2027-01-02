@@ -449,6 +449,14 @@ export default function DeviceDetail() {
     ([name, entry]) => ({ name, entry })
   );
 
+  // The Standstill that the same document reports, or null: a power
+  // transition of the device's GPU that does not end (spec:
+  // rainier-vl-engine-support, design DD19). Its alert stands above the
+  // deployed-models panel and not inside it: a device without a Triton
+  // model reports an empty `models` map, for which the panel does not
+  // render, and can report a Standstill all the same.
+  const gpuStandstill = modelStatus?.gpuStandstill ?? null;
+
   return (
     <SpaceBetween size="l">
       {/* Breadcrumb */}
@@ -609,6 +617,20 @@ export default function DeviceDetail() {
                     />
                   </ColumnLayout>
                 </Container>
+
+                {gpuStandstill !== null && (
+                  <Alert type="error" header="GPU power standstill">
+                    The device reports that its GPU's power status has read{' '}
+                    {gpuStandstill.runtimeStatus || 'a transition'}
+                    {gpuStandstill.since
+                      ? ` since ${formatTimestamp(gpuStandstill.since)}`
+                      : ''}
+                    . That is a power transition of the GPU that does not end,
+                    which a backend restart does not end: reboot the device.
+                    Until the device is rebooted, its models that need the GPU
+                    are unavailable.
+                  </Alert>
+                )}
 
                 {deployedModels.length > 0 && (
                   <Container

@@ -109,6 +109,16 @@ export interface DeviceModelStatus {
   gpuChainModels?: number | null;
   gpuActiveModels?: number | null;
   updatedAt?: string | null;
+  /** Set while the device reports a Standstill: a power transition of its
+   *  GPU that does not end, during which its models that need the GPU are
+   *  unavailable, until the device is rebooted. `since` is the UTC time at
+   *  which the transition was first read, and `runtimeStatus` is the GPU's
+   *  power status, `suspending` or `resuming`. Null/absent: the device
+   *  reports none (spec: rainier-vl-engine-support, design DD19). */
+  gpuStandstill?: {
+    since?: string | null;
+    runtimeStatus?: string | null;
+  } | null;
 }
 
 export interface Device {
