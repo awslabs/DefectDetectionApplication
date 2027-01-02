@@ -137,6 +137,16 @@ CAMERA_BINDINGS_SHADOW_NAME = 'dda-camera-bindings'
 # ShadowManager `synchronize` list below or it never mirrors to IoT Core.
 MODEL_STATUS_SHADOW_NAME = 'dda-model-status'
 
+# Named shadow carrying the Device_Score_Jobs of Workflow Tuning (spec:
+# quality-prompt-tuning). workflow_tuning.py (TUNING_SHADOW_NAME) writes
+# desired.jobs[jobId] into the cloud copy and reads reported.jobs[jobId]
+# from it; on the device src/backend/workflow_engine/tuning/job_runner.py
+# (TUNING_SHADOW_NAME) reads the job from the device's LOCAL copy and
+# reports into it. Must be in the ShadowManager `synchronize` list below,
+# or a job never reaches the device's copy and a report never reaches
+# IoT Core.
+WORKFLOW_TUNING_SHADOW_NAME = 'dda-workflow-tuning'
+
 # The latest deployment's model readiness summary (spec
 # triton-model-cleanup-wedge, D11): get_deployment reads the
 # dda-model-status shadow of the target's devices with bounded reads.
@@ -604,7 +614,8 @@ def portal_shadow_sync_config():
                 'namedShadows': [
                     CAMERA_REGISTRY_SHADOW_NAME,
                     CAMERA_BINDINGS_SHADOW_NAME,
-                    MODEL_STATUS_SHADOW_NAME
+                    MODEL_STATUS_SHADOW_NAME,
+                    WORKFLOW_TUNING_SHADOW_NAME
                 ]
             }
         }
@@ -649,7 +660,8 @@ def ensure_shadow_manager_sync(components_map, resolve_version):
     component_name = 'aws.greengrass.ShadowManager'
     portal_names = [CAMERA_REGISTRY_SHADOW_NAME,
                     CAMERA_BINDINGS_SHADOW_NAME,
-                    MODEL_STATUS_SHADOW_NAME]
+                    MODEL_STATUS_SHADOW_NAME,
+                    WORKFLOW_TUNING_SHADOW_NAME]
 
     if component_name not in components_map:
         components_map[component_name] = {
@@ -1813,15 +1825,18 @@ def create_deployment(body, user):
                     'component_name': 'aws.greengrass.ShadowManager',
                     'component_version': shadow_manager_version,
                     'reason': (f'Syncs the {CAMERA_REGISTRY_SHADOW_NAME}, '
-                               f'{CAMERA_BINDINGS_SHADOW_NAME} and '
-                               f'{MODEL_STATUS_SHADOW_NAME} named shadows with '
-                               'IoT Core for camera registry synchronization '
-                               'and model GPU-fallback status visibility')
+                               f'{CAMERA_BINDINGS_SHADOW_NAME}, '
+                               f'{MODEL_STATUS_SHADOW_NAME} and '
+                               f'{WORKFLOW_TUNING_SHADOW_NAME} named shadows '
+                               'with IoT Core for camera registry '
+                               'synchronization, model GPU-fallback status '
+                               'visibility and workflow tuning score jobs')
                 })
                 logger.info(
                     f"Auto-included aws.greengrass.ShadowManager {shadow_manager_version} with "
                     f"synchronization for named shadows: {CAMERA_REGISTRY_SHADOW_NAME}, "
-                    f"{CAMERA_BINDINGS_SHADOW_NAME}, {MODEL_STATUS_SHADOW_NAME}")
+                    f"{CAMERA_BINDINGS_SHADOW_NAME}, {MODEL_STATUS_SHADOW_NAME}, "
+                    f"{WORKFLOW_TUNING_SHADOW_NAME}")
             # ShadowManager's local shadow size limit follows the account's
             # IoT shadow document quota (static-camera-video-loop task 10);
             # a default or unreadable quota leaves the entry as it is.
@@ -4345,10 +4360,14 @@ CAMERA_ERROR_REGISTRY_UNAVAILABLE = 'REGISTRY_UNAVAILABLE'
 CAMERA_ERROR_BINDING_DELIVERY = 'BINDING_DELIVERY_FAILED'
 CAMERA_ERROR_BINDINGS_INVALID = 'CAMERA_BINDINGS_INVALID'
 CAMERA_ERROR_WARNINGS_UNCONFIRMED = 'CAMERA_WARNINGS_UNCONFIRMED'
+# Binding context refusal: a target device the Portal records in another
+# Use_Case, for a caller without workflow:deploy there
+CAMERA_ERROR_DEVICE_NOT_IN_USECASE = 'DEVICE_NOT_IN_USECASE'
 
 
 class CameraRegistryUnavailable(Exception):
-    """The Camera_Registry could not be read. Submission rejects with
+    """The Camera_Registry could not be read, or the device record that
+    names the Use_Case of a device's entries. Submission rejects with
     REGISTRY_UNAVAILABLE rather than skipping binding validation."""
 
 
@@ -4379,8 +4398,10 @@ def _camera_staleness_threshold_ms():
 def load_camera_registry_snapshot(thing_names):
     """The per-target Camera_Registry snapshot consumed by
     validate_camera_bindings and the binding context endpoint:
-    ``{thing_name: {'never_synced': bool, 'cameras': {csid: entry}}}``
-    with per-entry ``stale`` precomputed against the Staleness_Threshold.
+    ``{thing_name: {'never_synced': bool, 'cameras': {csid: entry},
+    'usecase_id': str or None}}`` with per-entry ``stale`` precomputed
+    against the Staleness_Threshold and ``usecase_id`` the Use_Case the
+    device's registry items carry.
 
     Raises CameraRegistryUnavailable when the registry cannot be read —
     the caller must reject the submission, never skip validation.
@@ -4420,11 +4441,48 @@ def load_camera_registry_snapshot(thing_names):
                               and (now - int(last_reported_at)) > threshold_ms)
             csid = entry.get('camera_source_id') or sk[len(CAMERA_SK_PREFIX):]
             cameras[csid] = entry
+        # The Use_Case the device's registry items carry: META first, then
+        # any other item (the order of camera_registry.device_usecase_id).
+        stamped = [item['usecase_id']
+                   for item in ([meta] if meta else []) + items
+                   if item.get('usecase_id')]
         snapshot[thing_name] = {
             'never_synced': meta is None or bool(meta.get('never_synced', True)),
             'cameras': cameras,
+            'usecase_id': str(stamped[0]) if stamped else None,
         }
     return snapshot
+
+
+def recorded_device_usecases(thing_names, registry_snapshot):
+    """``{thing_name: usecase_id or None}``: the Use_Case each device
+    belongs to by the Portal's own records. The Devices-table record
+    decides; the device's Camera_Registry items serve when it has none
+    (the order of camera_registry.resolve_pin_usecase_id). None when no
+    record names a Use_Case. Nothing of the request is consulted.
+
+    Raises CameraRegistryUnavailable when a device record cannot be read:
+    the caller must not serve a device's entries without knowing whose
+    they are.
+    """
+    table = dynamodb.Table(DEVICES_TABLE) if DEVICES_TABLE else None
+    usecases = {}
+    for thing_name in thing_names:
+        recorded = None
+        if table is not None:
+            try:
+                item = table.get_item(
+                    Key={'device_id': thing_name}).get('Item') or {}
+            except ClientError as e:
+                raise CameraRegistryUnavailable(
+                    f"Device record read failed for device "
+                    f"'{thing_name}': {e}") from e
+            recorded = item.get('usecase_id')
+        if not recorded:
+            recorded = (registry_snapshot.get(thing_name) or {}).get(
+                'usecase_id')
+        usecases[thing_name] = str(recorded) if recorded else None
+    return usecases
 
 
 def _binding_params_view(entry):
@@ -4572,12 +4630,48 @@ def get_camera_binding_context(user, query_params):
 
         try:
             registry_snapshot = load_camera_registry_snapshot(resolved_devices)
+            device_usecases = recorded_device_usecases(
+                resolved_devices, registry_snapshot)
         except CameraRegistryUnavailable as e:
             logger.error(f"Camera registry unavailable: {e}")
             return _workflow_error(
                 503, CAMERA_ERROR_REGISTRY_UNAVAILABLE,
                 'The camera registry could not be read for the target '
                 'devices', {'reason': str(e)})
+
+        # A device's Camera_Registry entries are served under the Use_Case
+        # the Portal records for the device: a target recorded in another
+        # Use_Case than the one the request names needs workflow:deploy in
+        # that Use_Case too, checked once per Use_Case. A target with no
+        # recorded Use_Case is served on the named Use_Case's check alone.
+        other_usecases = {recorded for recorded in device_usecases.values()
+                          if recorded and recorded != usecase_id}
+        unauthorized_usecases = {
+            recorded for recorded in other_usecases
+            if not has_workflow_permission(
+                user, recorded, Permission.WORKFLOW_DEPLOY)}
+        refused_devices = sorted(
+            {thing_name for thing_name in resolved_devices
+             if device_usecases.get(thing_name) in unauthorized_usecases})
+        if refused_devices:
+            log_audit_event(
+                user['user_id'], 'unauthorized_access', 'workflow',
+                workflow_id, 'denied', {
+                    'required_permissions': [Permission.WORKFLOW_DEPLOY.value],
+                    'usecase_id': usecase_id,
+                    'operation': 'camera_binding_context',
+                    'devices': refused_devices,
+                    # Where the permission is missing: the Use_Cases the
+                    # refused devices are recorded in.
+                    'device_usecases': sorted(unauthorized_usecases),
+                })
+            return _workflow_error(
+                403, CAMERA_ERROR_DEVICE_NOT_IN_USECASE,
+                'The Portal records these target devices in another use '
+                'case: ' + ', '.join(refused_devices) + '. Their cameras '
+                'are served to a user who holds workflow:deploy in that '
+                'use case.',
+                {'devices': refused_devices, 'usecase_id': usecase_id})
 
         for thing_name in resolved_devices:
             device_snapshot = registry_snapshot.get(thing_name) or {}

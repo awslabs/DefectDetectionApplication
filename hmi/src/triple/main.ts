@@ -28,15 +28,19 @@
  *     not-deployed message and the poller's re-check cycle re-binds it
  *     automatically (Requirements 2.4, 2.6, 8.8).
  *
- * Operator intents are the renderer's three callbacks: the login form
- * (Requirements 1.2, 1.6, 1.7, 1.9), a history tile (Requirement 7.3), and the
- * return-to-live control (Requirement 7.5). Each dispatches one reducer event
- * and, where data is needed, asks the poller for it.
+ * Operator intents are the renderer's callbacks: the login form
+ * (Requirements 1.2, 1.6, 1.7, 1.9), a history tile (Requirement 7.3), the
+ * return-to-live control (Requirement 7.5), and the header's Sign out
+ * control. The first three each dispatch one reducer event and, where data is
+ * needed, ask the poller for it. Sign out calls the shared client's `logout`,
+ * which leaves the login form displayed, and then runs the startup sequence
+ * again from step 3.
  *
- * `auth/session.ts` and `api/client.ts` are reused **unchanged**: the bearer
- * header, the 10-second per-request timeout, the failure classification, and
- * the single 401 re-login all come from there, and the `token`-in-query image
- * URLs come from `api/routes.ts` via `triple/images.ts` (Requirement 1.3).
+ * `auth/session.ts` and `api/client.ts` are shared with the single-inspection
+ * entry: the bearer header, the 10-second per-request timeout, the failure
+ * classification, the single 401 re-login, and the sign-out all come from
+ * there, and the `token`-in-query image URLs come from `api/routes.ts` via
+ * `triple/images.ts` (Requirement 1.3).
  *
  * The module auto-starts only for a document that declares itself the kiosk
  * entry (the `data-triple-kiosk` attribute `triple.html` sets on `<body>`), so
@@ -46,7 +50,7 @@
 
 import "./kiosk.css";
 
-import { apiFetch, configureApiClient, login } from "../api/client";
+import { apiFetch, configureApiClient, login, logout } from "../api/client";
 import { localAuthStatusUrl } from "../api/routes";
 import type { Execution } from "../api/types";
 import { startupScreen } from "../auth/session";
@@ -210,6 +214,14 @@ export function startTripleApp(options: TripleAppOptions = {}): TripleApp {
         // poll refreshes it against the newest payload.
         dispatch({ type: "return-to-live" });
         void poller.pollNow();
+      },
+
+      onSignOut() {
+        // `logout` stops the poller and shows the login form through
+        // `onAuthExpired`. The startup sequence then runs as at a page load:
+        // the form stays while local login is enabled, and a device whose
+        // local login was disabled meanwhile is entered without one.
+        void logout().then(() => start());
       },
     },
     options.loadImage !== undefined ? { loadImage: options.loadImage } : {},

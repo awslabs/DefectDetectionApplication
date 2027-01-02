@@ -427,6 +427,9 @@ class TestRefresh:
         user = env.make_user(role="Viewer")
         usecase_id = env.create_usecase()
         device_id = f"thing-{uuid.uuid4()}"
+        # The device's portal devices-table record names its Use_Case.
+        env.stack.tables.devices.put_item(Item={
+            "device_id": device_id, "usecase_id": usecase_id})
 
         status, body = invoke(camera_env, "POST", device_id, user,
                               sub_path="/refresh",

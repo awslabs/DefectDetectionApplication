@@ -8,7 +8,7 @@ Each device runs the DDA **LocalServer**, which serves its own web interface, br
 
 In a browser on the same network open `http://<device-ip>:3000` (or `https://<device-ip>:3443` when the LocalServer runs with TLS). The interface talks to the LocalServer API on port 5000 (5443 with TLS) of the same host, so both ports must be reachable from your computer. From elsewhere, use an SSH tunnel (`ssh -L 3000:localhost:3000 -L 5000:localhost:5000 <user>@<device>`) or the Portal's [Remote Access](15-devices.md#158-remote-access-and-debug).
 
-If the device's LocalServer has local login enabled, a sign-in form asks for a username and password; use an account that a PortalAdmin synced to this device. With local login disabled (the default on a fresh station) the interface opens directly. The station name at the top of the navigation (`DDA_Station_ARM64_JP6` in the screenshots) identifies the device.
+If the device's LocalServer has local login enabled, a sign-in form asks for a username and password; use an account that a PortalAdmin synced to this device. To end the session, open the menu at the top right and choose **Sign out**: the station then refuses that session, and the sign-in form shows again. With local login disabled (the default on a fresh station) the interface opens directly. The station name at the top of the navigation (`DDA_Station_ARM64_JP6` in the screenshots) identifies the device.
 
 ## 22.2 Navigation
 

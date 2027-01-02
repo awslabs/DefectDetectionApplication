@@ -183,3 +183,38 @@ def backend_imported_from_checkout():
 # the backend. Unless the caller set the variable, point it at the checkout's
 # backend, so that loading a template does not put the image's copy first.
 os.environ.setdefault("DDA_APP_ROOT", os.path.join(_CHECKOUT_ROOT, "src", "backend"))
+
+
+# FastAPI's memory of dependency functions.
+# FastAPI 0.162.5, 0.168.0 and 0.168.5 remember what kind of callable each
+# dependency is (a generator, an async generator, a coroutine function), in
+# three caches of fastapi.dependencies.models. Each is an lru_cache of 4096
+# entries, and the key of an entry holds the dependency function itself.
+# FastAPI 0.109.2 has no such cache. So a function that a test puts into
+# app.dependency_overrides stays alive after the test has ended, and with it
+# whatever the function closes over, such as the session factory of a
+# workflow engine test with its open sqlite database. In one process that
+# runs every test of this directory the open files then number more than a
+# thousand, and tests that run late in the process can fail for it, far from
+# the tests that left the files open.
+# After each test, empty the three caches. FastAPI fills them again at the
+# next request, so a test loses nothing but the memory of the tests before
+# it. The module is taken from sys.modules and not imported here: where no
+# test has loaded FastAPI there is nothing to empty. A FastAPI without one of
+# the caches, or with another name for it, is left as it is. A --noconftest
+# run does not load this fixture.
+_FASTAPI_CALLABLE_CACHES = (
+    "_is_gen_callable_cached",
+    "_is_async_gen_callable_cached",
+    "_is_coroutine_callable_cached",
+)
+
+
+@pytest.fixture(autouse=True)
+def fastapi_callable_caches_emptied():
+    yield
+    models = sys.modules.get("fastapi.dependencies.models")
+    for name in _FASTAPI_CALLABLE_CACHES:
+        cache_clear = getattr(getattr(models, name, None), "cache_clear", None)
+        if callable(cache_clear):
+            cache_clear()

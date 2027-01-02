@@ -307,6 +307,40 @@ export function scopeStepErrors(form: RegistrationForm): string[] {
     : ['Select at least one Use_Case the node type is scoped to.'];
 }
 
+/** The caller's role in each use case, as GET /users/me/usecases answers. */
+export interface CallerUseCaseRoles {
+  is_super_user?: boolean;
+  usecases?: { usecase_id: string; user_role: string | null }[];
+}
+
+/** Roles that can add a use case to a node type's scoping (8.2, 13.1). */
+export const SCOPING_ROLES: readonly string[] = ['UseCaseAdmin', 'PortalAdmin'];
+
+/**
+ * The use cases the scoping step offers (8.1, 8.2): the ones the node
+ * type is scoped to already, and the ones the caller can add. Adding a
+ * use case needs the UseCaseAdmin role in it, or PortalAdmin; the backend
+ * checks the same on submit and stays authoritative. Without the
+ * caller's roles, and for a use case they do not name, the use case is
+ * offered and the backend decides.
+ */
+export function scopingChoices<T extends { usecase_id: string }>(
+  useCases: T[],
+  alreadyScoped: string[],
+  roles: CallerUseCaseRoles | null | undefined
+): T[] {
+  if (!roles || roles.is_super_user) return useCases;
+  const roleOf = new Map(
+    (roles.usecases || []).map((entry) => [entry.usecase_id, entry.user_role])
+  );
+  return useCases.filter((useCase) => {
+    if (alreadyScoped.includes(useCase.usecase_id)) return true;
+    if (!roleOf.has(useCase.usecase_id)) return true;
+    const role = roleOf.get(useCase.usecase_id);
+    return !!role && SCOPING_ROLES.includes(role);
+  });
+}
+
 // ----------------------------------------------------------- error surface
 
 /**

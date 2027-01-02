@@ -27,6 +27,7 @@ import createWrapper from "@cloudscape-design/components/test-utils/dom";
 import axios from "axios";
 import * as WorkflowAPI from "api/WorkflowAPI";
 import { PredictionResult, retrainInputImages } from "api/WorkflowAPI";
+import { LOCAL_SESSION_STORAGE_KEY } from "components/auth/localSession";
 import { APIList } from "config/Interface";
 import DownloadResultModal, { MANIFEST_FORMAT_LABEL, manifestFormatOptions } from "./DownloadResultModal";
 
@@ -100,6 +101,8 @@ describe("DownloadResultModal", () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    // Only the local-login case stores a session; no other case sees it.
+    window.sessionStorage.clear();
   });
 
   function pickRange(): void {
@@ -176,5 +179,31 @@ describe("DownloadResultModal", () => {
     });
     await waitFor(() => expect(retrainSpy).toHaveBeenCalledTimes(1));
     expect(retrainSpy.mock.calls[0][1]).toMatchObject({ manifestFormat: "instance" });
+  });
+
+  it("carries the session token of the local login", async () => {
+    window.sessionStorage.setItem(
+      LOCAL_SESSION_STORAGE_KEY,
+      JSON.stringify({
+        token: "payload.signature",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        role: "Operator",
+        username: "made-up-login",
+      }),
+    );
+
+    render(<DownloadResultModal visible onClose={jest.fn()} workflowId={WORKFLOW_ID} />);
+    pickRange();
+    await waitFor(() => expect(downloadButton()).toBeEnabled());
+    // The click awaits the mocked API's promise and then clears the loading
+    // state; flushing it inside act keeps the test free of act() warnings.
+    await act(async () => {
+      downloadButton().click();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(retrainSpy).toHaveBeenCalledTimes(1));
+    // The export takes the token as a parameter and puts it into its address.
+    expect(retrainSpy.mock.calls[0][1]).toMatchObject({ token: "payload.signature" });
   });
 });

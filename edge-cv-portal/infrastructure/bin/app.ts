@@ -87,11 +87,10 @@ const app = new cdk.App(Object.keys(defaultContext).length > 0 ? { context: defa
 // Portal_Identity enforcement must be stated, never defaulted by omission
 // (portal-authorization-and-iam-scoping, design I7 D7-A): an absent or
 // unrecognized `portalRegistryEnforced` resolves to off, so without the
-// fresh-install acknowledgement `allowLegacyRoles` the app refuses to
-// synthesize, before any stack exists. The CLI synthesizes the whole app even
-// when it deploys one named stack, so this covers every deploy path; the
-// deploy scripts pass the deployed value or, on a fresh install, the
-// acknowledgement.
+// acknowledgement `allowLegacyRoles` the app refuses to synthesize, before
+// any stack exists. The CLI synthesizes the whole app even when it deploys
+// one named stack, so this covers every deploy path; the deploy scripts pass
+// the deployed value or, for a new install, `true`.
 const registryEnforcedContext = app.node.tryGetContext('portalRegistryEnforced');
 if (!legacyRolesAcknowledged(registryEnforcedContext, app.node.tryGetContext('allowLegacyRoles'))) {
   throw new Error(enforcementRefusalMessage(registryEnforcedContext));

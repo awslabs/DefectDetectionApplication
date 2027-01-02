@@ -43,6 +43,14 @@ export function loginUrl(): string {
 }
 
 /**
+ * `POST /local-auth/logout` — ends the session whose Session_Token the
+ * request carries as its bearer credential.
+ */
+export function logoutUrl(): string {
+  return `${base()}/local-auth/logout`;
+}
+
+/**
  * `GET /local-auth/status` — the unauthenticated probe that says whether a
  * login form is needed at all.
  *

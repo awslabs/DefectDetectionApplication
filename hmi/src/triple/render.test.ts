@@ -11,14 +11,18 @@
  * (5.5), an `img` error placing a placeholder in that panel only (4.11, 5.8),
  * the empty states — no runs recorded (2.6), no terminal runs (3.7), zero
  * history (7.6) — the historical indicator, return control and tile selection
- * (7.3), the historical fetch failure (7.7), and the header contents (6.3).
+ * (7.3), the historical fetch failure (7.7), the header contents (6.3), and
+ * the header's Sign out control, which shows while an unexpired session is
+ * stored for the LocalServer in use.
  *
  * @vitest-environment jsdom
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resetApiBase, setApiBase } from "../api/base";
 import type { Execution, Registration, ResultImage } from "../api/types";
+import { saveSession } from "../auth/session";
 import { formatDateTime, formatTime } from "../logic/format";
 import { IMAGE_UNAVAILABLE_TEXT, createPanelImageLoader, panelImageUrl } from "./images";
 import { initialTripleState, reduce, type TripleAppState } from "./machine";
@@ -427,5 +431,122 @@ describe("createTripleRenderer", () => {
     const withoutFinish = text(one(harness.root, ".run-timing"));
     expect(withoutFinish).toContain(formatDateTime(STARTED_AT));
     expect(withoutFinish).not.toContain("Finished");
+  });
+});
+
+describe("createTripleRenderer sign-out control", () => {
+  /** A renderer that counts the sign-outs it is asked for; it loads no image. */
+  function mountCounting(withSignOut = true): {
+    root: HTMLElement;
+    renderer: TripleRenderer;
+    signOuts: () => number;
+  } {
+    document.body.replaceChildren();
+    const root = document.createElement("div");
+    document.body.append(root);
+    let count = 0;
+    const renderer = createTripleRenderer(
+      root,
+      {
+        onLoginSubmit: () => undefined,
+        onHistorySelect: () => undefined,
+        onReturnToLive: () => undefined,
+        ...(withSignOut
+          ? {
+              onSignOut: () => {
+                count += 1;
+              },
+            }
+          : {}),
+      },
+      { loadImage: () => undefined },
+    );
+    return { root, renderer, signOuts: () => count };
+  }
+
+  function signOutButton(root: HTMLElement): HTMLButtonElement {
+    return one(root, ".header .sign-out") as HTMLButtonElement;
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    resetApiBase();
+  });
+
+  it("is hidden while no session is stored", () => {
+    const { root, renderer } = mountCounting();
+    renderer.render(boundState());
+
+    expect(visible(signOutButton(root))).toBe(false);
+  });
+
+  it("shows in the header while a session is stored for the LocalServer in use", () => {
+    saveSession({ token: TOKEN, expiresAt: 9e9 });
+    const { root, renderer } = mountCounting();
+    renderer.render(displayedRunState());
+
+    const button = signOutButton(root);
+    expect(visible(button)).toBe(true);
+    expect(text(button)).toBe(TRIPLE_MESSAGES.signOut);
+    expect(TRIPLE_MESSAGES.signOut).toBe("Sign out");
+    expect(button.type).toBe("button");
+    // After the connection badge, as the header's last item.
+    expect(one(root, ".header").lastElementChild).toBe(button);
+    expect(button.previousElementSibling).toBe(one(root, ".connection-badge"));
+  });
+
+  it("is hidden while the stored session belongs to another LocalServer", () => {
+    saveSession({ token: TOKEN, expiresAt: 9e9, origin: "http://192.0.2.10:5000" });
+    setApiBase("http://192.0.2.20:5000");
+    const { root, renderer } = mountCounting();
+    renderer.render(boundState());
+
+    expect(visible(signOutButton(root))).toBe(false);
+  });
+
+  it("is hidden while the stored session has expired", () => {
+    saveSession({ token: TOKEN, expiresAt: Math.floor(Date.now() / 1000) - 1 });
+    const { root, renderer } = mountCounting();
+    renderer.render(boundState());
+
+    expect(visible(signOutButton(root))).toBe(false);
+  });
+
+  it("follows the stored session from one render to the next", () => {
+    const { root, renderer } = mountCounting();
+    renderer.render(boundState());
+    expect(visible(signOutButton(root))).toBe(false);
+
+    saveSession({ token: TOKEN, expiresAt: 9e9 });
+    renderer.render(boundState());
+    expect(visible(signOutButton(root))).toBe(true);
+
+    localStorage.clear();
+    renderer.render(boundState());
+    expect(visible(signOutButton(root))).toBe(false);
+  });
+
+  it("asks for the sign-out once for each click", () => {
+    saveSession({ token: TOKEN, expiresAt: 9e9 });
+    const { root, renderer, signOuts } = mountCounting();
+    renderer.render(boundState());
+
+    signOutButton(root).click();
+    expect(signOuts()).toBe(1);
+    signOutButton(root).click();
+    expect(signOuts()).toBe(2);
+  });
+
+  it("does nothing on a click when the page gave no sign-out", () => {
+    saveSession({ token: TOKEN, expiresAt: 9e9 });
+    const { root, renderer } = mountCounting(false);
+    renderer.render(boundState());
+
+    expect(() => signOutButton(root).click()).not.toThrow();
+    expect(visible(signOutButton(root))).toBe(true);
   });
 });

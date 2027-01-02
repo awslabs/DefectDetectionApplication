@@ -10,7 +10,7 @@ from botocore.exceptions import ClientError
 import os
 import uuid
 import logging
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 from datetime import datetime
 
 # Configure logging
@@ -32,7 +32,7 @@ from shared_utils import (
     log_audit_event,
     Permission
 )
-from rbac_middleware import rbac_check
+from rbac_middleware import rbac_check, usecase_from_body
 # `podium_ranking` is the one shared Podium_Ranking implementation
 # (labeling-job-cleanup-work-stealing-and-podium Req 7.6), consumed
 # here by the DDA job detail payload and by dda_labeling.py's labeler
@@ -108,11 +108,9 @@ def handler(event, context):
                 and resource.rstrip('/').endswith('/stop')):
             # POST /labeling/{id}/stop (dda-data-labeling, Requirements
             # 11.4, 11.5, 11.9). The route carries no usecase_id of its
-            # own: resolve it from the job record and inject it into the
-            # event so @rbac_check authorizes MANAGE_LABELING_JOBS in the
-            # job's Use_Case scope.
-            job_id = (event.get('pathParameters') or {}).get('id', '')
-            _inject_job_usecase_scope(event, job_id)
+            # own: @rbac_check takes it from the job record
+            # (_job_usecase_id) and authorizes MANAGE_LABELING_JOBS in
+            # the job's Use_Case scope.
             return stop_labeling_job(event, context)
         elif http_method == 'GET' and '/labeling/' in path and '{id}' in resource:
             # Extract job_id from path parameters
@@ -341,7 +339,8 @@ def create_labeling_job(event, context=None):
     return _create_ground_truth_labeling_job(event, context)
 
 
-@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True,
+            usecase_resolver=usecase_from_body)
 def _create_ground_truth_labeling_job(event, context):
     """
     Create a new Ground Truth labeling job (POST /labeling, GroundTruth backend).
@@ -740,7 +739,7 @@ def get_labeling_job(job_id: str, user: Dict):
         
         # Membership of the use case the job belongs to, resolved from the
         # stored job record first (the route carries no usecase_id of its
-        # own — same scope resolution as _inject_job_usecase_scope), before
+        # own — same scope resolution as _job_usecase_id), before
         # any SageMaker status sync or cross-account credential assumption.
         # 404 is answered above first, so an unknown id is not distinguishable
         # from a forbidden one by order (mirrors pre_labeled_datasets.get_dataset).
@@ -1041,26 +1040,22 @@ def _get_dda_labeling_job(job: Dict):
     return create_response(200, {'job': job})
 
 
-def _inject_job_usecase_scope(event: Dict, job_id: str) -> None:
-    """Make the job's usecase_id visible to @rbac_check via the query
-    string, so job-scoped routes (e.g. /labeling/{id}/stop) are
-    authorized in the job's Use_Case scope rather than 'global'. When
-    the job does not exist the scope falls back to 'global'
-    (allow_global) and the handler answers 404 after authorization."""
-    try:
-        response = labeling_jobs_table.get_item(Key={'job_id': job_id})
-    except Exception as e:
-        logger.warning(f"Could not resolve usecase scope for job "
-                       f"{job_id}: {str(e)}")
-        return
-    job = response.get('Item')
-    if job and job.get('usecase_id'):
-        params = event.get('queryStringParameters') or {}
-        params.setdefault('usecase_id', job['usecase_id'])
-        event['queryStringParameters'] = params
+def _job_usecase_id(event: Dict) -> Optional[str]:
+    """The @rbac_check scope of the job-scoped routes (e.g.
+    /labeling/{id}/stop): the Use_Case the job record of the path's {id}
+    carries. The request names no Use_Case for these routes and none it
+    carries is read. None when the job does not exist: the check then
+    runs at the 'global' scope (allow_global) and the handler answers
+    404 after authorization."""
+    job_id = (event.get('pathParameters') or {}).get('id')
+    if not job_id:
+        return None
+    job = labeling_jobs_table.get_item(Key={'job_id': job_id}).get('Item')
+    return (job or {}).get('usecase_id') or None
 
 
-@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True)
+@rbac_check([Permission.MANAGE_LABELING_JOBS], allow_global=True,
+            usecase_resolver=_job_usecase_id)
 def stop_labeling_job(event, context):
     """POST /labeling/{id}/stop — stop an InProgress DDA labeling job
     (dda-data-labeling, Requirements 11.4, 11.5, 11.7, 11.9).

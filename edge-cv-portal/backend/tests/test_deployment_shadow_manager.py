@@ -53,7 +53,7 @@ EXPECTED_SYNC_CONFIG = {
         "coreThing": {
             "classic": True,
             "namedShadows": ["dda-camera-registry", "dda-camera-bindings",
-                             "dda-model-status"],
+                             "dda-model-status", "dda-workflow-tuning"],
         },
     }
 }
@@ -113,7 +113,8 @@ class TestShadowManagerAutoInclude:
         """A deployment carrying a LocalServer component auto-includes
         aws.greengrass.ShadowManager, pinned to a concrete version, with the
         synchronize merge config for the camera-registry-sync named shadows
-        plus the dda-model-status shadow (model-gpu-fallback-visibility)."""
+        plus the dda-model-status shadow (model-gpu-fallback-visibility)
+        and the dda-workflow-tuning shadow (quality-prompt-tuning)."""
         status, payload = sm_env.deploy_components(
             [LOCAL_SERVER_COMPONENT], target_devices=["line-a-camera-01"])
 
@@ -139,6 +140,7 @@ class TestShadowManagerAutoInclude:
         assert "dda-camera-registry" in entry["reason"]
         assert "dda-camera-bindings" in entry["reason"]
         assert "dda-model-status" in entry["reason"]
+        assert "dda-workflow-tuning" in entry["reason"]
 
     # CONSCIOUS REPOINT (shadowmanager-sync-config-on-revision, design
     # Decision 6): this test was
